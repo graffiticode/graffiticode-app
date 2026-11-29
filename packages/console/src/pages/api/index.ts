@@ -69,6 +69,7 @@ import { FreePlanError, getFreePlanCredentials } from "@graffiticode-app/core/li
 import { admitRequest, authenticate, resolveAuth } from "@graffiticode-app/core/auth";
 import { startGeneration } from "@graffiticode-app/core/generation";
 import { readItemData } from "@graffiticode-app/core/tasks";
+import { RespondentSessionRefused, assertProgramSession, respondentSessionForRequest } from "@graffiticode-app/core/respondent-session";
 import { withInstallation } from "../../lib/with-installation";
 
 // Policy errors surface as their reason only ("not-owner", "unavailable", …).
@@ -427,10 +428,17 @@ const typeDefs = `
     lang: String!
   }
 
+  # A respondent-bound item a claim can't continue yet: left in the workspace, unchanged.
+  type NotContinuedItem {
+    lang: String!
+    reason: String!
+  }
+
   type ClaimResult {
     transferred: Int!
     sessionNamespace: String!
     items: [ClaimedItem!]!
+    notContinued: [NotContinuedItem!]
   }
 
   type Mutation {
@@ -529,8 +537,33 @@ const resolvers = {
       const { lang, src, itemId } = args;
       // itemId is the one parse-time value. Stored user credentials are retired:
       // external APIs are reached only through a connection.
-      const publicValues: Record<string, string> = itemId ? { itemId } : {};
-      return await parseCode({ lang, src, publicValues });
+      // A respondent-bound item folds its own session instead (respondent-session.ts), and
+      // the program must carry it; a refusal is reported like a parse error, and saving the
+      // result is checked again at commit.
+      let session: string | null = null;
+      try {
+        let auth = null;
+        try {
+          auth = await resolveAuth(ctx);
+        } catch {
+          auth = null; // unauthenticated: planned as a new item, and decided again at commit
+        }
+        session = await respondentSessionForRequest({ auth, itemId, lang });
+      } catch (err) {
+        if (err instanceof RespondentSessionRefused) return { code: null, errors: [{ message: err.message, from: -1, to: -1 }] };
+        throw err;
+      }
+      const publicValues: Record<string, string> = session ? { itemId: session } : itemId ? { itemId } : {};
+      const parsed = await parseCode({ lang, src, publicValues });
+      if (session && parsed.code) {
+        try {
+          assertProgramSession(parsed.code, session);
+        } catch (err) {
+          if (err instanceof RespondentSessionRefused) return { code: null, errors: [{ message: err.message, from: -1, to: -1 }] };
+          throw err;
+        }
+      }
+      return parsed;
     },
     connections: async (_, __, ctx) => {
       if (ctx.freePlan) return [];
@@ -692,7 +725,16 @@ const resolvers = {
         }
       }
       try {
-        return await generateCodeForRequest({ auth, prompt, language, options, currentSrc, currentData: parsedCurrentData, conversationSummary, itemId });
+        // A respondent-bound item's session (respondent-session.ts); refused, as the
+        // generator reports a failure, with nothing posted.
+        let respondentSession: string | null;
+        try {
+          respondentSession = await respondentSessionForRequest({ auth, itemId, lang: language });
+        } catch (err) {
+          if (!(err instanceof RespondentSessionRefused)) throw err;
+          return { src: null, taskId: null, language, errors: [{ message: err.message, code: err.reason, from: -1, to: -1 }], upstreamLangs: [] };
+        }
+        return await generateCodeForRequest({ auth, prompt, language, options, currentSrc, currentData: parsedCurrentData, conversationSummary, itemId, respondentSession: respondentSession ?? undefined });
       } catch (error) {
         if (error instanceof FreePlanError) throw error;
         console.error("Error in generateCode mutation:", error);

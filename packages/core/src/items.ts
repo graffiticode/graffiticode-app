@@ -25,6 +25,7 @@ import { ConflictError, requireFullAccount } from "./errors.js";
 import { randomUUID } from "crypto";
 import { assertNoActiveGeneration, effectiveProtocol } from "./generation-protocol.js";
 import { connectionIntent, processEffectsFor, recordConnectionWrite } from "./effects.js";
+import { commitGuard, copyRefused, governs, refusal, withoutRespondentSession } from "./respondent-session.js";
 
 // A new item document before it has content. Shared by createItem and the v2
 // generation reservation, which writes the shell inside its transaction.
@@ -88,6 +89,10 @@ export async function createItem({
     // between tiers and the cap follows with no code change. It carries an
     // overageLimitItems of 0, which turns the paid-tier branch into a hard cap.
     await assertItemCreateAllowed(auth, lang);
+    // A respondent-bound item's program must carry its own new id as its session, which a
+    // program written before the item existed can't: a supplied task (the Copy menu) is a
+    // copy, and copies aren't supported yet (respondent-session.ts).
+    if (taskId && copyRefused(lang)) throw refusal("respondent-session-copy-unsupported");
 
     // Generate a unique ID for the item
     const itemRef = db().collection(`users/${auth.uid}/items`).doc();
@@ -143,7 +148,17 @@ export async function createItem({
     // v2: the connection write is an intent committed with the item (see updateItem).
     const saveId = taskId && (await effectiveProtocol()).effective >= 2 ? `save-${randomUUID()}` : null;
     // Use merge: true so the tokenUsage that was accumulated during generation is preserved
-    if (saveId) {
+    if (taskId && governs(lang)) {
+      // The template was folded with this id; the commit reads the document and checks the
+      // program carries it, establishing the item's session in the same write.
+      const connection = saveId ? await connectionIntent(auth, lang, code) : null;
+      await db().runTransaction(async (tx) => {
+        const fresh = (await tx.get(itemRef)).data() ?? null;
+        Object.assign(item, commitGuard({ item: fresh, itemId: id, lang, code: item.code ?? null }));
+        tx.set(itemRef, item, { merge: true });
+        if (saveId) recordConnectionWrite(tx, { sourceId: saveId, uid: auth.uid, itemId: id, taskId, lang, connection, now: timestamp });
+      });
+    } else if (saveId) {
       const connection = await connectionIntent(auth, lang, code);
       const batch = db().batch();
       batch.set(itemRef, item, { merge: true });
@@ -436,6 +451,9 @@ export async function updateItem({
       await db().runTransaction(async (tx) => {
         const fresh = (await tx.get(itemRef)).data();
         assertNoActiveGeneration(fresh);
+        // A respondent-bound program carries the item's session, as this transaction reads
+        // it (respondent-session.ts); a refusal writes nothing.
+        Object.assign(updates, commitGuard({ item: fresh, itemId: id, lang: updates.lang ?? fresh?.lang, code: updates.code }));
         tx.update(itemRef, updates);
         if (saveId) {
           recordConnectionWrite(tx, {
@@ -926,6 +944,11 @@ export async function shareItem({ auth, itemId, targetUserId }) {
     }
 
     const itemData = itemDoc.data();
+    // Sharing a respondent-bound item makes a new respondent, which needs a fresh response:
+    // not supported yet (respondent-session.ts). Nothing is created.
+    if (copyRefused(itemData.lang)) {
+      return { success: false, message: refusal("respondent-session-copy-unsupported").message, newItemId: null };
+    }
 
     // Create a new item in the target user's collection with "(from <uid>)" suffix
     const targetItemRef = db().collection(`users/${targetUserId}/items`).doc();
@@ -954,8 +977,9 @@ export async function shareItem({ auth, itemId, targetUserId }) {
       }]);
     }
 
+    // Never the source's respondent session: the recipient is a new respondent.
     const sharedItem = {
-      ...itemData,
+      ...withoutRespondentSession(itemData),
       id: newItemId,
       taskId: null, // Clear the task ID - it will be created when the user loads the item
       name: itemData.name,
