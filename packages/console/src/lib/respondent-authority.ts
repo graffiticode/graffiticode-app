@@ -20,8 +20,9 @@
 // C5's item-id pattern); one that can't be an item id answers unknown. A lookup that fails is
 // temporary (503), never unknown.
 //
-// Off by default: without both RESPONDENT_AUTHORITY_AUDIENCE and RESPONDENT_AUTHORITY_CALLERS
-// the route doesn't answer (404).
+// Off by default: without RESPONDENT_AUTHORITY_AUDIENCE, RESPONDENT_AUTHORITY_CALLERS and
+// FREE_PLAN_UID the route doesn't answer (404). The trial uid is required because a legacy
+// shared-account item may lack `freePlan: true`: without it such an item would read as a user.
 
 import { DEFAULT_AUDIENCE as ITEM_AUTHORITY_DEFAULT_AUDIENCE } from "./item-authority";
 import { parseList } from "./service-identity";
@@ -31,7 +32,7 @@ export const INSTALLATION = "graffiticode";
 // Firestore's limit on a document id: a longer session can't name an item.
 const MAX_ITEM_ID_BYTES = 1500;
 
-export type RespondentConfig = { audience: string; callers: string[] } | { error: string } | null;
+export type RespondentConfig = { audience: string; callers: string[]; freePlanUid: string } | { error: string } | null;
 
 // Both settings, separately; the audience never the item-authority route's, so a token for one
 // route is never accepted by the other.
@@ -43,7 +44,9 @@ export const parseRespondentAuthorityConfig = (env: Record<string, string | unde
   if (audience === (env.ITEM_AUTHORITY_AUDIENCE || ITEM_AUTHORITY_DEFAULT_AUDIENCE)) {
     return { error: "RESPONDENT_AUTHORITY_AUDIENCE must differ from the item-authority audience" };
   }
-  return { audience, callers };
+  const freePlanUid = env.FREE_PLAN_UID || null;
+  if (!freePlanUid) return { error: "FREE_PLAN_UID is required to classify the shared trial account" };
+  return { audience, callers, freePlanUid };
 };
 
 export type Principal =
@@ -65,12 +68,14 @@ export const validSession = (session: unknown): session is string => typeof sess
 
 const nonEmpty = (value: unknown): value is string => typeof value === "string" && value.length > 0;
 
-export const respondentAuthorityAnswer = async ({ session, findItems, freePlanUid = null }: {
+export const respondentAuthorityAnswer = async ({ session, findItems, freePlanUid }: {
   session: string;
   findItems: (itemId: string) => Promise<RespondentRecord[]>;
-  // The shared trial account's uid (FREE_PLAN_UID), when configured.
-  freePlanUid?: string | null;
+  // The shared trial account's uid (FREE_PLAN_UID). Required: without it the shared account
+  // can't be told from a user.
+  freePlanUid: string;
 }): Promise<RespondentAnswer> => {
+  if (!nonEmpty(freePlanUid)) throw new Error("respondent authority needs the shared trial uid");
   if (Buffer.byteLength(session, "utf8") > MAX_ITEM_ID_BYTES) return { unknown: true };
   const found = await findItems(session);
   if (found.length === 0) return { unknown: true };
@@ -79,10 +84,12 @@ export const respondentAuthorityAnswer = async ({ session, findItems, freePlanUi
   if (!nonEmpty(item.ownerUid)) return { unknown: true };
   // An item that continues another session doesn't hold its own id as a session.
   if (item.respondentSession !== undefined && item.respondentSession !== null && item.respondentSession !== session) return { unknown: true };
-  const trial = item.freePlan || (freePlanUid !== null && item.ownerUid === freePlanUid);
+  const trial = item.freePlan || item.ownerUid === freePlanUid;
   if (trial) {
+    // A shared-account item without its free-plan mark and workspace, or a mark under another
+    // account: unknown, never a user.
     if (!item.freePlan || !nonEmpty(item.sessionNamespace)) return { unknown: true };
-    if (freePlanUid !== null && item.ownerUid !== freePlanUid) return { unknown: true };
+    if (item.ownerUid !== freePlanUid) return { unknown: true };
     return { bound: false, principal: { kind: "freePlan", uid: item.ownerUid, workspace: item.sessionNamespace, installation: INSTALLATION } };
   }
   return { bound: false, principal: { kind: "user", uid: item.ownerUid, installation: INSTALLATION } };

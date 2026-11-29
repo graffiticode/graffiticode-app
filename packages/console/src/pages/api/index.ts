@@ -428,17 +428,10 @@ const typeDefs = `
     lang: String!
   }
 
-  # A respondent-bound item a claim can't continue yet: left in the workspace, unchanged.
-  type NotContinuedItem {
-    lang: String!
-    reason: String!
-  }
-
   type ClaimResult {
     transferred: Int!
     sessionNamespace: String!
     items: [ClaimedItem!]!
-    notContinued: [NotContinuedItem!]
   }
 
   type Mutation {

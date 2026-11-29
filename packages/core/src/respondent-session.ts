@@ -9,24 +9,33 @@
 //
 // - Each respondent-bound item gets `respondentSession`, written only here, never by a
 //   client, an agent tool or a program. A new item's is its own id.
-// - An item without one gets it only when its session is DEMONSTRATED: no program yet, or
-//   exactly one survey whose one `session-id` is the literal item id. Anything else (a
-//   historical copy carrying another session, a sessionless program, a computed or repeated
-//   session) is refused: the revision isn't made and nothing is stored, while reads and the
-//   stored program stay as they are. Resolving such an item (continuing its session through a
-//   rebinding, or starting a new response) is separate work.
+// - Whether a write is respondent-bound is decided by the CANONICAL task: the language of the
+//   head of the program being written, as the api holds it, never the item's label alone. A
+//   label and a task that disagree about it are refused.
+// - An item without a session gets one only when it is DEMONSTRATED: no program yet, or its
+//   canonical task (the api's copy of item.taskId, never the item's cached `code`) is one
+//   supported survey whose one `session-id` is the literal item id. That evidence names the
+//   task it was read from, and the commit checks the item still holds that task. Anything
+//   else (a historical copy carrying another session, a sessionless program, an unsupported
+//   or computed one, evidence that couldn't be read) is refused: the revision isn't made and
+//   nothing is stored, while reads and the stored program stay as they are.
 // - Every generation, MCP create/update and editor parse folds that session as
 //   `publicValues.itemId`.
-// - Every program committed for such an item is checked after parsing: exactly one
-//   `session-id`, a string literal equal to the session. The commit re-reads the item in its
-//   transaction and decides again (commitGuard), so a concurrent change can't slip a
-//   different session past an earlier check.
+// - Every program committed for such an item must be one supported survey carrying the
+//   session exactly once. The commit re-reads the item in its transaction and decides again
+//   (commitGuard), so a concurrent change can't slip a different session past an earlier check.
 //
-// Off (the default), nothing here changes behaviour: sessionFor answers the item's own id and
-// the guards accept everything, except that copies never carry `respondentSession` (it is the
-// source's, and a copy is a new respondent).
+// The supported survey (proposal §4.1, the form the slice 0 inventory found in every working
+// program): the program's value is exactly one `survey` whose argument is a literal list of
+// `id "<string>"`, `session-id "<string>"` and `response [...]`, the response holding only its
+// own words over literal values. Nothing computed may sit anywhere in it, since the compiler
+// may take a session from a computation (`get 1 [session-id "a" {sessionId: "b"}]` names b).
+//
+// Off (the default), nothing here changes behaviour, except that copies never carry
+// `respondentSession` (it is the source's, and a copy is a new respondent).
 
 import { findLanguageById } from "./lib/languages.js";
+import { getApiTask } from "./lib/api.js";
 import { ConflictError } from "./errors.js";
 import { db } from "./db.js";
 import { isItemVisibleToFreePlan } from "./access.js";
@@ -38,9 +47,10 @@ export const respondentSessionsEnabled = (env: Record<string, string | undefined
 
 const bare = (lang: unknown) => String(lang ?? "").replace(/^L/i, "").padStart(4, "0");
 
-export const isRespondentBound = (lang: unknown) => findLanguageById(bare(lang))?.respondent?.binding === "itemId";
+export const isRespondentBound = (lang: unknown) =>
+  lang !== undefined && lang !== null && lang !== "" && findLanguageById(bare(lang))?.respondent?.binding === "itemId";
 
-// Both, the flag and the language: the only case this module changes anything for.
+// Both, the flag and the language.
 export const governs = (lang: unknown, env?: Record<string, string | undefined>) =>
   respondentSessionsEnabled(env) && isRespondentBound(lang);
 
@@ -58,18 +68,21 @@ const MESSAGES: Record<string, string> = {
     "This survey response has no session, so it can't be revised without changing which version it answers. It is unchanged.",
   "respondent-session-unresolved":
     "This survey response's session can't be determined from its program, so it can't be revised. It is unchanged.",
+  "respondent-session-unverified":
+    "This survey response's stored program couldn't be checked against its task, so it can't be revised now. It is unchanged; try again.",
   "respondent-session-mismatch":
-    "The program must carry this response's session exactly once, as `session-id get-val-public \"itemId\"`. Nothing was saved.",
+    "The program must be one survey carrying this response's session exactly once, as `session-id get-val-public \"itemId\"`, with nothing computed. Nothing was saved.",
   "respondent-session-program-unavailable":
-    "The program couldn't be read back to check its session. Nothing was saved; try again.",
+    "The program couldn't be read back to check it. Nothing was saved; try again.",
+  "respondent-session-language-mismatch":
+    "This item's language and its program's disagree about whether it is a survey response. Nothing was saved.",
   "respondent-session-copy-unsupported":
-    "Survey responses can't be copied, shared or claimed yet: a copy is a new respondent and needs a fresh response. The original is unchanged.",
+    "Survey responses can't be copied, shared or claimed yet: a copy is a new respondent and needs a fresh response. Nothing was copied.",
   "respondent-session-changed":
-    "This survey response's session changed while the revision was prepared. Read it again, then retry.",
+    "This survey response changed while the revision was prepared. Read it again, then retry.",
 };
 
-export const refusal = (reason: keyof typeof MESSAGES | string) =>
-  new RespondentSessionRefused(reason, MESSAGES[reason] ?? reason);
+export const refusal = (reason: string) => new RespondentSessionRefused(reason, MESSAGES[reason] ?? reason);
 
 // ---------------------------------------------------------------------------
 // The folded program: the parser's node pool, { "<nid>": { tag, elts }, root }.
@@ -88,102 +101,157 @@ export const poolOf = (code: unknown): Pool | null => {
   return typeof code === "object" && !Array.isArray(code) ? (code as Pool) : null;
 };
 
-// What a program says about its sessions, from the nodes reachable from its root.
-// `sessions`: one entry per `session-id`, the literal's string (as written), or null when its
-// argument isn't a string literal.
-export type ProgramSessions = { surveys: number; sessions: Array<string | null> };
-
 const LITERALS = new Set(["STR", "NUM", "BOOL", "NULL"]);
+// A response's own words; each takes literal values (lists, strings, numbers) or more of them
+// (a ratings entry is a list of item/rating/comment).
+const RESPONSE_WORDS = new Set(["CHOICES", "WRITE_IN", "RATINGS", "ITEM", "RATING", "COMMENT"]);
+const DEPTH_LIMIT = 64;
 
-export const programSessions = (code: unknown): ProgramSessions | null => {
+// The sessions of a supported survey program: the literal `session-id` values in its one
+// survey's attribute list, in order. null for anything else, which a session can't be read
+// from (several surveys, a computed or non-literal argument anywhere, an unknown word).
+export const surveySessions = (code: unknown): string[] | null => {
   const pool = poolOf(code);
   if (!pool || !Object.hasOwn(pool, "root")) return null;
-  const node = (id: unknown) => {
+  const node = (id: unknown): any => {
+    if (typeof id !== "number") return undefined;
     const key = String(id);
-    return Object.hasOwn(pool, key) && key !== "root" ? pool[key] : undefined;
+    const n = Object.hasOwn(pool, key) ? pool[key] : undefined;
+    return n && typeof n === "object" && typeof n.tag === "string" && Array.isArray(n.elts) ? n : undefined;
   };
-  const seen = new Set<string>();
-  const stack = [String(pool.root)];
-  let surveys = 0;
-  const sessions: Array<string | null> = [];
-  while (stack.length) {
-    const id = stack.pop()!;
-    if (seen.has(id)) continue;
-    seen.add(id);
-    const n = node(id);
-    if (!n || typeof n !== "object") continue;
-    if (n.tag === "SURVEY") surveys += 1;
-    if (n.tag === "SESSION_ID") {
-      const arg = Array.isArray(n.elts) ? node(n.elts[0]) : undefined;
-      sessions.push(arg?.tag === "STR" && Array.isArray(arg.elts) && typeof arg.elts[0] === "string" ? arg.elts[0] : null);
-    }
-    // A literal's elts are its value, never node references.
-    if (Array.isArray(n.elts) && !LITERALS.has(n.tag)) {
-      // Children in reverse, so they are visited in document order.
-      for (const e of [...n.elts].reverse()) if (typeof e === "number") stack.push(String(e));
+  const str = (n: any): string | null => (n?.tag === "STR" && typeof n.elts[0] === "string" ? n.elts[0] : null);
+  // A response value: a literal, a list of values, or a response word over one value.
+  const responseValue = (n: any, depth: number): boolean => {
+    if (!n || depth > DEPTH_LIMIT) return false;
+    if (LITERALS.has(n.tag)) return true;
+    if (n.tag === "LIST") return n.elts.every((e: unknown) => responseValue(node(e), depth + 1));
+    if (RESPONSE_WORDS.has(n.tag)) return n.elts.length === 1 && responseValue(node(n.elts[0]), depth + 1);
+    return false;
+  };
+  const prog = node(pool.root);
+  if (prog?.tag !== "PROG" || prog.elts.length !== 1) return null;
+  const exprs = node(prog.elts[0]);
+  if (exprs?.tag !== "EXPRS" || exprs.elts.length !== 1) return null;
+  const survey = node(exprs.elts[0]);
+  if (survey?.tag !== "SURVEY" || survey.elts.length !== 1) return null;
+  const attrs = node(survey.elts[0]);
+  if (attrs?.tag !== "LIST") return null;
+  const sessions: string[] = [];
+  let ids = 0;
+  for (const e of attrs.elts) {
+    const a = node(e);
+    if (!a || a.elts.length !== 1) return null;
+    const arg = node(a.elts[0]);
+    if (a.tag === "ID") {
+      if (str(arg) === null) return null;
+      ids += 1;
+    } else if (a.tag === "SESSION_ID") {
+      const s = str(arg);
+      if (s === null) return null;
+      sessions.push(s);
+    } else if (a.tag === "RESPONSE") {
+      if (arg?.tag !== "LIST" || !responseValue(arg, 0)) return null;
+    } else {
+      return null;
     }
   }
-  return { surveys, sessions };
+  return ids === 1 ? sessions : null;
+};
+
+// ---------------------------------------------------------------------------
+// Evidence: an item's canonical task, as the api holds it.
+
+export type TaskHead = { taskId: string; lang: string | null; code: unknown };
+
+// The head segment of a task (a composition's `head+up…` reads one entry per segment). Throws
+// when the api can't be read.
+export const taskHead = async (taskId: string, auth: any): Promise<TaskHead> => {
+  const task = await getApiTask({ id: taskId, auth });
+  const head = Array.isArray(task) ? task[0] : task;
+  if (!head || typeof head !== "object") throw new Error("task not found");
+  return { taskId, lang: head.lang != null ? String(head.lang) : null, code: head.code ?? null };
+};
+
+export type ItemLike = { id?: string; lang?: string; code?: unknown; respondentSession?: unknown; taskId?: unknown } | null | undefined;
+export type SessionPlan = { session: string; initialize: boolean };
+
+const hasSession = (item: ItemLike) => item?.respondentSession !== undefined && item?.respondentSession !== null;
+const isNew = (item: ItemLike) => !item || (!item.taskId && !hasSession(item) && (item.code === undefined || item.code === null));
+
+// What demonstrating an item's session needs: its current task, read from the api. null when
+// none is needed (no task, or a session already established) or when it couldn't be read (the
+// plan then refuses: unavailable evidence never initializes a session).
+export const gatherEvidence = async (item: ItemLike, auth: any): Promise<TaskHead | null> => {
+  if (!item || hasSession(item) || typeof item.taskId !== "string" || !item.taskId) return null;
+  try {
+    return await taskHead(item.taskId, auth);
+  } catch {
+    return null;
+  }
 };
 
 // ---------------------------------------------------------------------------
 // The decision: which session an item's next program must carry.
 
-export type ItemLike = { id?: string; lang?: string; code?: unknown; respondentSession?: unknown; taskId?: unknown } | null | undefined;
-export type SessionPlan = { session: string; initialize: boolean };
-
-// For a governed item. `itemId` is the item's id (a new item's, before its document has one).
-// Throws RespondentSessionRefused when the session isn't demonstrated.
-export const planSession = (item: ItemLike, itemId: string): SessionPlan => {
-  const established = item?.respondentSession;
-  if (established !== undefined && established !== null) {
+// For a respondent-bound item, as `item` reads now. `evidence` is its canonical task (see
+// gatherEvidence), required whenever the item holds a task and no session yet. Throws
+// RespondentSessionRefused when the session isn't demonstrated.
+export const planSession = (item: ItemLike, itemId: string, evidence: TaskHead | null = null): SessionPlan => {
+  if (hasSession(item)) {
+    const established = item!.respondentSession;
     if (typeof established !== "string" || established.length === 0) throw refusal("respondent-session-unresolved");
     return { session: established, initialize: false };
   }
-  // No session yet: demonstrated only by an empty item, or a program whose one survey carries
-  // exactly the item's own id.
-  const code = item?.code;
-  if (code === undefined || code === null) {
-    // A stored task with no recorded program can't be checked.
-    if (item?.taskId) throw refusal("respondent-session-unresolved");
-    return { session: itemId, initialize: true };
-  }
-  const found = programSessions(code);
-  if (!found) throw refusal("respondent-session-unresolved");
-  if (found.sessions.length === 0) throw refusal(found.surveys === 0 ? "respondent-session-unresolved" : "respondent-session-sessionless");
-  if (found.surveys !== 1 || found.sessions.length !== 1 || found.sessions[0] === null) throw refusal("respondent-session-unresolved");
-  if (found.sessions[0] !== itemId) throw refusal("respondent-session-historical-copy");
+  if (isNew(item)) return { session: itemId, initialize: true };
+  // A program with no canonical task (a cached copy) can't be checked.
+  if (typeof item!.taskId !== "string" || !item!.taskId) throw refusal("respondent-session-unverified");
+  if (!evidence || evidence.taskId !== item!.taskId) throw refusal("respondent-session-unverified");
+  if (!isRespondentBound(evidence.lang)) throw refusal("respondent-session-language-mismatch");
+  const sessions = surveySessions(evidence.code);
+  if (sessions === null) throw refusal("respondent-session-unresolved");
+  if (sessions.length === 0) throw refusal("respondent-session-sessionless");
+  if (sessions.length !== 1) throw refusal("respondent-session-unresolved");
+  if (sessions[0] !== itemId) throw refusal("respondent-session-historical-copy");
   return { session: itemId, initialize: true };
 };
 
-// The value to fold as `publicValues.itemId`: the item's session when governed, otherwise the
-// item's own id, as today.
-export const sessionFor = (item: ItemLike, itemId: string, lang: unknown = item?.lang): string =>
-  governs(lang) ? planSession(item, itemId).session : itemId;
-
-// A parsed program for a governed item: exactly one `session-id`, the literal session.
+// A program for a respondent-bound item: one supported survey, carrying the session once.
 export const assertProgramSession = (code: unknown, session: string) => {
-  const found = programSessions(code);
-  if (!found) throw refusal("respondent-session-program-unavailable");
-  if (found.sessions.length !== 1 || found.sessions[0] !== session) throw refusal("respondent-session-mismatch");
+  if (poolOf(code) === null) throw refusal("respondent-session-program-unavailable");
+  const sessions = surveySessions(code);
+  if (sessions === null || sessions.length !== 1 || sessions[0] !== session) throw refusal("respondent-session-mismatch");
+};
+
+// Whether a write of a program is respondent-bound, from the item's label and the canonical
+// language of the program being written. They must agree, except on a new item, whose label
+// follows its first program. With the flag on, a write whose program language is unknown is
+// refused: it can't be shown not to be a survey response.
+export const governedWrite = ({ item, label, canonical }: { item: ItemLike; label: unknown; canonical: unknown }): boolean => {
+  if (!respondentSessionsEnabled()) return false;
+  if (canonical === undefined || canonical === null || canonical === "") throw refusal("respondent-session-program-unavailable");
+  const byLabel = isRespondentBound(label) || hasSession(item);
+  const byTask = isRespondentBound(canonical);
+  if (byLabel !== byTask && !isNew(item)) throw refusal("respondent-session-language-mismatch");
+  return byTask;
 };
 
 // At commit, inside the write's transaction, with the item as that transaction read it.
-// Decides the session again from that read (the version and session the write lands on) and
-// checks the program being written against it. Returns the fields to add to the write: the
-// session, when this write establishes it. Not governed: nothing to add.
-export const commitGuard = ({ item, itemId, lang, code, expected }: {
+// Decides the session again from that read and checks the program being written against it.
+// `evidence` is the canonical task the plan was demonstrated from: the item must still hold
+// that task. Returns the fields to add to the write: the session, when this write establishes
+// it. Not respondent-bound: nothing to add.
+export const commitGuard = ({ item, itemId, label, canonical, code, expected, evidence = null }: {
   item: ItemLike;
   itemId: string;
-  lang: unknown;
+  label: unknown;
+  canonical: unknown;
   code: unknown;
-  // The session the program was folded with, when the caller decided one earlier.
   expected?: string | null;
+  evidence?: TaskHead | null;
 }): Record<string, string> => {
-  if (!governs(lang)) return {};
-  const plan = planSession(item, itemId);
+  if (!governedWrite({ item, label, canonical })) return {};
+  const plan = planSession(item, itemId, evidence);
   if (expected !== undefined && expected !== null && expected !== plan.session) throw refusal("respondent-session-changed");
-  if (code === undefined || code === null) throw refusal("respondent-session-program-unavailable");
   assertProgramSession(code, plan.session);
   return plan.initialize ? { [RESPONDENT_SESSION_FIELD]: plan.session } : {};
 };
@@ -195,16 +263,33 @@ export const withoutRespondentSession = <T extends Record<string, any>>(doc: T):
   return copy;
 };
 
-// Copy, Share and claim of a governed item aren't supported yet (they need a fresh
-// reconstruction or a rebinding): refused, so none can bypass the session rules.
-export const copyRefused = (lang: unknown) => governs(lang);
+// Copy, Share and claim of a respondent-bound item aren't supported yet (they need a fresh
+// reconstruction or a rebinding): refused, so none can bypass the session rules. Decided from
+// the label and the canonical task: a program that can't be read is refused too.
+export const assertCopyAllowed = async ({ label, taskId, code, auth }: { label: unknown; taskId?: unknown; code?: unknown; auth: any }) => {
+  if (!respondentSessionsEnabled()) return;
+  if (isRespondentBound(label)) throw refusal("respondent-session-copy-unsupported");
+  if (typeof taskId === "string" && taskId) {
+    let head: TaskHead;
+    try {
+      head = await taskHead(taskId, auth);
+    } catch {
+      throw refusal("respondent-session-program-unavailable");
+    }
+    if (isRespondentBound(head.lang)) throw refusal("respondent-session-copy-unsupported");
+    return;
+  }
+  // A program with no canonical task can't be shown not to be a survey response.
+  if (code !== undefined && code !== null) throw refusal("respondent-session-unverified");
+};
 
 // The session a producer should fold for `itemId` (generation, the editor's parse), read from
-// the caller's own item: null when nothing is governed (fold the item's id, as today), the
-// session otherwise. Refused (RespondentSessionRefused) when it isn't demonstrated. An item
-// the caller can't see, or one not created yet, is planned as new; the commit decides again.
+// the caller's own item and its canonical task: null when nothing is governed (fold the item's
+// id, as today), the session otherwise. Refused (RespondentSessionRefused) when it isn't
+// demonstrated. An item the caller can't see, or one not created yet, is planned as new; the
+// commit decides again.
 export const respondentSessionForRequest = async ({ auth, itemId, lang }: {
-  auth: { uid?: string; freePlan?: boolean; sessionNamespace?: string } | null | undefined;
+  auth: { uid?: string; freePlan?: boolean; sessionNamespace?: string; token?: string } | null | undefined;
   itemId: unknown;
   lang: unknown;
 }): Promise<string | null> => {
@@ -214,5 +299,5 @@ export const respondentSessionForRequest = async ({ auth, itemId, lang }: {
     const data = (await db().doc(`users/${auth.uid}/items/${itemId}`).get()).data() ?? null;
     item = data && isItemVisibleToFreePlan(data, auth as any, { byId: true }) ? data : null;
   }
-  return planSession(item, itemId).session;
+  return planSession(item, itemId, await gatherEvidence(item, auth)).session;
 };

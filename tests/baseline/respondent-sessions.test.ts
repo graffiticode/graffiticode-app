@@ -38,7 +38,7 @@ const fold = async (src: string, itemId?: string) => {
   assert.equal(r.errors, null, JSON.stringify(r.errors));
   return JSON.parse(r.code);
 };
-const sessionsOf = (code: unknown) => core.programSessions(code)?.sessions;
+const sessionsOf = (code: unknown) => core.surveySessions(code);
 const itemDoc = async (uid: string, id: string) => (await h.db.doc(`users/${uid}/items/${id}`).get()).data();
 
 // A seeded item: its stored program, and a task for it in the fake backend.
@@ -214,16 +214,24 @@ test("Copy, Share and claim of a respondent-bound item are refused; nothing is c
   assert.equal(shared.success, false);
   assert.match(shared.message, /copied, shared or claimed/);
   assert.equal((await h.db.collection("users/bob/items").get()).size, 0);
-  // Claim: the workspace's other items are claimed; the survey stays, unchanged.
+  // Claim: a workspace holding a survey is refused whole, before anything is copied, so the
+  // existing claim page shows the refusal rather than "Nothing to claim".
   const trial = { uid: TRIAL_UID, token: userToken(TRIAL_UID) };
-  await seed(TRIAL_UID, "trial-survey", { src: PROGRAM, foldWith: "trial-survey", extra: { freePlan: true, sessionNamespace: "ws-a", expiresAt: Date.now() + 3_600_000 } });
-  await h.db.doc(`users/${TRIAL_UID}/items/trial-other`).set({ id: "trial-other", name: "x", lang: "0175", mark: 1, help: "[]", client: "mcp", created: 1, updated: 1, freePlan: true, sessionNamespace: "ws-a", expiresAt: Date.now() + 3_600_000 });
-  const before = await itemDoc(TRIAL_UID, "trial-survey");
-  const claimed = await core.claimFreePlanSession({ auth: alice, trialAuth: trial, sessionNamespace: "ws-a", sessionUuid: "u-1" });
-  assert.equal(claimed.transferred, 1);
-  assert.deepEqual(claimed.items.map((i: any) => i.lang), ["0175"]);
-  assert.deepEqual(claimed.notContinued, [{ lang: "0182", reason: "respondent-session-copy-unsupported" }]);
-  assert.deepEqual(await itemDoc(TRIAL_UID, "trial-survey"), before);
+  const live = { freePlan: true, sessionNamespace: "ws-a", expiresAt: Date.now() + 3_600_000 };
+  await h.db.doc(`users/${TRIAL_UID}/items/trial-other`).set({ id: "trial-other", name: "x", lang: "0175", mark: 1, help: "[]", client: "mcp", created: 1, updated: 1, ...live });
+  await seed(TRIAL_UID, "trial-survey", { src: PROGRAM, foldWith: "trial-survey", extra: live });
+  // A survey labelled as another language is found by its task.
+  await seed(TRIAL_UID, "trial-disguised", { src: PROGRAM, foldWith: "trial-disguised", extra: { ...live, lang: "0175" } });
+  const before = (await h.db.collection(`users/${TRIAL_UID}/items`).get()).docs.map((d: any) => d.data());
+  for (const ns of ["ws-a"]) {
+    await assert.rejects(core.claimFreePlanSession({ auth: alice, trialAuth: trial, sessionNamespace: ns, sessionUuid: "u-1" }), /copied, shared or claimed/);
+  }
+  assert.equal((await h.db.collection("users/alice/items").get()).docs.filter((d: any) => !["item-C", "item-C2"].includes(d.id)).length, 0);
+  assert.deepEqual((await h.db.collection(`users/${TRIAL_UID}/items`).get()).docs.map((d: any) => d.data()), before);
+  // Through GraphQL, as the claim page calls it: an error, with the reason's message.
+  const { mintClaimToken } = await import("@graffiticode-app/core/lib/claim-token");
+  const claimToken = await mintClaimToken({ sessionNamespace: "ws-a", sessionUuid: "u-1" });
+  assert.match(errorOf(await h.gql(`mutation($t:String!){ claimFreePlanSession(token:$t){ transferred } }`, { t: claimToken }, ALICE)).message, /copied, shared or claimed/);
 });
 
 test("flag off: L0182 behaves as today, and a copy never carries the source's session", async () => {
@@ -311,6 +319,16 @@ test("the route: off by default, the listed caller only, the exact body", async 
   process.env.RESPONDENT_AUTHORITY_AUDIENCE = AUD;
   process.env.RESPONDENT_AUTHORITY_CALLERS = API;
   try {
+    // Without the trial uid the shared account can't be classified: no answers at all.
+    const trialUid = process.env.FREE_PLAN_UID;
+    delete process.env.FREE_PLAN_UID;
+    await h.db.doc(`users/${TRIAL_UID}/items/legacy`).set({ id: "legacy", lang: "0182" });
+    try {
+      assert.equal((await call({ session: "legacy" }, `${API}|${AUD}`)).status, 404);
+    } finally {
+      process.env.FREE_PLAN_UID = trialUid;
+    }
+    assert.deepEqual((await call({ session: "legacy" }, `${API}|${AUD}`)).json, { unknown: true });
     assert.equal((await call({ session: "s-route" })).status, 403);
     assert.equal((await call({ session: "s-route" }, `${API}|urn:other`)).status, 403);
     assert.equal((await call({ session: "s-route" }, `someone@x.iam.gserviceaccount.com|${AUD}`)).status, 403);
@@ -323,3 +341,65 @@ test("the route: off by default, the listed caller only, the exact body", async 
     delete process.env.RESPONDENT_AUTHORITY_CALLERS;
   }
 });
+
+// --- review regressions (app#142 at 9ec2acfa) -------------------------------
+
+test("a computed attribute can't supply another session past the check", async () => {
+  await seed("alice", "item-V", { src: PROGRAM, foldWith: "item-V", respondentSession: "item-V" });
+  const before = await itemDoc("alice", "item-V");
+  let parsed = 0;
+  for (const src of [
+    'survey [id "civic-priorities" session-id "item-V" {sessionId: "other-session"}]..',
+    'survey get 1 [session-id "item-V" {sessionId: "other-session"}]..',
+    'survey [id "civic-priorities" session-id "item-V" response [choices ["a"] {sessionId: "other-session"}]]..',
+  ]) {
+    const r = await parseCode({ lang: "0182", src, publicValues: { itemId: "item-V" } });
+    if (r.errors) continue; // the parser refused it: nothing to save
+    parsed += 1;
+    const t = h.addTask({ lang: "0182", code: JSON.parse(r.code) });
+    await assert.rejects(core.updateItem({ auth: alice, id: "item-V", taskId: t }), (err: any) => err.reason === "respondent-session-mismatch", src);
+    // The editor's parse refuses it too.
+    assert.match(ok(await parseQuery(ALICE, src, "item-V")).parse.errors[0].message, /nothing computed/);
+  }
+  assert.equal(parsed, 3, "every form parses, so each reached the save check");
+  assert.deepEqual(await itemDoc("alice", "item-V"), before);
+});
+
+test("the task's own language decides: an L0182 task labelled L0175 is neither copied nor saved", async () => {
+  const { taskId } = await seed("alice", "item-L", { src: PROGRAM, foldWith: "item-L", respondentSession: "item-L" });
+  // Copy, labelled as another language.
+  await assert.rejects(core.createItem({ auth: alice, lang: "0175", taskId, help: "[]" }), /copied, shared or claimed/);
+  // Saved onto an L0175 item.
+  const l175 = h.addTask({ lang: "0175", code: { root: 1, "1": { tag: "STR", elts: ["x"] } } });
+  await h.db.doc("users/alice/items/item-P").set({ id: "item-P", name: "p", lang: "0175", mark: 1, help: "[]", client: "console", created: 1, updated: 1, taskId: l175 });
+  await assert.rejects(core.updateItem({ auth: alice, id: "item-P", taskId }), (err: any) => err.reason === "respondent-session-language-mismatch");
+  assert.equal((await itemDoc("alice", "item-P")).taskId, l175);
+  // Shared, labelled as another language.
+  await h.db.doc("users/alice/items/item-L").update({ lang: "0175" });
+  await h.db.doc("users/alice").set({ name: "alice" }, { merge: true });
+  await h.db.doc("users/bob").set({ name: "bob" });
+  assert.equal((await core.shareItem({ auth: alice, itemId: "item-L", targetUserId: "bob" })).success, false);
+  assert.equal((await h.db.collection("users/bob/items").get()).size, 0);
+});
+
+test("cached code never proves a session: the canonical task does, and missing evidence initializes nothing", async () => {
+  // The item's cached code says its own id; its canonical task carries another session.
+  const { taskId } = await seed("alice", "item-K", { src: PROGRAM, foldWith: "item-original" });
+  await h.db.doc("users/alice/items/item-K").update({ code: await fold(PROGRAM, "item-K") });
+  const before = await itemDoc("alice", "item-K");
+  h.setLlm(() => fenced(PROGRAM));
+  assert.match(errorOf(await startGeneration(ALICE, { itemId: "item-K", currentSrc: PROGRAM })).message, /another item's session/);
+  const t = h.addTask({ lang: "0182", code: await fold(PROGRAM, "item-K") });
+  await assert.rejects(core.updateItem({ auth: alice, id: "item-K", taskId: t }), (err: any) => err.reason === "respondent-session-historical-copy");
+  assert.deepEqual(await itemDoc("alice", "item-K"), before);
+  assert.equal(before.taskId, taskId);
+  // A task the api can't produce: unverified, never initialized.
+  await h.db.doc("users/alice/items/item-U").set({ id: "item-U", name: "u", lang: "0182", mark: 1, help: "[]", client: "console", created: 1, updated: 1, taskId: "no-such-task", code: await fold(PROGRAM, "item-U") });
+  const t2 = h.addTask({ lang: "0182", code: await fold(PROGRAM, "item-U") });
+  await assert.rejects(core.updateItem({ auth: alice, id: "item-U", taskId: t2 }), (err: any) => err.reason === "respondent-session-unverified");
+  assert.match(ok(await parseQuery(ALICE, PROGRAM, "item-U")).parse.errors[0].message, /couldn't be checked/);
+  const u = await itemDoc("alice", "item-U");
+  assert.equal(u.taskId, "no-such-task");
+  assert.equal(u.respondentSession, undefined);
+});
+

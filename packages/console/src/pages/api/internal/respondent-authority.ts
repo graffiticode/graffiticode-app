@@ -5,7 +5,7 @@
 //   RESPONDENT_AUTHORITY_CALLERS   comma-separated service accounts allowed
 //   FREE_PLAN_UID                  the shared trial uid, never answered as a user principal
 //
-// Both of the first two are required: without them (the default) the route answers 404. The api
+// All three are required: without them (the default) the route answers 404. The api
 // treats any answer but a 200 with a valid body as "unavailable", temporary and never allowing.
 import type { NextApiRequest, NextApiResponse } from "next";
 import { OAuth2Client } from "google-auth-library";
@@ -41,7 +41,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     const answer = await respondentAuthorityAnswer({
       session,
       findItems: firestoreRespondentRecords(getFirestore()),
-      freePlanUid: process.env.FREE_PLAN_UID || null,
+      freePlanUid: config.freePlanUid,
     });
     return res.status(200).json(answer);
   } catch (err) {

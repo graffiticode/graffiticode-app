@@ -7,7 +7,7 @@ import { adoptSiblingWorkspace } from "./lib/workspace-adoption.js";
 import { mintSessionToken, isSessionTokenConfigured } from "./lib/free-plan-session-token.js";
 import { mintClaimToken } from "./lib/claim-token.js";
 import { db } from "./db.js";
-import { copyRefused, withoutRespondentSession } from "./respondent-session.js";
+import { assertCopyAllowed, withoutRespondentSession } from "./respondent-session.js";
 import type { AuthArg } from "./types.js";
 
 /**
@@ -223,19 +223,21 @@ export async function claimFreePlanSession({
     .where("sessionNamespace", "==", sessionNamespace)
     .get();
 
+  // A workspace holding a respondent-bound item can't be claimed yet (respondent-session.ts):
+  // the whole claim is refused before anything is copied, decided by each item's canonical
+  // task, so nothing is left half-claimed.
+  for (const doc of snapshot.docs) {
+    const data = doc.data();
+    if (typeof data.expiresAt === "number" && data.expiresAt <= now) continue;
+    await assertCopyAllowed({ label: data.lang, taskId: data.taskId, code: data.code, auth: trialAuth });
+  }
+
   let transferred = 0;
   const items: { id: string; lang: string; created: number }[] = [];
-  // Respondent-bound items a claim can't continue yet (respondent-session.ts): left in the
-  // workspace, unchanged, with nothing created for them.
-  const notContinued: { id: string; lang: string; reason: string }[] = [];
   const claimedPairs: { from: string; to: string }[] = [];
   for (const doc of snapshot.docs) {
     const data = doc.data();
     if (typeof data.expiresAt === "number" && data.expiresAt <= now) continue;
-    if (copyRefused(data.lang)) {
-      notContinued.push({ id: doc.id, lang: String(data.lang || ""), reason: "respondent-session-copy-unsupported" });
-      continue;
-    }
 
     // The lazy repost in getItem/getItems needs an accurate AST. The taskId on
     // the doc is authoritative (api.graffiticode.org owns the canonical task),
@@ -303,7 +305,6 @@ export async function claimFreePlanSession({
     transferred,
     sessionNamespace,
     items: items.map(({ id, lang }) => ({ id, lang })),
-    ...(notContinued.length ? { notContinued: notContinued.map(({ lang, reason }) => ({ lang, reason })) } : {}),
   };
   } catch (err: any) {
     logClaimEvent({ outcome: "error", session: sessionNamespace, claimId, err: String(err?.message ?? err) });

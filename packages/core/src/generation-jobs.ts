@@ -37,7 +37,7 @@ import { accountFirstCompletion, billingRefs } from "./billing.js";
 import { newItemDoc } from "./items.js";
 import { bindClaim, readClaim, type IdempotencyClaim } from "./idempotency.js";
 import { NEVER, processEffectsFor, recordEffect, connectionIntent, recordConnectionWrite, type ConnectionIntent } from "./effects.js";
-import { RespondentSessionRefused, commitGuard, governs, planSession } from "./respondent-session.js";
+import { RespondentSessionRefused, commitGuard, gatherEvidence, governs, planSession, type TaskHead } from "./respondent-session.js";
 
 export const JOB_DEADLINE_MS = 45 * 60_000;
 export const LEASE_MS = 3 * 60_000;
@@ -236,6 +236,11 @@ export async function reserveGeneration({
   };
   dispatch.nextDispatchAt = now + FIRST_WAKE_GRACE_MS;
 
+  // A respondent-bound revision needs its session's evidence, the item's canonical task, read
+  // before the transaction; the transaction checks the item still holds that task.
+  let evidence: TaskHead | null = null;
+  if (itemId && governs(lang)) evidence = await gatherEvidence((await itemRef.get()).data() ?? null, auth);
+
   await db().runTransaction(async (tx) => {
     const key = await readClaim(tx, idempotency);
     if (!itemId) {
@@ -250,7 +255,7 @@ export async function reserveGeneration({
     assertNoActiveGeneration(item);
     // A respondent-bound revision only where the item's session is established or
     // demonstrated (respondent-session.ts); otherwise refused before anything is spent.
-    if (governs(item.lang ?? lang)) planSession(item, id);
+    if (governs(item.lang ?? lang)) planSession(item, id, evidence);
     const current = item.taskId ?? null;
     if (baseTaskId !== undefined && (baseTaskId ?? null) !== current) {
       throw new ConflictError("item_changed", "This item changed since the revision was prepared. Read it again (get_item), then retry.");
@@ -451,7 +456,8 @@ async function principalFor(generationId: string, env: JobEnvelope): Promise<Pri
 }
 
 // `respondentSession`: the session the program was folded with, for a respondent-bound item.
-type Generated = { taskId: string; taskCode?: unknown; language?: string; upstreamLangs?: string[]; respondentSession?: string | null };
+// `evidence`: the canonical task the session was demonstrated from (respondent-session.ts).
+type Generated = { taskId: string; taskCode?: unknown; language?: string; upstreamLangs?: string[]; respondentSession?: string | null; evidence?: TaskHead | null };
 
 export async function completeJob(generationId: string, owner: string, auth: Principal, result: Generated, connection: ConnectionIntent, now = Date.now()) {
   const source: VersionSource = "generation-job";
@@ -465,7 +471,10 @@ export async function completeJob(generationId: string, owner: string, auth: Pri
     // The respondent session, decided again from the item this transaction read, and checked
     // in the program it writes (respondent-session.ts). A refusal writes nothing.
     const sessionFields = taskIdChanged
-      ? commitGuard({ item, itemId: env.itemId, lang, code: result.taskCode, expected: result.respondentSession })
+      ? commitGuard({
+        item, itemId: env.itemId, label: item.lang ?? env.lang, canonical: result.language,
+        code: result.taskCode, expected: result.respondentSession, evidence: result.evidence ?? null,
+      })
       : {};
     const billing = taskIdChanged && firstTaskId && !item.billed && !item.sharedFrom && !item.claimedFrom;
     // Non-Latin CONTENT in this turn (e.g. Korean inside an English, agent-written
@@ -597,11 +606,13 @@ export async function runJobV2(generationId: string): Promise<{ status: number; 
     // A respondent-bound item folds its session, never its own id by default
     // (respondent-session.ts). Undemonstrated: the job fails, and the item is unchanged.
     let respondentSession: string | null = null;
+    let evidence: TaskHead | null = null;
     if (governs(env.lang)) {
       // The job's own item, by its path: the worker acts for the envelope's principal.
       const item = (await db().doc(env.itemPath).get()).data() ?? null;
       try {
-        respondentSession = planSession(item, env.itemId).session;
+        evidence = await gatherEvidence(item, auth);
+        respondentSession = planSession(item, env.itemId, evidence).session;
       } catch (err) {
         if (!(err instanceof RespondentSessionRefused)) throw err;
         await failJob(generationId, owner, { code: err.reason, retryable: false, message: err.message }, auth);
@@ -635,7 +646,7 @@ export async function runJobV2(generationId: string): Promise<{ status: number; 
     const connection = env.externalWrites === false ? null : await connectionIntent(auth, lang, result.taskCode);
     holding();
     try {
-      await completeJob(generationId, owner, auth, { ...result, respondentSession }, connection);
+      await completeJob(generationId, owner, auth, { ...result, respondentSession, evidence }, connection);
     } catch (err) {
       if (!(err instanceof RespondentSessionRefused)) throw err;
       // The program doesn't carry the item's session as the commit read it: fail the job,
