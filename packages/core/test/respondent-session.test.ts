@@ -105,6 +105,90 @@ test("a session is read only from one supported survey with literal attributes",
   assert.equal(surveySessions({ "1": { tag: "STR", elts: ["x"] } }), null);
 });
 
+// A response whose list is built by `build`, which returns the response list's node id.
+const withResponse = (build: (p: any, id: () => number) => number) =>
+  pool({ extra: [(p: any, id: () => number) => ({ tag: "RESPONSE", elts: [build(p, id)] })] });
+// A pool that counts its node reads and stops a walk that does more than `budget` of them, so
+// a regression to exponential work fails at once instead of blocking the event loop.
+const metered = (p: Record<string, any>, budget = 20_000) => {
+  let reads = 0;
+  const counted = new Proxy(p, {
+    get(target, key) {
+      if (key !== "root" && ++reads > budget) throw new Error(`more than ${budget} node reads`);
+      return Reflect.get(target, key);
+    },
+  });
+  return { counted, reads: () => reads };
+};
+// `n` lists, each holding its predecessor twice, over one literal: 2^n paths, n + 1 nodes.
+const doubling = (n: number) => (p: any, id: () => number) => {
+  let prev = id();
+  p[String(prev)] = { tag: "STR", elts: ["a"] };
+  for (let i = 0; i < n; i++) {
+    const l = id();
+    p[String(l)] = { tag: "LIST", elts: [prev, prev] };
+    prev = l;
+  }
+  return prev;
+};
+
+test("validation work is linear in the pool, whatever it shares or cycles", () => {
+  // The review's reproduction: 45 doubly shared lists (about 2^45 paths), under the depth limit.
+  const shared = metered(withResponse(doubling(45)));
+  assert.deepEqual(surveySessions(shared.counted), ["item-1"]);
+  assert.ok(shared.reads() < 500, `${shared.reads()} reads`);
+  // Shared past the depth limit: refused, also in linear work.
+  const deep = metered(withResponse(doubling(70)));
+  assert.equal(surveySessions(deep.counted), null);
+  assert.ok(deep.reads() < 500, `${deep.reads()} reads`);
+  // A shared node reached first shallow and then deep counts at its deepest: exactly at the
+  // limit is accepted, one past it refused.
+  const chain = (n: number, tail: number) => (p: any, id: () => number) => {
+    let prev = tail;
+    for (let i = 0; i < n; i++) { const l = id(); p[String(l)] = { tag: "LIST", elts: [prev] }; prev = l; }
+    return prev;
+  };
+  const sharedTail = (deepBy: number) => withResponse((p, id) => {
+    const t = doubling(1)(p, id); // height 1
+    const deepSide = chain(deepBy, t)(p, id);
+    const top = id();
+    p[String(top)] = { tag: "LIST", elts: [t, deepSide] };
+    return top;
+  });
+  // top at depth 0, the chain's lists at 1..deepBy, t below them, its literal at deepBy + 2.
+  assert.deepEqual(surveySessions(sharedTail(62)), ["item-1"]);
+  assert.equal(surveySessions(sharedTail(63)), null);
+  // Cycles: a list holding itself, two lists holding each other, a word over its own list.
+  assert.equal(surveySessions(metered(withResponse((p, id) => { const l = id(); p[String(l)] = { tag: "LIST", elts: [l] }; return l; })).counted), null);
+  assert.equal(surveySessions(metered(withResponse((p, id) => {
+    const a = id(); const b = id();
+    p[String(a)] = { tag: "LIST", elts: [b] };
+    p[String(b)] = { tag: "LIST", elts: [a] };
+    return a;
+  })).counted), null);
+  assert.equal(surveySessions(metered(withResponse((p, id) => {
+    const l = id(); const w = id();
+    p[String(l)] = { tag: "LIST", elts: [w] };
+    p[String(w)] = { tag: "CHOICES", elts: [l] };
+    return l;
+  })).counted), null);
+  // A cycle after a valid shared prefix, and many responses over one shared value.
+  assert.equal(surveySessions(metered(withResponse((p, id) => {
+    const v = doubling(30)(p, id); const c = id();
+    p[String(c)] = { tag: "LIST", elts: [c] };
+    const top = id();
+    p[String(top)] = { tag: "LIST", elts: [v, v, c] };
+    return top;
+  })).counted), null);
+  let value: number | undefined;
+  const many = metered(pool({ extra: Array.from({ length: 200 }, () => (p: any, id: () => number) => {
+    value ??= doubling(40)(p, id);
+    return { tag: "RESPONSE", elts: [value] };
+  }) }));
+  assert.deepEqual(surveySessions(many.counted), ["item-1"]);
+  assert.ok(many.reads() < 2_000, `${many.reads()} reads`);
+});
+
 test("a new item starts its own session; an established one is kept", () => {
   assert.deepEqual(planSession(null, "item-1"), { session: "item-1", initialize: true });
   assert.deepEqual(planSession({ id: "item-1" }, "item-1"), { session: "item-1", initialize: true });

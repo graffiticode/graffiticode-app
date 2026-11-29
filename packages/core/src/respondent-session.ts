@@ -120,13 +120,42 @@ export const surveySessions = (code: unknown): string[] | null => {
     return n && typeof n === "object" && typeof n.tag === "string" && Array.isArray(n.elts) ? n : undefined;
   };
   const str = (n: any): string | null => (n?.tag === "STR" && typeof n.elts[0] === "string" ? n.elts[0] : null);
-  // A response value: a literal, a list of values, or a response word over one value.
-  const responseValue = (n: any, depth: number): boolean => {
-    if (!n || depth > DEPTH_LIMIT) return false;
-    if (LITERALS.has(n.tag)) return true;
-    if (n.tag === "LIST") return n.elts.every((e: unknown) => responseValue(node(e), depth + 1));
-    if (RESPONSE_WORDS.has(n.tag)) return n.elts.length === 1 && responseValue(node(n.elts[0]), depth + 1);
-    return false;
+  // A response value: a literal, a list of values, or a response word over one value, at most
+  // DEPTH_LIMIT deep. The pool is a graph: the parser shares equal nodes, and a request can
+  // share or cycle them on purpose. So each node is judged once, by its height (the longest
+  // path below it, 0 for a literal, -1 for an invalid value), and a node reached again while
+  // it is still being judged is a cycle, so invalid. The work is linear in the pool's edges,
+  // and the recursion is never deeper than the limit.
+  const heights = new Map<string, number>();
+  const judging = new Set<string>();
+  const height = (id: unknown, depth: number): number => {
+    const n = node(id);
+    if (!n || depth > DEPTH_LIMIT) return -1;
+    const key = String(id);
+    const known = heights.get(key);
+    if (known !== undefined) return known;
+    if (judging.has(key)) return -1;
+    judging.add(key);
+    let h = -1;
+    if (LITERALS.has(n.tag)) {
+      h = 0;
+    } else if (n.tag === "LIST" || (RESPONSE_WORDS.has(n.tag) && n.elts.length === 1)) {
+      h = 0;
+      for (const e of n.elts) {
+        const c = height(e, depth + 1);
+        if (c < 0) { h = -1; break; }
+        h = Math.max(h, c + 1);
+      }
+    }
+    judging.delete(key);
+    // A failure from the depth bound below this node depends on where it was reached, not on
+    // the node; it fails the whole value anyway, so it isn't remembered as the node's own.
+    if (h >= 0) heights.set(key, h);
+    return h;
+  };
+  const responseValue = (id: unknown): boolean => {
+    const h = height(id, 0);
+    return h >= 0 && h <= DEPTH_LIMIT;
   };
   const prog = node(pool.root);
   if (prog?.tag !== "PROG" || prog.elts.length !== 1) return null;
@@ -150,7 +179,7 @@ export const surveySessions = (code: unknown): string[] | null => {
       if (s === null) return null;
       sessions.push(s);
     } else if (a.tag === "RESPONSE") {
-      if (arg?.tag !== "LIST" || !responseValue(arg, 0)) return null;
+      if (arg?.tag !== "LIST" || !responseValue(a.elts[0])) return null;
     } else {
       return null;
     }
