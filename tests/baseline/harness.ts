@@ -18,6 +18,9 @@ import path from "node:path";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const CONSOLE = path.join(ROOT, "packages/console");
 const STATIC = (lang: string) => {
+  // An offline fixture first (tests/baseline/fixtures/lNNNN): a language with no npm package.
+  const fixture = path.join(ROOT, `tests/baseline/fixtures/l${lang}`);
+  if (existsSync(fixture)) return fixture;
   const dir = path.join(ROOT, `node_modules/@graffiticode/l${lang}/dist/static`);
   return existsSync(dir) ? dir : path.join(ROOT, "node_modules/@graffiticode/l0175/dist/static");
 };

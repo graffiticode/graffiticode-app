@@ -55,6 +55,7 @@ import { buildRevisionLimitError } from "../free-plan-quota.js";
 import { trialItemRevisionLimit } from "../plans-config.js";
 import { getFirestore } from "../../utils/db/index.js";
 import { parseCode, postTask } from "../task-api.js";
+import { RespondentSessionRefused, assertProgramSession, governs } from "../../respondent-session.js";
 
 type AuthArg = {
   uid: string;
@@ -130,6 +131,10 @@ export async function generateCodeForRequest({
   // runs inside the server, where mutating process.env.SCOPE_GATE_ENABLED would disable the gate
   // for every concurrent user request.
   skipScopeGate = false,
+  // A respondent-bound item's session (core/src/respondent-session.ts): folded as
+  // `publicValues.itemId` in place of the item's own id, and checked in the parsed program
+  // before it is posted. Absent: the item's id, as before.
+  respondentSession = undefined,
 }) {
   const rid = generateRequestId();
 
@@ -521,7 +526,8 @@ export async function generateCodeForRequest({
     // user credentials are retired, and external APIs are reached only through a
     // connection (the credential broker).
     const publicValues: Record<string, string> = {};
-    if (itemId) publicValues.itemId = itemId;
+    if (respondentSession) publicValues.itemId = respondentSession;
+    else if (itemId) publicValues.itemId = itemId;
     // An empty generation is a GENERATOR failure, and must not be reported as a
     // parser one.
     //
@@ -774,6 +780,16 @@ export async function generateCodeForRequest({
       };
     }
 
+    // A respondent-bound program carries its response's session exactly once; anything else
+    // is refused before it is posted, so nothing is stored.
+    if (respondentSession && governs(headLang)) {
+      try {
+        assertProgramSession(code, respondentSession);
+      } catch (err) {
+        if (!(err instanceof RespondentSessionRefused)) throw err;
+        return { src, taskId: null, language, description, changeSummary, model, provider, tier, usage, errors: [{ message: err.message, code: err.reason, from: -1, to: -1 }], upstreamLangs: [], rid };
+      }
+    }
     const tPost = Date.now();
     const taskData = await postTask({
       auth,

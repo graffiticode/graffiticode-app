@@ -1,6 +1,7 @@
 import type { NextApiRequest, NextApiResponse } from "next";
 import { generateCodeForRequest } from "@graffiticode-app/core/lib/code-generation/generate-for-request";
 import { admitRequest, resolveAuth } from "@graffiticode-app/core/auth";
+import { RespondentSessionRefused, respondentSessionForRequest } from "@graffiticode-app/core/respondent-session";
 import { respondWithKeepalive } from "../../lib/keepalive-json";
 import { withInstallation } from "../../lib/with-installation";
 
@@ -53,6 +54,16 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     }
   }
 
+  // A respondent-bound item's session (respondent-session.ts), as the mutation folds it.
+  let respondentSession: string | null;
+  try {
+    respondentSession = await respondentSessionForRequest({ auth, itemId, lang: language });
+  } catch (err) {
+    if (!(err instanceof RespondentSessionRefused)) throw err;
+    res.status(409).json({ error: err.reason, message: err.message });
+    return;
+  }
+
   await respondWithKeepalive(res, () =>
     generateCodeForRequest({
       auth,
@@ -63,6 +74,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       currentData: parsedCurrentData,
       conversationSummary,
       itemId,
+      respondentSession: respondentSession ?? undefined,
     }),
   );
 }

@@ -7,6 +7,7 @@ import { adoptSiblingWorkspace } from "./lib/workspace-adoption.js";
 import { mintSessionToken, isSessionTokenConfigured } from "./lib/free-plan-session-token.js";
 import { mintClaimToken } from "./lib/claim-token.js";
 import { db } from "./db.js";
+import { assertCopyAllowed, withoutRespondentSession } from "./respondent-session.js";
 import type { AuthArg } from "./types.js";
 
 /**
@@ -222,6 +223,15 @@ export async function claimFreePlanSession({
     .where("sessionNamespace", "==", sessionNamespace)
     .get();
 
+  // A workspace holding a respondent-bound item can't be claimed yet (respondent-session.ts):
+  // the whole claim is refused before anything is copied, decided by each item's canonical
+  // task, so nothing is left half-claimed.
+  for (const doc of snapshot.docs) {
+    const data = doc.data();
+    if (typeof data.expiresAt === "number" && data.expiresAt <= now) continue;
+    await assertCopyAllowed({ label: data.lang, taskId: data.taskId, code: data.code, auth: trialAuth });
+  }
+
   let transferred = 0;
   const items: { id: string; lang: string; created: number }[] = [];
   const claimedPairs: { from: string; to: string }[] = [];
@@ -250,8 +260,9 @@ export async function claimFreePlanSession({
     const newId = targetRef.id;
     const timestamp = Date.now();
 
+    // Never the source's respondent session: continuing one is a rebinding, not a copy.
     const claimedItem: Record<string, any> = {
-      ...data,
+      ...withoutRespondentSession(data),
       id: newId,
       taskId: null, // triggers lazy repost in getItem/getItems under the new uid
       claimedFrom: sessionUuid,

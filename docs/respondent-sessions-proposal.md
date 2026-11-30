@@ -1,6 +1,6 @@
 # Respondent sessions: a console proposal
 
-**Status:** proposal, docs only, revised after review (2026-11-25). Nothing here is implemented or approved for implementation. It changes no stored item, task or session, and historical sessions are never rewritten.
+**Status:** proposal, revised after review (2026-11-25), and aligned on 2026-11-29 with the graffiticode api's merged continuation contract (protocol (c): bindings and operations in the api's store; `packages/api/src/continuations.js`, `respondent.js`). **The foundation is implemented behind `RESPONDENT_SESSIONS=on` (default off):** the server-owned `respondentSession`, its folding and validation (§4.2), and the `respondent-authority` route (§4.3), in `packages/core/src/respondent-session.ts` and `packages/console/src/lib/respondent-authority.ts`. Copy, Share and claim of a respondent-bound item are refused while it is on (§4.1 reconstruction and §4.4 rebinding are not implemented). Nothing else here is implemented. It changes no stored item, task or session, and historical sessions are never rewritten.
 
 **Why now.** C4 in the backend (`graffiticode` `docs/c4-l0182-assignment-plan.md`) gives each L0182 respondent a durable survey assignment keyed by `(survey, session)`, where the session is the console item id folded into the program. On submission, C4 freezes the **assignment and the survey model** the answers were given against. It does not freeze the answer text, which stays in the program. The slice 0 inventory (`graffiticode` `docs/evidence/interpreter-c4-l0182/slice0-inventory.md`) showed that a copied literal session is **not** reliable evidence of who the respondent is or who owns the response: copies carry their source's session. The owner's direction (2026-11-25):
 - a new respondent's copy gets a fresh session;
@@ -122,34 +122,37 @@ The console never edits a folded AST. A fresh copy is **reconstructed** from a c
 ### 4.3 Respondent authority, separate from item authority
 
 - **Item authority is unchanged.** `POST /api/internal/item-authority { itemId }` keeps answering who owns an item and whether it is public. Policy's C5 capture checks keep using it exactly as today.
-- **A new, response-specific lookup:** `POST /api/internal/respondent-authority { session }` answers with a **principal**, never a bare uid:
-  - `{ bound: true, principal, itemId, revision, via }` from a binding record;
-  - `{ bound: false, principal }` from the item whose id equals the session, when there is no binding: today's derivation, the default;
-  - `{ unknown: true }`, when neither exists;
+- **A new, response-specific lookup, for unbound sessions only:** `POST /api/internal/respondent-authority { session }` answers with a **principal**, never a bare uid. Its top-level shapes are exactly the merged api's (`respondent.js` `buildRespondentAuthority`), nothing more:
+  - `{ bound: false, principal }` from the item whose id equals the session;
+  - `{ unknown: true }`, when there is no such item, or its holder can't be stated;
   - `{ ambiguous: true }`, when the item id is held under several users.
 
-  A principal is either:
-  - `{ kind: "user", uid }`;
-  - `{ kind: "freePlan", uid, workspace }`, where `workspace` is the item's or binding's recorded `sessionNamespace`. All free-plan workspaces share one backend uid, so the uid alone never identifies a free-plan respondent.
+  **Bindings live only in the api's store** (protocol (c)). The api's freeze reads them itself and asks this route only about sessions it holds no binding for, so the console keeps no mirror and never answers `bound: true`; the api refuses such an answer.
 
-  Principal kind and workspace come from trusted server records. A free-plan item with a missing or invalid workspace answers unknown; it is never downgraded to a user principal containing the shared uid.
+  A principal is full, as the api compares it, every field:
+  - `{ kind: "user", uid, installation: "graffiticode" }`;
+  - `{ kind: "freePlan", uid, workspace, installation: "graffiticode" }`, where `workspace` is the item's recorded `sessionNamespace`. All free-plan workspaces share one backend uid, so the uid alone never identifies a free-plan respondent.
+
+  Principal kind and workspace come from trusted server records. A free-plan item with a missing or invalid workspace answers unknown; it is never downgraded to a user principal containing the shared uid (`FREE_PLAN_UID`). Archive and free-plan expiry don't change the answer (the api's lifecycle §6). A session is any non-empty string, as L0182 accepts one. A lookup that fails answers 503, never unknown.
 - **How a verified workspace reaches C4.** At submission C4 compares the respondent principal with the **caller's** principal.
   - For a free-plan caller, the workspace is established only by the frontend server (console or MCP server). It verifies the caller's signed workspace token (`mintSessionToken` / its verifier in `packages/core/src/lib/free-plan-session-token.ts`) and passes the workspace to the backend as an **attested field** on its own service-authenticated call. This is the same pattern as the installation plan's I-2.
   - The backend accepts that field only from a registered frontend identity, never from a request body, a user token, the shared uid or the program. With no attested workspace, a free-plan caller can't submit (a temporary refusal), and is never matched by uid.
-- **Route authentication, configured in two separate settings:**
-  - the **audience** the route requires in the caller's Google ID token (`RESPONDENT_AUTHORITY_AUDIENCE`, the route's own URL or URN);
+- **Route authentication, configured in two separate settings** (both required; without them the route answers 404):
+  - the **audience** the route requires in the caller's Google ID token, sent as `X-Caller-Identity` (`RESPONDENT_AUTHORITY_AUDIENCE`, the route's own URL or URN, never the item-authority route's);
   - the **caller allowlist**, the service accounts allowed to call it (`RESPONDENT_AUTHORITY_CALLERS`): exactly the backend identity that runs C4's submission check, chosen with C4's identity decision.
 
   A token with the right audience from an unlisted caller is refused, and so is a listed caller with the wrong audience.
 - **Only C4 consumes it**, for its submission check. C4's plan is to name this lookup explicitly when its identity decision is made. Nothing else reads respondent authority, and no existing behavior changes.
-- **The binding record** is server-only:
-  - `respondent-bindings/<session>` = `{ principal, itemId, revision, via: "claim" | "transfer", from: { principal, itemId, revision }, at, by, opId }`;
-  - every write is appended to `respondent-bindings/<session>/history`;
-  - `revision` increases by one on each rebinding.
+- **The binding record** is the api's, not the console's (protocol (c), the api's `continuations.js`):
+  - `respondent-bindings/<sha256(S)>` = `{ session, active: { principal, revision, opId, destination } | null, prepared: { opId, revision } | null }`, the mutable pointer;
+  - `respondent-binding-history/<sha256(S)>:<n>`, the immutable descriptor of revision n, written once at activation;
+  - `revision` increases by one on each activation.
+
+  The console holds only its items' states and the tombstone `continuation-ops/<opId>`.
 
 ### 4.4 Rebinding: proving authority over the session
 
-Owning an item doesn't establish ownership of the session embedded in it: a claim of an item carrying someone else's session would otherwise seize that response. A rebinding of session S therefore requires, all checked in **one transaction** with the binding and item writes:
+Owning an item doesn't establish ownership of the session embedded in it: a claim of an item carrying someone else's session would otherwise seize that response. A rebinding of session S therefore requires the checks below. **As merged, they are split across the two stores** (the api's C0 register to C4 activate, the console's C1 allocate, C3 finalize and C5 unlock; the api's `docs/c4-continuation-race-review.md` §5): the api checks the binding, the revision and the source and destination principals in its own transactions, and records the operation; the console proves the source item's holder at C1. What follows states the requirement; the api's contract is authoritative where they differ:
 1. **Current authority over S, verified:**
    - with a binding record, its full `principal` equals the verified source principal, including the workspace for a free-plan principal, and its `itemId` names the source item carrying S. A previously continued item T may legitimately carry S different from T's id when that binding proves it;
    - without one, S equals the id of the source item, held uniquely by the verified source principal (no other holder anywhere, and not ambiguous). For a claim, that principal includes the workspace being claimed;
@@ -159,13 +162,13 @@ Owning an item doesn't establish ownership of the session embedded in it: a clai
 
 **Retry, replay and concurrency:**
 - **Idempotent per item, through immutable records.** Each item continuation has an `opId`. A workspace claim can contain several items, so its claim id identifies the parent request; stable child operation ids identify each source item. Two items never compete for the same operation-record key.
-  - In the same transaction as the rebinding, it writes a create-only `respondent-operations/<opId>` = `{ caller principal, request digest (session, source principal and item, destination principal, expected binding revision, via), result (binding revision written, destination item id, outcome), at }`.
+  - The api writes a create-only `respondent-operations/<sha256(opId)>` at C0, with the request digest (session, source item and version, expected revision, source and destination principals, and the action proof), and completes it with its result at C4.
   - A replay of `opId` reads **that record**, never the current binding. If the caller principal and request digest match, it returns the recorded result and writes nothing. Otherwise it is refused (`operation-mismatch`).
   - Authentication and the replay check come before checking current binding ownership. The original request and expected revision are retained for retry, never reconstructed from a later binding. Replaying a completed operation grants no new authority.
   - The parent claim records its original source-item set and stable child ids once. A retry resumes that same set, reuses completed child results, and processes only unfinished children. It does not discover newly added source items or mint different child ids on replay. Refused items remain refused; choosing "Start a new response" is a new request.
   - Server-generated destination item ids are allocated once and retained for the operation. They are results, not freshly generated inputs to the replay digest. A changed destination principal or other caller-selected input is an operation mismatch.
   - So a replay still answers correctly after a later rebinding has replaced the binding's `opId`.
-- **Concurrent claims of one session:** both read revision n. One commits n+1; the other's transaction fails its revision check, re-reads, finds a binding it doesn't own, and is refused (`respondent-already-bound`), with no partial write.
+- **Concurrent claims of one session:** both read revision n. One commits n+1; the other's transaction fails its revision check, re-reads, finds a binding it doesn't own, and is refused (the api's `revision-changed` or `respondent-continuing`), with no partial write.
 - **A transaction that fails for a transient reason** is retried with the same `opId`. Because the operation record is written only with the rebinding, a retry either finds it (replay) or performs the rebinding once.
 - **A refused rebinding** creates nothing for that item; "Start a new response" is a separate, explicit request with its own `opId`.
 - **After a successful continuation:** the source item is marked **read-only**. A claimed trial item stays, with its history, until it expires, and can't be answered or regenerated further.
@@ -195,7 +198,7 @@ Owning an item doesn't establish ownership of the session embedded in it: a clai
   - a historical copy (program session S ≠ item id, no `respondentSession`) has its revision refused until resolved, and its session is never switched to the item id;
   - an existing sessionless program gets no implicit session or fresh draw under its answers; its revision is refused until an explicit decision, while its saved program and history stay unchanged;
   - a generated or edited program with a literal session different from the item's, no `session-id`, or two of them, is refused and not stored.
-- **Authority separation:** item authority and C5 capture decisions are byte-identical before and after. Respondent authority answers from the binding when one exists.
+- **Authority separation:** item authority and C5 capture decisions are byte-identical before and after. Respondent authority is asked only for unbound sessions; a bound one is decided by the api's own binding.
 - **Free-plan workspaces:**
   - workspace A cannot submit for workspace B's session, though both share one uid;
   - a free-plan call with no attested workspace can't submit;
