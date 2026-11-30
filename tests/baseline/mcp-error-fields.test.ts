@@ -61,12 +61,24 @@ test("update_item on a generating item keeps core's structured conflict, on both
   assert.deepEqual(result._meta["graffiticode/error"], outcome.graphql.publicError);
 });
 
-test("get_item reports a failed generation's structured failure on both backends; an older one has none", async () => {
+test("get_item reports a failed generation's structured failure on both backends when enabled; an older one has none", async () => {
   const id = await readyItem();
   const ref = h.db.doc(`users/alice/items/${id}`);
   const failure = { code: "deadline_exceeded", retryable: true, message: "Generation did not finish in time. Try again.", recovery: { action: "none", operation: null } };
   await ref.update({ generationStatus: "failed", generationError: failure.message, generationFailure: failure });
-  const failed = await both(() => tools.handleToolCall(ctx, "get_item", { item_id: id }));
+  // By default `failure` isn't emitted (a client with the previous schema
+  // would reject it); the summary already follows it.
+  const quiet = await both(() => tools.handleToolCall(ctx, "get_item", { item_id: id }));
+  assert.deepEqual(quiet.core, quiet.graphql);
+  assert.equal("failure" in quiet.graphql, false);
+  assert.match(quiet.graphql.summary, /Don't retry on your own\. The failure is temporary/);
+  process.env.MCP_ITEM_FAILURE = "on";
+  let failed: any;
+  try {
+    failed = await both(() => tools.handleToolCall(ctx, "get_item", { item_id: id }));
+  } finally {
+    delete process.env.MCP_ITEM_FAILURE;
+  }
   assert.deepEqual(failed.core, failed.graphql);
   assert.equal(failed.graphql.status, "failed");
   assert.equal(failed.graphql.error, failure.message, "error is unchanged");

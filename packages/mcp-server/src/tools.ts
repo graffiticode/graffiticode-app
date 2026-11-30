@@ -281,8 +281,11 @@ const itemStatusProperties = {
   progress: { type: "string" },
   // Error handling 3c: a failed generation's structured failure, beside
   // `error` (unchanged): the app's code, whether it may be tried again, its
-  // message, and what may be done next. Present only for a failure recorded
-  // since 3a; an older failed item has `error` alone.
+  // message, and what may be done next. Declared here so a client that reads
+  // this schema accepts it; emitted only with MCP_ITEM_FAILURE=on
+  // (itemFailureEnabled), because a client holding the previous published
+  // schema (additionalProperties: false, ChatGPT's frozen metadata) rejects
+  // any undeclared field. Present only for a failure recorded since 3a.
   failure: {
     type: "object",
     properties: {
@@ -1369,12 +1372,11 @@ export function buildFailedSummary(
   if (!itemId) return head;
   const retry = `\`update_item("${itemId}", "<the same request>")\``;
   // Error handling 3c: a failure recorded since 3a decides instead of
-  // advising. Its recovery says whether to act on its own; `retryable`, kept
+  // advising. No recovery is acted on automatically: update_item starts a new
+  // generation without the original's key, so even retry-same-key isn't a
+  // same-key replay (none exists for generations yet). `retryable`, kept
   // separately, says whether trying again can help at the user's request.
   if (failure) {
-    const action = failure.recovery?.action ?? "none";
-    if (action === "retry-same-key") return `${head}\n\nCall ${retry} to try again on this same item.`;
-    if (action !== "none") return `${head}\n\nDon't retry on your own; tell the user what happened.`;
     return failure.retryable
       ? `${head}\n\nDon't retry on your own. The failure is temporary: if the user asks to try again, call ${retry} on this same item.`
       : `${head}\n\nTrying again won't help: tell the user what happened instead of retrying.`;
@@ -1386,6 +1388,12 @@ export function buildFailedSummary(
     `If it says the request is out of scope, tell the user what happened instead of retrying.`
   );
 }
+
+// Whether get_item and render_item emit `failure` (error handling 3c). Off
+// by default: turn it on only once the published tool schemas declare it
+// (the ChatGPT version resubmitted with them is live), or a client holding
+// the previous schema rejects the result.
+export const itemFailureEnabled = (env: NodeJS.ProcessEnv = process.env) => env.MCP_ITEM_FAILURE === "on";
 
 // A generation failure as an item reports it (3a), checked again here: only
 // a code and a boolean `retryable` make one.
@@ -1841,7 +1849,7 @@ async function handleItemResult(
         error,
         language: `L${item.lang}`,
         name: item.name,
-        ...(failure ? { failure } : {}),
+        ...(failure && itemFailureEnabled() ? { failure } : {}),
         summary: buildFailedSummary(item.name, `L${item.lang}`, error, item.id, failure),
       };
     }

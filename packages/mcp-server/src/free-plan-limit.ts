@@ -1,4 +1,5 @@
 import { installationBrand, signupUrlWith } from "@graffiticode-app/core/profile/brand";
+import { publicErrorOf, type PublicToolError } from "./structured-error.js";
 /**
  * Free-plan refusals from the console, made legible.
  *
@@ -23,6 +24,9 @@ import { installationBrand, signupUrlWith } from "@graffiticode-app/core/profile
  */
 
 export class FreePlanLimitError extends Error {
+  // Error handling 3c: the refusal's checked public fields (version, category,
+  // recovery), when its payload carried them; set by parseFreePlanError.
+  publicError?: PublicToolError;
   constructor(
     readonly code: string,
     readonly detail: string,
@@ -57,12 +61,16 @@ export function parseFreePlanError(payload: unknown, fallbackMessage?: string): 
   const message = typeof p.message === "string" && p.message.trim() ? p.message.trim() : fallbackMessage?.trim();
   if (!message) return null;
   const retry = Number(p.retry_after_seconds);
-  return new FreePlanLimitError(
+  const limit = new FreePlanLimitError(
     code,
     message,
     Number.isFinite(retry) && retry > 0 ? Math.ceil(retry) : undefined,
     typeof p.signup_url === "string" && /^https:\/\//.test(p.signup_url) ? p.signup_url : undefined,
   );
+  // Its type and text are unchanged; its public fields, checked, go with it.
+  const structured = publicErrorOf(payload);
+  if (structured) limit.publicError = structured;
+  return limit;
 }
 
 /** Parse a raw (non-2xx) response body; null when it isn't a free-plan payload. */
@@ -100,4 +108,15 @@ export function buildFreePlanLimitText(err: FreePlanLimitError): string {
       : `Do not retry. Tell the user what happened and show them the account link.`,
   ];
   return lines.join("\n");
+}
+
+// The tool result for a free-plan refusal (server.ts): its text, as always,
+// and (error handling 3c) its public fields in _meta["graffiticode/error"]
+// when it carried them.
+export function freePlanLimitResult(error: FreePlanLimitError) {
+  return {
+    content: [{ type: "text" as const, text: buildFreePlanLimitText(error) }],
+    isError: true as const,
+    ...(error.publicError ? { _meta: { "graffiticode/error": error.publicError } } : {}),
+  };
 }

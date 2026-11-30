@@ -43,3 +43,33 @@ test("the core backend keeps a core error's extensions, its message unchanged", 
   assert.equal(plain instanceof StructuredToolError, false);
   assert.equal(plain.message, "GraphQL error: boom");
 });
+
+// Review of #150: a free-plan refusal keeps its own type and text, and its
+// checked public fields go with it.
+test("a free-plan refusal keeps its type and text and carries its public fields", async () => {
+  const { parseFreePlanError, parseFreePlanErrorBody, FreePlanLimitError } = await import("../src/free-plan-limit.js");
+  const payload = { version: 1, category: "unavailable", recovery: { action: "none", operation: null }, code: "free_plan_limit_reached", status: 429, message: "You've reached the free plan's limit.", secret: "SENTINEL" };
+  const limit = parseFreePlanError(payload)!;
+  assert.ok(limit instanceof FreePlanLimitError);
+  assert.equal(limit.message, "free_plan_limit_reached: You've reached the free plan's limit.");
+  assert.deepEqual(limit.publicError, { version: 1, code: "free_plan_limit_reached", category: "unavailable", recovery: { action: "none", operation: null } });
+  assert.deepEqual(parseFreePlanErrorBody(JSON.stringify(payload))!.publicError, limit.publicError);
+  // Through the core backend too.
+  const viaCore = asGraphqlError(Object.assign(new Error("You've reached the free plan's limit."), { extensions: payload }));
+  assert.ok(viaCore instanceof FreePlanLimitError);
+  assert.deepEqual((viaCore as InstanceType<typeof FreePlanLimitError>).publicError, limit.publicError);
+  // A payload from before 3a: no public fields, as before.
+  assert.equal(parseFreePlanError({ code: "free_plan_limit_reached", message: "x" })!.publicError, undefined);
+});
+
+test("the server's result for a free-plan refusal keeps its text, with its public fields in _meta", async () => {
+  const { parseFreePlanError, freePlanLimitResult, buildFreePlanLimitText } = await import("../src/free-plan-limit.js");
+  const limit = parseFreePlanError({ version: 1, category: "unavailable", recovery: { action: "none", operation: null }, code: "free_plan_limit_reached", message: "Limit." })!;
+  const result = freePlanLimitResult(limit);
+  assert.deepEqual(result.content, [{ type: "text", text: buildFreePlanLimitText(limit) }]);
+  assert.equal(result.isError, true);
+  assert.deepEqual(result._meta, { "graffiticode/error": limit.publicError });
+  // Without public fields, exactly the result it always was.
+  const older = freePlanLimitResult(parseFreePlanError({ code: "free_plan_limit_reached", message: "Limit." })!);
+  assert.equal("_meta" in older, false);
+});
