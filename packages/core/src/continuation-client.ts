@@ -18,10 +18,13 @@
 // `recipient` principal. Service identity alone authorizes nothing: the api builds both
 // principals from these.
 //
-// Fails closed: anything other than a well-formed success is a ContinuationCallError, temporary
-// when the api says so or when it couldn't be reached or understood (network, timeout, a body
-// that isn't the routes' envelope, routes not mounted), permanent otherwise. A success whose
-// operation isn't the one asked about (another opId or namespace) is refused too.
+// Fails closed: anything other than a well-formed success is a ContinuationCallError. It is
+// permanent only when the api itself refused permanently (an error envelope with its reason,
+// `status` set). Everything this side can't trust is temporary, so a caller retries or reads
+// the operation's status, and never treats it as the api's refusal: the api unreachable or not
+// understood (network, timeout, a body that isn't the routes' envelope, routes not mounted),
+// and a success that isn't a whole operation, or isn't the one asked about
+// (`continuation-response-invalid`). The step it answered may well have committed.
 
 import { identityToken as metadataIdentityToken } from "./act-as.js";
 import { attestedWorkspace } from "./lib/workspace-attestation.js";
@@ -183,9 +186,9 @@ export function buildContinuationClient({
   // namespace it was asked in.
   const operation = (data: any, opId: string, namespace?: string): OperationView => {
     const problem = operationProblem(data);
-    if (problem) throw new ContinuationCallError("continuation-response-invalid", { message: problem });
+    if (problem) throw new ContinuationCallError("continuation-response-invalid", { temporary: true, message: problem });
     if (data.opId !== opId || (namespace !== undefined && data.namespace !== namespace)) {
-      throw new ContinuationCallError("continuation-response-invalid", { message: "the answer names another operation" });
+      throw new ContinuationCallError("continuation-response-invalid", { temporary: true, message: "the answer names another operation" });
     }
     return data as OperationView;
   };
@@ -214,7 +217,7 @@ export function buildContinuationClient({
       const view = operation(await call("register", body, headers), request.opId);
       // The registration must be of this request (a replay answers from the recorded one).
       if (view.session !== request.session || view.source !== request.source || view.expectedRevision !== request.expectedRevision) {
-        throw new ContinuationCallError("continuation-response-invalid", { message: "the registration differs from the request" });
+        throw new ContinuationCallError("continuation-response-invalid", { temporary: true, message: "the registration differs from the request" });
       }
       return view as OperationView & { replay: boolean };
     },
@@ -231,7 +234,7 @@ export function buildContinuationClient({
     async ackSettled({ opId, namespace, outcome }: { opId: string; namespace: string; outcome: "completed" | "cancelled" }): Promise<Settlement> {
       const data = await call("ack-settled", { opId, namespace, outcome });
       if (settlementProblem(data, opId) || data.settled !== true || data.outcome !== outcome) {
-        throw new ContinuationCallError("continuation-response-invalid", { message: "the settlement isn't this operation's" });
+        throw new ContinuationCallError("continuation-response-invalid", { temporary: true, message: "the settlement isn't this operation's" });
       }
       return data;
     },
@@ -241,7 +244,7 @@ export function buildContinuationClient({
       const data = await call("status", { opId });
       const settlement = data?.settlement ?? null;
       if (settlement !== null && settlementProblem(settlement, opId)) {
-        throw new ContinuationCallError("continuation-response-invalid", { message: "settlement" });
+        throw new ContinuationCallError("continuation-response-invalid", { temporary: true, message: "settlement" });
       }
       return { operation: operation(data?.operation, opId), settlement };
     },

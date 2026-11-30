@@ -45,7 +45,7 @@ beforeEach(async () => {
   process.env.RESPONDENT_SESSIONS = "on";
   process.env.FREE_PLAN_NAMESPACE_SALT = "baseline-salt";
 });
-afterEach(() => { delete process.env.RESPONDENT_SESSIONS; });
+afterEach(() => { delete process.env.RESPONDENT_SESSIONS; h.setTaskPostGate(null); });
 
 // --- fixtures -----------------------------------------------------------------
 
@@ -670,4 +670,75 @@ test("a replayed cancellation cleanup writes nothing", async () => {
   assert.equal((await core.cancelContinuation({ client: client(), opId: "op-cr" })).outcome, "cancelled");
   assert.equal((await transfer("op-cr", S)).outcome, "cancelled");
   assert.deepEqual(await times(), before);
+});
+
+// --- review regressions (28c37842) ---------------------------------------------------------
+
+test("a delayed re-post can't overwrite an item that moved on: another read, a save, a continuation", async () => {
+  const S = "item-repost";
+  await seedSource("alice", S);
+  assert.equal((await transfer("op-rp1", S)).outcome, "completed");
+  const D = (await apiStatus("op-rp1")).operation.destination;
+  const bob = { uid: "bob", token: userToken("bob") };
+  const ref = h.db.doc(itemPath("bob", D));
+  assert.equal((await ref.get()).data().taskId, null);
+  // Two reads of the unlocked destination (getItem and getItems) post its task, and stall there.
+  let entered = 0;
+  let release!: () => void;
+  const released = new Promise<void>(r => { release = r; });
+  h.setTaskPostGate(async () => { entered++; await released; });
+  const stalled = [core.getItem({ auth: bob, id: D }), core.getItems({ auth: bob, lang: "0182" })];
+  for (let i = 0; entered < 2; i++) {
+    assert.ok(i < 200, `the reads reached the gate: ${entered}`);
+    await new Promise(r => setTimeout(r, 25));
+  }
+  h.setTaskPostGate(null);
+  try {
+    // Meanwhile: another read re-posts it, its owner saves a revised program, and continues it.
+    assert.ok((await core.getItem({ auth: bob, id: D })).taskId);
+    const revised = h.addTask({ lang: "0182", code: await fold(S, REVISED) });
+    await core.updateItem({ auth: bob, id: D, taskId: revised });
+    assert.equal((await transfer("op-rp2", D, { from: "bob", to: "carol" })).outcome, "completed");
+  } finally {
+    release();
+  }
+  const before = (await ref.get()).data();
+  assert.equal(before.continuation.state, "read-only");
+  await Promise.all(stalled);
+  // The stalled reads committed nothing: the source is as the continuation left it.
+  assert.deepEqual((await ref.get()).data(), before);
+  assert.equal(before.contentRevision, 2);
+  // A re-post that wins its race writes once.
+  const fresh = "item-repost-fresh";
+  await h.db.doc(itemPath("bob", fresh)).set({ id: fresh, lang: "0182", code: before.code, taskId: null, created: 1, updated: 1 });
+  const read = (await h.db.doc(itemPath("bob", fresh)).get()).data();
+  const posted = h.addTask({ lang: "0182", code: before.code });
+  assert.deepEqual(await core.commitRepostedTask(h.db.doc(itemPath("bob", fresh)), read, posted), { written: true, taskId: posted });
+  assert.deepEqual(await core.commitRepostedTask(h.db.doc(itemPath("bob", fresh)), read, "another"), { written: false, taskId: posted });
+  assert.equal((await itemDoc("bob", fresh)).contentRevision, 1);
+});
+
+test("a malformed success is retried, never taken as a refusal: a prepared operation isn't cancelled", async () => {
+  const S = "item-corrupt";
+  await seedSource("alice", S);
+  // A client whose C2 answer loses its destination on the way back; the api committed C2.
+  const corrupting = core.buildContinuationClient({
+    audience: AUDIENCE, apiUrl: api.origin, identityToken: async (a: string) => serviceToken(CONSOLE_SA, a),
+    fetch: async (url: string, init: any) => {
+      const res = await fetch(url, init);
+      const text = await res.text();
+      if (!url.endsWith("/prepare")) return { status: res.status, text: async () => text };
+      const body = JSON.parse(text);
+      delete body.data.destination;
+      return { status: res.status, text: async () => JSON.stringify(body) };
+    },
+  });
+  await assert.rejects(transfer("op-cp", S, { c: corrupting }), (e: any) => e.reason === "continuation-response-invalid" && e.temporary);
+  const st = await apiStatus("op-cp");
+  assert.equal(st.operation.state, "prepared");
+  assert.equal(st.operation.cancelReason, null);
+  assert.equal((await consoleOp("op-cp")).state, "allocated");
+  // Retried with a sound client: it completes.
+  assert.equal((await transfer("op-cp", S)).outcome, "completed");
+  await assertCompleted("op-cp", S);
 });

@@ -1,5 +1,6 @@
 // node:test via tsx: `npm test`. The continuation client (continuation-client.ts) over a fake
-// fetch: its configuration, its headers, and failing closed on anything but the routes' answer.
+// fetch: its configuration, its headers, and failing closed on anything but the routes' answer:
+// permanent only for the api's own refusal, temporary for anything it can't trust.
 // Against the real api routes: tests/baseline/continuations.test.ts.
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -75,8 +76,8 @@ test("fails closed: refusals keep their reason; anything unreadable is temporary
     ["an empty success", () => ({ status: 200, body: JSON.stringify({ status: "success", data: null }) }), "continuation-unavailable", true],
     ["an error without a reason", () => ({ status: 400, body: JSON.stringify({ status: "error", error: {} }) }), "continuation-unavailable", true],
     ["the network", () => Promise.reject(new Error("ECONNRESET")), "continuation-unavailable", true],
-    ["another operation", () => ok(view({ opId: "op-2" })), "continuation-response-invalid", false],
-    ["another namespace", () => ok(view({ namespace: "canary" })), "continuation-response-invalid", false],
+    ["another operation", () => ok(view({ opId: "op-2" })), "continuation-response-invalid", true],
+    ["another namespace", () => ok(view({ namespace: "canary" })), "continuation-response-invalid", true],
   ];
   for (const [name, respond, reason, temporary] of cases) {
     const { client } = fakeClient(respond as any);
@@ -125,7 +126,7 @@ test("an incomplete or inconsistent operation is refused, whatever its status", 
   ];
   for (const [name, data] of bad) {
     const { client } = fakeClient(() => ok(data));
-    await assert.rejects(client.prepare({ opId: "op-1", namespace: "production" }), (e: any) => e.reason === "continuation-response-invalid" && !e.temporary, name);
+    await assert.rejects(client.prepare({ opId: "op-1", namespace: "production" }), (e: any) => e.reason === "continuation-response-invalid" && e.temporary && e.status === null, name);
     const wrapped = fakeClient(() => ok({ operation: data, settlement: null }));
     await assert.rejects(wrapped.client.status({ opId: "op-1" }), (e: any) => e.reason === "continuation-response-invalid", `${name} (status)`);
   }

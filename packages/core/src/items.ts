@@ -654,6 +654,22 @@ export async function getItemNames({ auth, lang, mark }: { auth: AuthArg; lang: 
   return snap.docs.map(doc => doc.get("name")).filter(name => typeof name === "string" && name !== "");
 }
 
+// A lazy re-post's commit (getItem, getItems): the task posted under the reader's uid is
+// written only onto the item as it was read: still without a task, at the same content
+// revision, and not in a continuation. A read that lost a race to another write (another
+// read's re-post, a save, a continuation's lock) writes nothing and answers with the item's
+// current taskId.
+export async function commitRepostedTask(ref: FirebaseFirestore.DocumentReference, read: any, taskId: string): Promise<{ written: boolean; taskId: string | null }> {
+  return db().runTransaction(async (tx) => {
+    const fresh = (await tx.get(ref)).data();
+    if (!fresh || fresh.taskId || continuationOf(fresh) || (fresh.contentRevision ?? 0) !== (read?.contentRevision ?? 0)) {
+      return { written: false, taskId: fresh?.taskId ?? null };
+    }
+    tx.update(ref, { taskId, ...nextContentRevision() });
+    return { written: true, taskId };
+  });
+}
+
 export async function getItems({ auth, lang, mark, client }) {
   try {
     // Build the base query (lang + optional mark + free-plan). Client filtering
@@ -718,14 +734,14 @@ export async function getItems({ auth, lang, mark, client }) {
           });
 
           if (taskData && taskData.id) {
-            taskId = taskData.id;
-            // Update the item with the new taskId
-            await doc.ref.update({ taskId, ...nextContentRevision() });
+            // Update the item with the new taskId, only onto the item as it was read.
+            const committed = await commitRepostedTask(doc.ref, data, taskData.id);
+            taskId = committed.taskId;
             // This repost is where a shared/claimed item's v1 comes into
             // existence — the copy sites deliberately leave taskId null, and the
             // original's taskId isn't in this uid's ACL, so it can't be recorded
             // there. Idempotent, so re-running on a later read is harmless.
-            await recordVersion({
+            if (committed.written) await recordVersion({
               auth,
               itemId: doc.id,
               taskId,
@@ -880,9 +896,9 @@ export async function getItem({ auth, id, includeSpec = false, connectionFields 
           ephemeral: false,
           isPublic: false,
         });
-        if (taskData?.id) {
-          taskId = taskData.id;
-          await itemRef.update({ taskId, ...nextContentRevision() });
+        const committed = taskData?.id ? await commitRepostedTask(itemRef, data, taskData.id) : null;
+        if (committed) taskId = committed.taskId;
+        if (committed?.written) {
           // Mirrors getItems(): the repost is where a shared/claimed item's
           // first version record is born.
           await recordVersion({

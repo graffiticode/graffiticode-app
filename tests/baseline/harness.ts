@@ -92,6 +92,8 @@ type BackendState = {
   reconcile: ReconcileResponder;
   connections: any[];
   tasks: Map<string, any>;
+  // Holds each POST /task until it resolves (setTaskPostGate).
+  taskPostGate?: (() => Promise<void>) | null;
 };
 
 function fakeBackend(calls: Calls, state: BackendState) {
@@ -144,6 +146,7 @@ function fakeBackend(calls: Calls, state: BackendState) {
       return res.end(readFileSync(file));
     }
     if (req.method === "POST" && url.pathname === "/task") {
+      if (state.taskPostGate) await state.taskPostGate();
       const task = body?.task;
       const id = createHash("sha256").update(JSON.stringify(task)).digest("hex").slice(0, 20);
       state.tasks.set(id, task);
@@ -211,6 +214,8 @@ export type Harness = {
   setReconcile(fn: ReconcileResponder): void;
   setConnections(connections: any[]): void;
   addTask(task: { lang: string; code: unknown }): string;
+  // While set, every POST /task waits on the gate before it is answered; null lets them through.
+  setTaskPostGate(gate: (() => Promise<void>) | null): void;
   enablePolicy(): void;
   disablePolicy(): void;
   gql<T = any>(query: string, variables?: Record<string, unknown>, auth?: Auth, headers?: Record<string, string>): Promise<{ status: number; body: { data?: T; errors?: any[] } & Record<string, any> }>;
@@ -375,6 +380,9 @@ export async function start(): Promise<Harness> {
     setActAs(fn) { state.actAs = fn; },
     setReconcile(fn) { state.reconcile = fn; },
     setConnections(connections) { state.connections = connections; },
+    setTaskPostGate(gate) {
+      state.taskPostGate = gate;
+    },
     addTask(task) {
       const id = createHash("sha256").update(JSON.stringify(task)).digest("hex").slice(0, 20);
       state.tasks.set(id, task);

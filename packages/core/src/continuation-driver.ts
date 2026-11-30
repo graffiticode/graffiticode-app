@@ -61,14 +61,16 @@ async function advance({ client, view: first, allocation, hooks, now }: {
       view = await client.cancel({ ...opRef(), reason });
       await after("cancel");
     } catch (err) {
-      if (err instanceof ContinuationCallError && err.reason === "past-point-of-no-return") return refresh();
+      if (err instanceof ContinuationCallError && err.status !== null && err.reason === "past-point-of-no-return") return refresh();
       throw err;
     }
   };
   // A refusal of an api step: a terminal operation is re-read; anything temporary is thrown;
   // anything else permanent cancels.
   const apiRefused = async (err: unknown, cancelReason: string | null) => {
-    if (!(err instanceof ContinuationCallError) || err.temporary) throw err;
+    // Only the api's own permanent refusal (it answered, with a reason) decides anything here:
+    // a local failure, such as an answer that couldn't be validated, may hide a committed step.
+    if (!(err instanceof ContinuationCallError) || err.temporary || err.status === null) throw err;
     if (err.reason === "operation-terminal") return refresh();
     if (cancelReason === null) throw err;
     refused ??= err.reason;
@@ -76,7 +78,7 @@ async function advance({ client, view: first, allocation, hooks, now }: {
   };
 
   for (let i = 0; i < MAX_STEPS; i++) {
-    if (!isNamespace(view.namespace)) throw new ContinuationCallError("continuation-response-invalid", { message: "namespace" });
+    if (!isNamespace(view.namespace)) throw new ContinuationCallError("continuation-response-invalid", { temporary: true, message: "namespace" });
     if (view.state === "cancelled") {
       await cleanup(view, now());
       await after("cleanup");
@@ -145,7 +147,7 @@ async function advance({ client, view: first, allocation, hooks, now }: {
       }
       continue;
     }
-    throw new ContinuationCallError("continuation-response-invalid", { message: `phase ${String(view.state)}` });
+    throw new ContinuationCallError("continuation-response-invalid", { temporary: true, message: `phase ${String(view.state)}` });
   }
   throw new ContinuationCallError("continuation-stalled", { temporary: true, message: view.opId });
 }
@@ -255,6 +257,7 @@ export async function runContinuation({
     }, respondent);
     await hooks.after?.("C0", opId);
   } catch (err) {
+    // The api's permanent refusal of C0 (nothing registered), or a local one before any call.
     if (err instanceof ContinuationCallError && !err.temporary) return refusedOutcome(opId, null, err.reason);
     throw err;
   }
