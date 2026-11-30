@@ -85,6 +85,46 @@ export type Settlement = { opId: string; settled: boolean; createdAt: number; ou
 
 export type ContinuationClient = ReturnType<typeof buildContinuationClient>;
 
+const STATES = ["registered", "prepared", "completed", "cancelled"];
+const NAMESPACES = ["production", "canary"];
+const text = (v: unknown) => typeof v === "string" && v.length > 0;
+const count = (v: unknown) => Number.isSafeInteger(v) && (v as number) >= 0;
+const record = (v: unknown) => v !== null && typeof v === "object" && !Array.isArray(v);
+
+// What's wrong with an answer as an operation (routes/continuations.js `view`), or null. Every
+// field, and the ones each phase implies: the finalized acknowledgement and the result name this
+// operation's revision, destination and source; a completed operation has both; only it has a
+// result; a registered one has no acknowledgement yet.
+export const operationProblem = (op: any): string | null => {
+  if (!record(op)) return "not an operation";
+  if (!text(op.opId)) return "opId";
+  if (!NAMESPACES.includes(op.namespace)) return "namespace";
+  if (!STATES.includes(op.state)) return "state";
+  if (!text(op.session) || !text(op.source) || !text(op.destination)) return "session, source or destination";
+  if (!count(op.expectedRevision) || op.revision !== op.expectedRevision + 1) return "revision";
+  if (!record(op.ack)) return "ack";
+  const finalized = op.ack.finalized;
+  if (finalized !== undefined) {
+    if (!record(finalized) || finalized.revision !== op.revision || finalized.destination !== op.destination || finalized.source !== op.source) return "ack.finalized";
+    if (op.state === "registered") return "ack.finalized before prepare";
+  }
+  if (op.state === "completed") {
+    if (finalized === undefined) return "completed without ack.finalized";
+    if (!record(op.result) || op.result.revision !== op.revision || op.result.destination !== op.destination) return "result";
+  } else if (op.result !== null) {
+    return "result before completion";
+  }
+  if (op.cancelReason !== null && typeof op.cancelReason !== "string") return "cancelReason";
+  if (op.state !== "cancelled" && op.cancelReason !== null) return "cancelReason before cancellation";
+  return null;
+};
+
+const settlementProblem = (s: any, opId: string): string | null => {
+  if (!record(s) || s.opId !== opId || typeof s.settled !== "boolean" || !count(s.createdAt)) return "settlement";
+  if (s.settled && !["completed", "cancelled"].includes(s.outcome)) return "settlement outcome";
+  return null;
+};
+
 type FetchLike = (url: string, init: { method: string; headers: Record<string, string>; body: string; signal?: AbortSignal }) => Promise<{ status: number; text(): Promise<string> }>;
 
 export function buildContinuationClient({
@@ -139,9 +179,12 @@ export function buildContinuationClient({
     throw new ContinuationCallError("continuation-unavailable", { temporary: true, status, message: `unexpected answer (${status})` });
   };
 
-  // The answer must be about the operation asked for, in the namespace it was asked in.
+  // The answer must be a whole operation (operationProblem), about the one asked for, in the
+  // namespace it was asked in.
   const operation = (data: any, opId: string, namespace?: string): OperationView => {
-    if (data?.opId !== opId || typeof data.namespace !== "string" || (namespace !== undefined && data.namespace !== namespace)) {
+    const problem = operationProblem(data);
+    if (problem) throw new ContinuationCallError("continuation-response-invalid", { message: problem });
+    if (data.opId !== opId || (namespace !== undefined && data.namespace !== namespace)) {
       throw new ContinuationCallError("continuation-response-invalid", { message: "the answer names another operation" });
     }
     return data as OperationView;
@@ -187,7 +230,7 @@ export function buildContinuationClient({
       operation(await call("cancel", { opId, namespace, reason }), opId, namespace),
     async ackSettled({ opId, namespace, outcome }: { opId: string; namespace: string; outcome: "completed" | "cancelled" }): Promise<Settlement> {
       const data = await call("ack-settled", { opId, namespace, outcome });
-      if (data?.opId !== opId || data.settled !== true || data.outcome !== outcome) {
+      if (settlementProblem(data, opId) || data.settled !== true || data.outcome !== outcome) {
         throw new ContinuationCallError("continuation-response-invalid", { message: "the settlement isn't this operation's" });
       }
       return data;
@@ -196,7 +239,11 @@ export function buildContinuationClient({
     // api's index records.
     async status({ opId }: { opId: string }): Promise<{ operation: OperationView; settlement: Settlement | null }> {
       const data = await call("status", { opId });
-      return { operation: operation(data?.operation, opId), settlement: data?.settlement ?? null };
+      const settlement = data?.settlement ?? null;
+      if (settlement !== null && settlementProblem(settlement, opId)) {
+        throw new ContinuationCallError("continuation-response-invalid", { message: "settlement" });
+      }
+      return { operation: operation(data?.operation, opId), settlement };
     },
   };
 }

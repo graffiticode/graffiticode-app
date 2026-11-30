@@ -249,10 +249,12 @@ test("replay: a finished operation answers from its records and writes nothing; 
 // --- source-version guards ------------------------------------------------------
 
 test("a source that changed after C0 is refused at C1, and the operation cancelled cleanly", async () => {
-  // Its version (content timestamp).
+  // Its version: a real save of another program between C0 and C1.
+  const alice = { uid: "alice", token: userToken("alice") };
   const S = "item-version";
   await seedSource("alice", S);
-  const bump = { after: async (s: string) => { if (s === "C0") await h.db.doc(itemPath("alice", S)).update({ updated: 2000 }); } };
+  const revised = h.addTask({ lang: "0182", code: await fold(S, REVISED) });
+  const bump = { after: async (s: string) => { if (s === "C0") await core.updateItem({ auth: alice, id: S, taskId: revised }); } };
   const out = await transfer("op-v", S, { hooks: bump });
   assert.deepEqual([out.outcome, out.reason], ["refused", "source-changed"]);
   await assertCancelled("op-v", S);
@@ -269,7 +271,7 @@ test("a source that changed after C0 is refused at C1, and the operation cancell
   const S3 = "item-replay-changed";
   await seedSource("alice", S3);
   await assert.rejects(transfer("op-x", S3, { hooks: crashAfter("C0") }), Crash);
-  await h.db.doc(itemPath("alice", S3)).update({ updated: 3000 });
+  await core.updateItem({ auth: alice, id: S3, taskId: h.addTask({ lang: "0182", code: await fold(S3, REVISED) }) });
   const out3 = await transfer("op-x", S3);
   assert.deepEqual([out3.outcome, out3.reason], ["refused", "operation-mismatch"]);
   assert.equal((await apiStatus("op-x")).operation.state, "registered");
@@ -601,4 +603,71 @@ test("the api under test is the pinned snapshot, on a loopback emulator only", a
   } finally {
     process.env.FIRESTORE_EMULATOR_HOST = host;
   }
+});
+
+// --- review regressions (58b11ef6) ---------------------------------------------------------
+
+test("every program write moves the source's version, even on a fixed clock: an earlier C0 can't complete with a newer program", async () => {
+  const S = "item-fixed-clock";
+  await seedSource("alice", S);
+  const alice = { uid: "alice", token: userToken("alice") };
+  await assert.rejects(transfer("op-fc", S, { hooks: crashAfter("C0") }), Crash);
+  const realNow = Date.now;
+  const newTask = h.addTask({ lang: "0182", code: await fold(S, REVISED) });
+  Date.now = () => 1000; // the seeded `updated`: the save doesn't move it
+  try {
+    await core.updateItem({ auth: alice, id: S, taskId: newTask });
+  } finally {
+    Date.now = realNow;
+  }
+  const x = await itemDoc("alice", S);
+  assert.equal(x.taskId, newTask);
+  assert.equal(x.updated, 1000);
+  assert.equal(x.contentRevision, 1);
+  const out = await transfer("op-fc", S);
+  assert.deepEqual([out.outcome, out.reason], ["refused", "operation-mismatch"]);
+  assert.equal(await binding(S), null);
+  assert.equal((await itemsOf("bob")).length, 0);
+  // The generation worker's commit moves it too.
+  h.setLlm(() => "```\n" + REVISED + "\n```");
+  const gen = await h.gql(`mutation($itemId:String,$lang:String!,$prompt:String!,$modification:String!,$currentSrc:String){
+    startCodeGeneration(itemId:$itemId, lang:$lang, prompt:$prompt, modification:$modification, currentSrc:$currentSrc, client:"mcp"){ itemId status } }`,
+  { itemId: S, lang: "0182", prompt: "Change my answer.", modification: "Change my answer.", currentSrc: PROGRAM }, { token: userToken("alice") });
+  assert.equal(gen.body.errors, undefined, JSON.stringify(gen.body.errors));
+  await h.drainJobs();
+  const after = await itemDoc("alice", S);
+  assert.equal(after.generationStatus, "ready", after.generationError);
+  assert.equal(after.contentRevision, 2);
+});
+
+test("a completed free-plan source can be archived, and keeps its expiry", async () => {
+  const S = "item-trial-archive";
+  const expiresAt = Date.now() + 3_600_000;
+  await seedSource(TRIAL_UID, S, { freePlan: true, sessionNamespace: "ws-a", expiresAt });
+  assert.equal((await claim("op-ta", S)).outcome, "completed");
+  const trial = { uid: TRIAL_UID, token: "free-plan", freePlan: true, sessionNamespace: "ws-a" };
+  await core.updateItem({ auth: trial, id: S, mark: 5 });
+  const x = await itemDoc(TRIAL_UID, S);
+  assert.equal(x.mark, 5);
+  assert.equal(x.expiresAt, expiresAt);
+  assert.equal(x.continuation.state, "read-only");
+  // Anything else is still refused.
+  await assert.rejects(core.updateItem({ auth: trial, id: S, name: "x" }), (e: any) => e.reason === "respondent-session-continuing");
+});
+
+test("a replayed cancellation cleanup writes nothing", async () => {
+  const S = "item-cancel-replay";
+  await seedSource("alice", S);
+  await assert.rejects(transfer("op-cr", S, { hooks: crashAfter("C1") }), Crash);
+  assert.equal((await core.cancelContinuation({ client: client(), opId: "op-cr" })).outcome, "cancelled");
+  const view = (await apiStatus("op-cr")).operation;
+  const D = view.destination;
+  const times = async () => Promise.all([core.consoleOpRef("production", "op-cr").get(), h.db.doc(itemPath("alice", S)).get(), h.db.doc(itemPath("bob", D)).get()])
+    .then((snaps: any[]) => snaps.map(s => s.updateTime.toMillis()));
+  const before = await times();
+  const op = await core.cleanup(view);
+  assert.equal(op.state, "cancelled");
+  assert.equal((await core.cancelContinuation({ client: client(), opId: "op-cr" })).outcome, "cancelled");
+  assert.equal((await transfer("op-cr", S)).outcome, "cancelled");
+  assert.deepEqual(await times(), before);
 });

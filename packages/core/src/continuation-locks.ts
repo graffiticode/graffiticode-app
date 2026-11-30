@@ -19,10 +19,16 @@
 // console never decides it).
 
 import { createHash } from "node:crypto";
+import admin from "firebase-admin";
 import { db } from "./db.js";
 import { refusal } from "./respondent-session.js";
 
 export const CONTINUATION_FIELD = "continuation";
+// The item's content revision: incremented by every write of its program (taskId or code), so
+// it changes whenever the program does, whatever the clock says. A continuation registers the
+// source at this revision and C1 checks it. Absent on an item never revised since: 0.
+export const CONTENT_REVISION_FIELD = "contentRevision";
+export const nextContentRevision = () => ({ [CONTENT_REVISION_FIELD]: admin.firestore.FieldValue.increment(1) });
 export const NAMESPACES = ["production", "canary"] as const;
 export type Namespace = (typeof NAMESPACES)[number];
 export const ITEM_LOCK_STATES = ["continuing", "read-only", "pending", "finalizing", "cancelled"] as const;

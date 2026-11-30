@@ -20,7 +20,7 @@
 //   cleanup        the api's `cancelled`: the tombstone (the operation `cancelled`, created even
 //                  when C1 never ran) and, for THIS opId's locks only, X back to open and T
 //                  cancelled{opId}. So a C1 delayed past the tombstone is refused, and a C1 or C3
-//                  that committed before it is reverted.
+//                  that committed before it is reverted. Once done, a replay writes nothing.
 //
 // The paths: items are `users/<uid>/items/<id>`, the uid being the principal's; the console
 // operation is `<ns>continuation-ops/<sha256(opId)>` (continuation-locks.ts). Only user
@@ -32,7 +32,7 @@ import { db } from "./db.js";
 import { ConflictError } from "./errors.js";
 import { isActiveGeneration } from "./generation-protocol.js";
 import { RESPONDENT_SESSION_FIELD, isRespondentBound, surveySessions, type TaskHead } from "./respondent-session.js";
-import { CONTINUATION_FIELD, continuationOf, consoleOpRef, isNamespace, type Namespace } from "./continuation-locks.js";
+import { CONTENT_REVISION_FIELD, CONTINUATION_FIELD, continuationOf, consoleOpRef, isNamespace, type Namespace } from "./continuation-locks.js";
 
 export const INSTALLATION = "graffiticode";
 
@@ -93,10 +93,10 @@ export const heldBy = (uid: string, item: any, p: Principal, freePlanUid: string
   return false;
 };
 
-// The item's version, as C0 registers it and C1 checks it: its content timestamp, which every
-// program change sets (items.ts `updated`).
+// The item's version, as C0 registers it and C1 checks it: its content revision, which every
+// write of its program increments (continuation-locks.ts), 0 for one never revised since.
 export const sourceVersionOf = (item: any): number | null => {
-  const v = item?.updated ?? item?.created;
+  const v = item?.[CONTENT_REVISION_FIELD] ?? 0;
   return Number.isSafeInteger(v) && v >= 0 ? v : null;
 };
 
@@ -256,16 +256,16 @@ export async function cleanup(view: OperationView, now = Date.now()): Promise<Co
     const xRef = op?.source ? itemRef(op.source.uid, op.source.itemId) : null;
     const tRef = op?.destination ? itemRef(op.destination.uid, op.destination.itemId) : null;
     const [x, t] = await Promise.all([xRef ? tx.get(xRef).then(s => s.data()) : null, tRef ? tx.get(tRef).then(s => s.data()) : null]);
+    const xLocked = Boolean(xRef) && (lockIs(x, "continuing", view.opId) || lockIs(x, "read-only", view.opId));
+    const tLocked = Boolean(tRef) && (lockIs(t, "pending", view.opId) || lockIs(t, "finalizing", view.opId));
+    // Already cleaned up: the terminal record is never written again.
+    if (op?.state === "cancelled" && !xLocked && !tLocked) return op;
     const tombstone: ConsoleOp = op
       ? { ...op, state: "cancelled", cancelReason: op.cancelReason ?? view.cancelReason ?? null, updatedAt: now }
       : { opId: view.opId, namespace, state: "cancelled", session: view.session, revision: view.revision, cancelReason: view.cancelReason ?? null, createdAt: now, updatedAt: now };
-    tx.set(opRef, tombstone);
-    if (xRef && (lockIs(x, "continuing", view.opId) || lockIs(x, "read-only", view.opId))) {
-      tx.update(xRef, { [CONTINUATION_FIELD]: admin.firestore.FieldValue.delete() });
-    }
-    if (tRef && (lockIs(t, "pending", view.opId) || lockIs(t, "finalizing", view.opId))) {
-      tx.update(tRef, { [CONTINUATION_FIELD]: { state: "cancelled", opId: view.opId, namespace } });
-    }
+    if (op?.state !== "cancelled") tx.set(opRef, tombstone);
+    if (xLocked) tx.update(xRef!, { [CONTINUATION_FIELD]: admin.firestore.FieldValue.delete() });
+    if (tLocked) tx.update(tRef!, { [CONTINUATION_FIELD]: { state: "cancelled", opId: view.opId, namespace } });
     return tombstone;
   });
 }

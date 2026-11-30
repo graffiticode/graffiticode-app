@@ -98,8 +98,45 @@ test("a registration or settlement that isn't of this request is refused", async
   await assert.rejects(client.register(request, { accessToken: "t" }), (e: any) => e.reason === "continuation-response-invalid");
   const settled = fakeClient(() => ok({ opId: "op-1", settled: true, outcome: "cancelled", createdAt: 1 }));
   await assert.rejects(settled.client.ackSettled({ opId: "op-1", namespace: "production", outcome: "completed" }), (e: any) => e.reason === "continuation-response-invalid");
-  const status = fakeClient(() => ok({ operation: view({ state: "completed" }), settlement: { opId: "op-1", settled: false, createdAt: 1 } }));
+  const done = view({ state: "completed", ack: { finalized: { revision: 1, destination: "D", source: "S" } }, result: { revision: 1, destination: "D" } });
+  const status = fakeClient(() => ok({ operation: done, settlement: { opId: "op-1", settled: false, createdAt: 1 } }));
   const st = await status.client.status({ opId: "op-1" });
   assert.equal(st.operation.state, "completed");
   assert.deepEqual(status.sent[0].body, { opId: "op-1" });
+});
+
+test("an incomplete or inconsistent operation is refused, whatever its status", async () => {
+  const D = "D";
+  const finalized = { revision: 1, destination: D, source: "S", at: 5 };
+  const bad: Array<[string, Record<string, unknown>]> = [
+    ["only opId and namespace", { opId: "op-1", namespace: "production" }],
+    ["an unknown state", view({ state: "done" })],
+    ["an unknown namespace", view({ namespace: "staging" })],
+    ["no destination", view({ destination: "" })],
+    ["a revision that isn't the next", view({ revision: 2 })],
+    ["no ack record", view({ ack: null })],
+    ["a registered operation with an acknowledgement", view({ ack: { finalized } })],
+    ["an acknowledgement for another destination", view({ state: "prepared", ack: { finalized: { ...finalized, destination: "E" } } })],
+    ["completed without the acknowledgement", view({ state: "completed", result: { revision: 1, destination: D } })],
+    ["completed without a result", view({ state: "completed", ack: { finalized } })],
+    ["completed with another result", view({ state: "completed", ack: { finalized }, result: { revision: 1, destination: "E" } })],
+    ["a result before completion", view({ state: "prepared", ack: { finalized }, result: { revision: 1, destination: D } })],
+    ["a cancel reason before cancellation", view({ cancelReason: "abandoned" })],
+  ];
+  for (const [name, data] of bad) {
+    const { client } = fakeClient(() => ok(data));
+    await assert.rejects(client.prepare({ opId: "op-1", namespace: "production" }), (e: any) => e.reason === "continuation-response-invalid" && !e.temporary, name);
+    const wrapped = fakeClient(() => ok({ operation: data, settlement: null }));
+    await assert.rejects(wrapped.client.status({ opId: "op-1" }), (e: any) => e.reason === "continuation-response-invalid", `${name} (status)`);
+  }
+  // The well-formed phases pass.
+  for (const data of [view(), view({ state: "prepared" }), view({ state: "prepared", ack: { finalized } }),
+    view({ state: "completed", ack: { finalized }, result: { revision: 1, destination: D } }), view({ state: "cancelled", cancelReason: "abandoned" }),
+    view({ state: "cancelled", ack: { finalized }, cancelReason: null })]) {
+    const { client } = fakeClient(() => ok(data));
+    assert.equal((await client.prepare({ opId: "op-1", namespace: "production" })).state, data.state);
+  }
+  // A malformed settlement in a status answer.
+  const { client } = fakeClient(() => ok({ operation: view(), settlement: { opId: "op-1", settled: "yes" } }));
+  await assert.rejects(client.status({ opId: "op-1" }), (e: any) => e.reason === "continuation-response-invalid");
 });

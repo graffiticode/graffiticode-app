@@ -38,7 +38,7 @@ import { newItemDoc } from "./items.js";
 import { bindClaim, readClaim, type IdempotencyClaim } from "./idempotency.js";
 import { NEVER, processEffectsFor, recordEffect, connectionIntent, recordConnectionWrite, type ConnectionIntent } from "./effects.js";
 import { RespondentSessionRefused, commitGuard, gatherEvidence, governs, planSession, type TaskHead } from "./respondent-session.js";
-import { assertNotContinuing } from "./continuation-locks.js";
+import { assertNotContinuing, nextContentRevision } from "./continuation-locks.js";
 
 export const JOB_DEADLINE_MS = 45 * 60_000;
 export const LEASE_MS = 3 * 60_000;
@@ -517,6 +517,7 @@ export async function completeJob(generationId: string, owner: string, auth: Pri
     if (taskIdChanged) {
       updates.taskId = result.taskId;
       updates.updated = now;
+      Object.assign(updates, nextContentRevision());
       if (result.taskCode !== undefined && result.taskCode !== null) updates.code = result.taskCode;
       Object.assign(updates, sessionFields);
     }

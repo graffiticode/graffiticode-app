@@ -29,7 +29,7 @@ import {
   RespondentSessionRefused, assertCopyAllowed, commitGuard, gatherEvidence, isRespondentBound, refusal, respondentSessionsEnabled,
   taskHead, withoutRespondentSession, type TaskHead,
 } from "./respondent-session.js";
-import { assertMetadataWriteAllowed, assertNotContinuing, continuationOf } from "./continuation-locks.js";
+import { assertMetadataWriteAllowed, assertNotContinuing, continuationOf, nextContentRevision } from "./continuation-locks.js";
 
 // A new item document before it has content. Shared by createItem and the v2
 // generation reservation, which writes the shell inside its transaction.
@@ -464,7 +464,8 @@ export async function updateItem({
     if (taskIdChanged) {
       updates.updated = Date.now();
     }
-    if (auth.freePlan) {
+    // A locked item (only a completed source's archive gets this far) keeps its expiry.
+    if (auth.freePlan && !continuationOf(itemData)) {
       const ttlBase = updates.updated || itemData.updated || Date.now();
       updates.expiresAt = ttlBase + freePlanItemTtlMs();
     }
@@ -487,7 +488,7 @@ export async function updateItem({
             item: fresh, itemId: id, label: updates.lang ?? fresh?.lang, canonical: canonical?.lang, code: canonical?.code, evidence,
           }));
         }
-        tx.update(itemRef, updates);
+        tx.update(itemRef, { ...updates, ...nextContentRevision() });
         if (saveId) {
           recordConnectionWrite(tx, {
             sourceId: saveId, uid: auth.uid, itemId: id, taskId, lang: updates.lang ?? itemData.lang, connection: saveConnection, now: Date.now(),
@@ -719,7 +720,7 @@ export async function getItems({ auth, lang, mark, client }) {
           if (taskData && taskData.id) {
             taskId = taskData.id;
             // Update the item with the new taskId
-            await doc.ref.update({ taskId });
+            await doc.ref.update({ taskId, ...nextContentRevision() });
             // This repost is where a shared/claimed item's v1 comes into
             // existence — the copy sites deliberately leave taskId null, and the
             // original's taskId isn't in this uid's ACL, so it can't be recorded
@@ -881,7 +882,7 @@ export async function getItem({ auth, id, includeSpec = false, connectionFields 
         });
         if (taskData?.id) {
           taskId = taskData.id;
-          await itemRef.update({ taskId });
+          await itemRef.update({ taskId, ...nextContentRevision() });
           // Mirrors getItems(): the repost is where a shared/claimed item's
           // first version record is born.
           await recordVersion({
