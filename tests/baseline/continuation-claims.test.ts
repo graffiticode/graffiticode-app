@@ -200,8 +200,10 @@ test("mixed results: completed, refused and pending together; a retry finishes t
   await trialItem("item-b");
   await trialItem("item-h", { session: "item-elsewhere", foldWith: "item-elsewhere" });
   const bTask = (await itemDoc(TRIAL_UID, "item-b")).taskId;
-  const flaky = (taskId: string) => (taskId === bTask ? Promise.reject(new Error("api unavailable")) : readTask(taskId));
-  const first = await claim("action-m", { reader: flaky });
+  // Readable at registration, unreadable when item-b's child reads its evidence.
+  let registered = false;
+  const flaky = (taskId: string) => (registered && taskId === bTask ? Promise.reject(new Error("api unavailable")) : readTask(taskId));
+  const first = await claim("action-m", { reader: flaky, hooks: { registered: () => { registered = true; } } });
   assert.equal(first.status, "incomplete");
   const items = byItem(first);
   assert.deepEqual([items["item-a"].outcome, items["item-b"].outcome, items["item-h"].outcome], ["completed", "pending", "refused"]);
@@ -283,7 +285,7 @@ test("off with the flag off: nothing registered", async () => {
   assert.equal(await core.readClaim("action-off"), null);
 });
 
-test("a refusal that leaves a registered operation behind (a replay the api won't match) is finished before it is recorded", async () => {
+test("an operation this request isn't admitted to is never cancelled or adopted: recovery handles it", async () => {
   await trialItem("item-a");
   const crash = { after: (s: string, opId: string) => { if (s === "C1" && opId === opOf("action-o", "item-a")) throw new Crash(s); } };
   await assert.rejects(claim("action-o", { hooks: crash }), Crash);
@@ -295,7 +297,94 @@ test("a refusal that leaves a registered operation behind (a replay the api won'
   const out = await claim("action-o");
   const a = byItem(out)["item-a"];
   assert.deepEqual([a.outcome, a.reason], ["refused", "operation-mismatch"]);
+  // Unproven as this request's: left exactly as it was.
+  assert.equal((await status(opOf("action-o", "item-a"))).operation.state, "registered");
+  assert.equal((await itemDoc(TRIAL_UID, "item-a")).continuation.state, "continuing");
+  // The recovery runner finishes it on its own terms.
+  const recovery = core.buildContinuationClient({ audience: AUDIENCE, apiUrl: api.origin, identityToken: async (x: string) => serviceToken(RECOVERY_SA, x) });
+  await core.runRecoveryPass({ recoveryClient: recovery, consoleClient: client(), now: () => Date.now() + 16 * 60_000 });
   const st = await status(opOf("action-o", "item-a"));
   assert.deepEqual([st.operation.state, st.settlement.settled], ["cancelled", true]);
   assert.equal((await itemDoc(TRIAL_UID, "item-a")).continuation, undefined);
+});
+
+// --- review regressions (2f7b4f26) ---------------------------------------------------------
+
+// Carol, attested for the same workspace, holds an operation under bob's child opId.
+const carolsOperation = async (actionId: string, crashAfter?: string) => core.runContinuation({
+  client: client(), opId: opOf(actionId, "item-a"), source: { uid: TRIAL_UID, itemId: "item-a" }, action: { kind: "claim", claimId: "carols-claim" },
+  respondent: { uid: "carol", accessToken: accessToken("carol"), workspace: "ws-a", workspaceCredential: await credentialFor("ws-a") },
+  freePlanUid: TRIAL_UID, readTask, hooks: { after: (s: string) => { if (s === crashAfter) throw new Crash(s); } },
+});
+
+test("another claimant's operation under the child's opId, before C4: never cancelled", async () => {
+  await trialItem("item-a");
+  await assert.rejects(carolsOperation("action-k1", "C1"), Crash);
+  const out = await claim("action-k1");
+  assert.deepEqual([byItem(out)["item-a"].outcome, byItem(out)["item-a"].reason], ["refused", "operation-mismatch"]);
+  const st = await status(opOf("action-k1", "item-a"));
+  assert.deepEqual([st.operation.state, st.settlement.settled], ["registered", false]);
+  assert.equal((await itemDoc(TRIAL_UID, "item-a")).continuation.state, "continuing");
+});
+
+test("another claimant's operation under the child's opId, after C4: never adopted as this claim's success", async () => {
+  await trialItem("item-a");
+  // Carol's continuation passed C4 and stopped there: completed in the api, unsettled.
+  await assert.rejects(carolsOperation("action-k2", "C4"), Crash);
+  const out = await claim("action-k2");
+  const a = byItem(out)["item-a"];
+  assert.deepEqual([a.outcome, a.reason, a.destination], ["refused", "operation-mismatch", undefined]);
+  assert.equal((await itemsOf("bob")).length, 0);
+  // Not rolled forward or settled by bob's claim: left for carol's retry or recovery.
+  const st = await status(opOf("action-k2", "item-a"));
+  assert.deepEqual([st.operation.state, st.settlement.settled], ["completed", false]);
+  assert.equal((await itemsOf("carol"))[0].continuation.state, "finalizing");
+});
+
+test("selection follows the canonical task, not the label: a relabelled response is listed and refused, never silently left out", async () => {
+  await trialItem("item-a");
+  await trialItem("item-r");
+  await ref(TRIAL_UID, "item-r").update({ lang: "0175" }); // an ordinary metadata edit
+  // And an ordinary item whose label says L0182 is left out.
+  await trialItem("item-p", { lang: "0175" });
+  await ref(TRIAL_UID, "item-p").update({ lang: "0182" });
+  const out = await claim("action-l");
+  assert.deepEqual(Object.keys(byItem(out)).sort(), ["item-a", "item-r"]);
+  assert.equal(byItem(out)["item-a"].outcome, "completed");
+  // Its label disagrees with its task: refused before anything is registered, as the
+  // foundation refuses writes to it.
+  assert.deepEqual([byItem(out)["item-r"].outcome, byItem(out)["item-r"].reason], ["refused", "language-mismatch"]);
+  assert.equal(await status(opOf("action-l", "item-r")), null);
+  assert.equal((await core.readClaim("action-l")).parent.sources.find((s: any) => s.itemId === "item-r").lang, "0182");
+});
+
+test("a program that doesn't carry its recorded session is refused at registration, before C0", async () => {
+  // A sessionless program with a stale session field.
+  await trialItem("item-s", { src: SESSIONLESS });
+  assert.equal((await itemDoc(TRIAL_UID, "item-s")).respondentSession, "item-s");
+  const out = await claim("action-s");
+  assert.deepEqual([byItem(out)["item-s"].outcome, byItem(out)["item-s"].reason], ["refused", "not-session-source"]);
+  assert.equal(await status(opOf("action-s", "item-s")), null);
+  assert.equal((await core.readClaim("action-s")).parent.sources[0].refusal, "not-session-source");
+});
+
+test("evidence that can't be read at registration leaves the claim pending and unregistered", async () => {
+  await trialItem("item-a");
+  const out = await claim("action-ev", { reader: () => Promise.reject(new Error("api unavailable")) });
+  assert.deepEqual(out, { status: "pending", reason: "evidence-unavailable" });
+  assert.equal(await core.readClaim("action-ev"), null);
+  assert.equal((await claim("action-ev")).status, "complete");
+});
+
+test("rejected credentials stop the attempt without refusing any source; renewed ones resume it", async () => {
+  await trialItem("item-a");
+  await trialItem("item-b");
+  const first = await claim("action-cr", { token: "forged" });
+  assert.equal(first.status, "incomplete");
+  assert.equal(first.error, "respondent-credential-invalid");
+  assert.deepEqual(first.items.map((i: any) => i.outcome), ["pending", "pending"]);
+  for (const id of ["item-a", "item-b"]) assert.equal(await status(opOf("action-cr", id)), null);
+  const renewed = await claim("action-cr", { token: accessToken("bob") });
+  assert.equal(renewed.status, "complete");
+  await assertContinued("action-cr", ["item-a", "item-b"]);
 });

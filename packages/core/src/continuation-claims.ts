@@ -14,11 +14,19 @@
 // binds it to the verified installation, the destination principal (the respondent's user),
 // the source workspace (attested by a signed credential) and the logical request's digest; a
 // reuse with other bindings is `claim-mismatch`. It also FREEZES the source list: each
-// unexpired respondent-bound item of the workspace with its task, session, expected revision
-// and content revision, and its child's opId, derived from the parent id and the item's full
-// identity. Retries use exactly that input; an item added later isn't part of the claim. No
+// unexpired item of the workspace whose CANONICAL task (the api's head of item.taskId, never
+// the editable label) is respondent-bound, with its task, session, expected revision and
+// content revision, and its child's opId, derived from the parent id and the item's full
+// identity. Each source's recorded program is validated then, before anything is registered
+// with the api: one that doesn't carry its recorded session exactly once is refused there.
+// A task that can't be read leaves the claim unregistered (pending). Retries use exactly that input; an item added later isn't part of the claim. No
 // bearer or claim token is stored, and the id grants no authority: every run presents the
 // respondent's own verified credentials again.
+//
+// An operation under a child's opId is finished or adopted only once this request was admitted
+// to it (C0 accepted its digest): one the api holds for another request is never cancelled,
+// advanced or recorded as this claim's. A refusal of the attempt's credentials stops the
+// attempt and leaves its children pending; it never refuses a source.
 //
 // Child progress is separate, `.../children/<sha256(opId)>`: pending until a terminal outcome
 // (completed, refused, cancelled), which is written once and never changed, so it survives
@@ -30,7 +38,7 @@
 // legacy session is initialized or rewritten here. "Start a new response" is a separate action.
 
 import { db } from "./db.js";
-import { isRespondentBound, respondentSessionsEnabled, type TaskHead } from "./respondent-session.js";
+import { RESPONDENT_SESSION_FIELD, isRespondentBound, respondentSessionsEnabled, surveySessions, type TaskHead } from "./respondent-session.js";
 import { attestedWorkspace } from "./lib/workspace-attestation.js";
 import { ContinuationCallError, type ContinuationClient } from "./continuation-client.js";
 import { INSTALLATION, type Principal } from "./continuation-console.js";
@@ -41,7 +49,10 @@ export const CLAIM_SCOPE = "l0182-responses";
 export const CLAIM_SCOPE_NOTE = "Only this workspace's survey responses (L0182) are continued by this action; its other items are not claimed by it.";
 const TERMINAL = ["completed", "refused", "cancelled"];
 
-export type ClaimSource = { uid: string; itemId: string; opId: string } & FrozenSource;
+// A frozen source: its identity, its child's opId, the recorded input, the canonical language
+// of its task, and, for one that can't be continued as recorded, the reason (decided at
+// registration from the canonical program, before anything is registered with the api).
+export type ClaimSource = { uid: string; itemId: string; opId: string; lang: string | null; refusal: string | null } & FrozenSource;
 export type ClaimRegistration = {
   actionId: string;
   scope: typeof CLAIM_SCOPE;
@@ -65,8 +76,13 @@ export type ChildOutcome = {
 };
 export type ClaimResult =
   | { status: "refused"; reason: string }
+  // Not registered yet: a source's task couldn't be read, or the workspace kept changing.
+  | { status: "pending"; reason: string }
   | {
       status: "complete" | "incomplete";
+      // An attempt stopped by its credentials (the respondent's, or this service's): retry with
+      // valid ones; no source was refused for it.
+      error?: string;
       actionId: string;
       scope: typeof CLAIM_SCOPE;
       note: string;
@@ -85,38 +101,88 @@ export const claimDigest = (b: { installation: string; destPrincipal: Principal;
 export const childOpId = (actionId: string, source: { uid: string; itemId: string }) =>
   `claim-${sha256(canonicalJson({ parent: actionId, source: { uid: source.uid, itemId: source.itemId } }))}`;
 
-// The parent: the existing registration (its bindings must match), or a new one with the
-// workspace's respondent-bound items frozen, in ONE transaction, create-only.
-async function register({ actionId, bindings, freePlanUid, now }: {
+// The parent: the existing registration (its bindings must match), or a new one. A new one
+// classifies the workspace's unexpired items by their CANONICAL task (the api's head of
+// item.taskId, never the editable label), freezes the respondent-bound ones, and validates
+// each one's program against its recorded session, all before anything is registered with the
+// api. Evidence that can't be read leaves the claim unregistered (pending). The freeze is
+// committed in one create-only transaction that rechecks every source is still as read.
+class WorkspaceChanged extends Error {}
+const sameBindings = (existing: ClaimRegistration, actionId: string, digest: string, b: { installation: string; destPrincipal: Principal; workspace: string }) =>
+  existing.actionId === actionId && existing.digest === digest && existing.installation === b.installation &&
+  existing.workspace === b.workspace && canonicalJson(existing.destPrincipal) === canonicalJson(b.destPrincipal);
+
+const classify = (id: string, data: any, head: TaskHead | null) => {
+  // No program at all: only the label can say it is a response.
+  const lang = head ? head.lang : (data.lang ?? null);
+  if (!isRespondentBound(lang)) return null;
+  const frozen = frozenSourceOf(id, data);
+  let refusal: string | null = null;
+  if (!head) refusal = "no-program";
+  // A response whose label says otherwise: listed, never silently left out, and refused as the
+  // foundation refuses writes to it (respondent-session.ts governedWrite).
+  else if (!isRespondentBound(data.lang)) refusal = "language-mismatch";
+  else if (frozen.session === null || frozen.expectedRevision === null) refusal = "not-session-source";
+  else {
+    const sessions = surveySessions(head.code);
+    if (!sessions || sessions.length !== 1 || sessions[0] !== frozen.session) refusal = "not-session-source";
+  }
+  return { lang: lang === null ? null : String(lang), refusal, frozen };
+};
+
+async function register({ actionId, bindings, freePlanUid, readTask, now }: {
   actionId: string;
   bindings: { installation: string; destPrincipal: Principal; workspace: string };
   freePlanUid: string;
+  readTask: (taskId: string) => Promise<TaskHead>;
   now: number;
-}): Promise<ClaimRegistration | { mismatch: true }> {
+}): Promise<ClaimRegistration | { mismatch: true } | { pending: string }> {
   const digest = claimDigest(bindings);
   const ref = parentRef(actionId);
-  const items = db().collection(`users/${freePlanUid}/items`).where("freePlan", "==", true).where("sessionNamespace", "==", bindings.workspace);
-  return db().runTransaction(async (tx) => {
-    const existing = (await tx.get(ref)).data() as ClaimRegistration | undefined;
-    if (existing) {
-      const same = existing.actionId === actionId && existing.digest === digest && existing.installation === bindings.installation &&
-        existing.workspace === bindings.workspace && canonicalJson(existing.destPrincipal) === canonicalJson(bindings.destPrincipal);
-      return same ? existing : { mismatch: true as const };
+  const existing = (await ref.get()).data() as ClaimRegistration | undefined;
+  if (existing) return sameBindings(existing, actionId, digest, bindings) ? existing : { mismatch: true };
+  const query = db().collection(`users/${freePlanUid}/items`).where("freePlan", "==", true).where("sessionNamespace", "==", bindings.workspace);
+  const unexpired = (docs: FirebaseFirestore.QueryDocumentSnapshot[]) => docs.filter(d => !(typeof d.data().expiresAt === "number" && d.data().expiresAt <= now));
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const read = unexpired((await query.get()).docs);
+    const heads = new Map<string, TaskHead | null>();
+    for (const d of read) {
+      const taskId = d.data().taskId;
+      if (typeof taskId !== "string" || !taskId) { heads.set(d.id, null); continue; }
+      try {
+        heads.set(d.id, await readTask(taskId));
+      } catch {
+        return { pending: "evidence-unavailable" };
+      }
     }
-    const snap = await tx.get(items);
-    const sources: ClaimSource[] = snap.docs
-      .map(d => ({ id: d.id, data: d.data() }))
-      .filter(({ data }) => !(typeof data.expiresAt === "number" && data.expiresAt <= now))
-      .filter(({ data }) => isRespondentBound(data.lang))
-      .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-      .map(({ id, data }) => {
-        const source = { uid: freePlanUid, itemId: id };
-        return { ...source, opId: childOpId(actionId, source), ...frozenSourceOf(id, data) };
+    try {
+      return await db().runTransaction(async (tx) => {
+        const current = (await tx.get(ref)).data() as ClaimRegistration | undefined;
+        if (current) return sameBindings(current, actionId, digest, bindings) ? current : { mismatch: true as const };
+        // Every source still as its evidence was read: the same items, tasks and revisions.
+        const now2 = unexpired((await tx.get(query)).docs);
+        const before = new Map(read.map(d => [d.id, d.data()]));
+        if (now2.length !== read.length || now2.some(d => {
+          const was = before.get(d.id);
+          return !was || was.taskId !== d.data().taskId || (was.contentRevision ?? 0) !== (d.data().contentRevision ?? 0) ||
+            was[RESPONDENT_SESSION_FIELD] !== d.data()[RESPONDENT_SESSION_FIELD];
+        })) throw new WorkspaceChanged();
+        const sources: ClaimSource[] = [];
+        for (const d of [...now2].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) {
+          const c = classify(d.id, d.data(), heads.get(d.id) ?? null);
+          if (!c) continue;
+          const source = { uid: freePlanUid, itemId: d.id };
+          sources.push({ ...source, opId: childOpId(actionId, source), lang: c.lang, refusal: c.refusal, ...c.frozen });
+        }
+        const registration: ClaimRegistration = { actionId, scope: CLAIM_SCOPE, ...bindings, digest, sources, createdAt: now };
+        tx.create(ref, registration);
+        return registration;
       });
-    const registration: ClaimRegistration = { actionId, scope: CLAIM_SCOPE, ...bindings, digest, sources, createdAt: now };
-    tx.create(ref, registration);
-    return registration;
-  });
+    } catch (err) {
+      if (!(err instanceof WorkspaceChanged)) throw err;
+    }
+  }
+  return { pending: "workspace-changing" };
 }
 
 // A child's terminal outcome, written once: a later write never replaces it.
@@ -138,19 +204,35 @@ async function recordPending(actionId: string, child: ChildOutcome) {
   });
 }
 
-// A refusal is final only once the operation the api may hold for it is finished: not
-// registered at all, or terminal with its console half done and settled.
-async function finishRefused(client: ContinuationClient, opId: string, hooks: DriverHooks) {
-  let status;
+// Refusals that are about the attempt's credentials, never about a source: the attempt stops,
+// its children stay pending, and a retry with valid credentials resumes.
+const ATTEMPT_REFUSALS = new Set([
+  "respondent-credential-missing", "respondent-credential-invalid", "respondent-unattested", "workspace-unattested",
+  "claim-workspace-unattested", "claim-needs-user", "continuation-caller-invalid", "continuation-caller-not-allowed",
+  "continuation-role-not-allowed",
+]);
+
+// After a refusal: what the api holds for the opId. Only an operation this claim's request was
+// ADMITTED to (C0 accepted this request's digest, in this attempt) is finished or adopted here:
+// cancelled, cleaned up and settled, or, past C4, recorded as completed. An operation under
+// the opId that this request doesn't match (`operation-mismatch`) is someone else's, and is
+// never touched or adopted; recovery handles it on its own terms.
+async function settleRefused(client: ContinuationClient, opId: string, admitted: boolean, hooks: DriverHooks):
+  Promise<{ completed?: { destination: string; revision: number; namespace: string } }> {
+  if (!admitted) return {};
+  let st;
   try {
-    status = await client.status({ opId });
+    st = await client.status({ opId });
   } catch (err) {
-    if (err instanceof ContinuationCallError && err.reason === "unknown-operation" && err.status !== null) return;
+    if (err instanceof ContinuationCallError && err.reason === "unknown-operation" && err.status !== null) return {};
     throw err;
   }
-  if (status.settlement?.settled) return;
+  if (st.settlement?.settled) {
+    // Already finished: a completed outcome is kept as completed.
+    return st.operation.state === "completed" ? { completed: { destination: st.operation.destination, revision: st.operation.revision, namespace: st.operation.namespace } } : {};
+  }
   const out = await cancelContinuation({ client, opId, reason: "claim-refused", hooks });
-  if (out.outcome === "completed") return out;
+  return out.outcome === "completed" ? { completed: { destination: out.destination, revision: out.revision, namespace: out.namespace } } : {};
 }
 
 export async function claimResponses({
@@ -183,16 +265,27 @@ export async function claimResponses({
   if (!workspace) return { status: "refused", reason: "claim-workspace-unattested" };
   const bindings = { installation: INSTALLATION, destPrincipal: { kind: "user", uid: respondent.uid, installation: INSTALLATION } as Principal, workspace };
 
-  const parent = await register({ actionId, bindings, freePlanUid, now: now() });
+  const parent = await register({ actionId, bindings, freePlanUid, readTask, now: now() });
   if ("mismatch" in parent) return { status: "refused", reason: "claim-mismatch" };
+  if ("pending" in parent) return { status: "pending", reason: parent.pending };
   await hooks.registered?.();
 
   const items: ChildOutcome[] = [];
+  let attemptError: string | undefined;
   for (const source of parent.sources) {
     const recorded = (await childRef(actionId, source.opId).get()).data() as ChildOutcome | undefined;
     if (recorded && TERMINAL.includes(recorded.outcome)) { items.push(recorded); continue; }
-    await hooks.child?.(source.opId);
     const base = { opId: source.opId, itemId: source.itemId };
+    // Stopped by its credentials: the rest wait for the next attempt, unrun.
+    if (attemptError) { items.push(recorded ?? { ...base, outcome: "pending" }); continue; }
+    // Refused at registration from its canonical program: nothing is registered for it.
+    if (source.refusal) {
+      items.push(await recordTerminal(actionId, { ...base, outcome: "refused", reason: source.refusal, namespace: null, at: now() }));
+      continue;
+    }
+    await hooks.child?.(source.opId);
+    let admitted = false;
+    const tracking: DriverHooks = { ...hooks, after: async (step, opId) => { if (step === "C0") admitted = true; await hooks.after?.(step, opId); } };
     try {
       const out = await runContinuation({
         client,
@@ -202,7 +295,7 @@ export async function claimResponses({
         respondent,
         freePlanUid,
         readTask,
-        hooks,
+        hooks: tracking,
         now,
         frozen: { session: source.session, expectedRevision: source.expectedRevision, sourceVersion: source.sourceVersion, taskId: source.taskId },
       });
@@ -210,11 +303,17 @@ export async function claimResponses({
         items.push(await recordTerminal(actionId, { ...base, outcome: "completed", destination: out.destination, revision: out.revision, namespace: out.namespace, at: now() }));
         continue;
       }
-      // Refused or cancelled: anything the api registered for it is finished first.
-      const finished = await finishRefused(client, source.opId, hooks);
-      if (finished?.outcome === "completed") {
-        // Past C4 before the refusal could take effect: it rolled forward.
-        items.push(await recordTerminal(actionId, { ...base, outcome: "completed", destination: finished.destination, revision: finished.revision, namespace: finished.namespace, at: now() }));
+      if (out.outcome === "refused" && ATTEMPT_REFUSALS.has(out.reason)) {
+        attemptError = out.reason;
+        const pending: ChildOutcome = { ...base, outcome: "pending", lastError: out.reason, at: now() };
+        await recordPending(actionId, pending);
+        items.push(pending);
+        continue;
+      }
+      // Refused or cancelled: what this request was admitted to is finished first.
+      const { completed } = await settleRefused(client, source.opId, admitted, tracking);
+      if (completed) {
+        items.push(await recordTerminal(actionId, { ...base, outcome: "completed", ...completed, at: now() }));
         continue;
       }
       const reason = out.outcome === "refused" ? out.reason : out.reason ?? "cancelled";
@@ -231,6 +330,7 @@ export async function claimResponses({
   }
   return {
     status: items.every(i => TERMINAL.includes(i.outcome)) ? "complete" : "incomplete",
+    ...(attemptError ? { error: attemptError } : {}),
     actionId,
     scope: CLAIM_SCOPE,
     note: CLAIM_SCOPE_NOTE,
