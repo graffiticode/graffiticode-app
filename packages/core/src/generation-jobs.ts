@@ -67,16 +67,18 @@ export type JobPrincipal =
 export type JobFailure = { code: string; retryable: boolean; message: string };
 
 // The item's structured failure beside its generationError (error handling
-// 3a): the job's failure, and what may be done next. A generation has no
-// effects, so a retryable one may simply be requested again; any other is
-// left to the user. The codes are the app's own (credentials_refused,
-// deadline_exceeded, ...), not api reasons.
+// 3a). `retryable` is the job's: a retryable failure may be retried with
+// retryGeneration, a separate operation. No recovery action names that
+// operation yet, and retry-same-key would be wrong (the same key replays the
+// stored answer; it never starts another job), so the recovery is `none`
+// until one can represent it. The codes are the app's own
+// (credentials_refused, deadline_exceeded, ...), not api reasons.
 export type GenerationFailure = JobFailure & { recovery: Recovery };
 export const generationFailureOf = (failure: JobFailure): GenerationFailure => ({
   code: failure.code,
   retryable: failure.retryable === true,
   message: failure.message,
-  recovery: { action: failure.retryable === true ? "retry-same-key" : "none", operation: null },
+  recovery: { action: "none", operation: null },
 });
 
 export type JobDispatch = {

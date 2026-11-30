@@ -358,7 +358,9 @@ export async function reconcileItemWrite({ auth, id }: { auth: AuthArg; id: stri
     // A newer save since the check started: it decides, not this check.
     if (!now || now.idempotencyKey !== target.idempotencyKey || now.taskId !== write.taskId) return;
     const reconcile = { verdict: summary.verdict, text: summary.text, at: Date.now() };
-    const { message: _failure, ...rest } = now;
+    // A confirmed save is a success: its failure's message, reason and
+    // recovery (error handling 3a) go with the failure.
+    const { message: _failure, reason: _reason, recovery: _recovery, ...rest } = now;
     tx.update(itemRef, {
       lastWrite: summary.verdict === "applied"
         ? { ...rest, status: "ok", confirmed: true, reconcile }

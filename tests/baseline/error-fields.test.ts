@@ -65,6 +65,29 @@ test("a legacy compile's first diagnostic with a reason gives the write's reason
   assert.deepEqual(write.recovery, { action: "change-connection", operation: null });
 });
 
+// Review of #147: a save a check confirms is a success, and carries none of
+// its failure's guidance, stored or projected.
+test("a save confirmed by reconciliation drops its failure's reason and recovery", async () => {
+  h.setCommand(commandAnswer({
+    outcome: "uncertain",
+    failure: { version: 1, reason: "compile-response-lost", category: "unavailable", message: "x", recovery: { action: "reconcile", operation: "write" }, stage: "s0", phase: "start" },
+  }));
+  const item = await createItem(h, alice, { lang: "0176" });
+  const before = (await readItem(item.id)).lastWrite;
+  assert.deepEqual([before.status, before.checkable, before.reason, before.recovery?.action], ["failed", true, "compile-response-lost", "reconcile"]);
+  h.setReconcile(() => ({ status: 200, body: { status: "success", data: { operations: [{ verdict: "applied", final: true }] } } }));
+  const confirmed = ok(await h.gql(`mutation($id:String!){ reconcileItemWrite(id:$id){ ${WRITE} } }`, { id: item.id }, alice)).reconcileItemWrite.lastWrite;
+  assert.deepEqual([confirmed.status, confirmed.confirmed, confirmed.message], ["ok", true, null]);
+  assert.equal(confirmed.reason, null);
+  assert.equal(confirmed.recovery, null);
+  const doc = (await stored(item.id)).lastWrite;
+  assert.ok(!("reason" in doc) && !("recovery" in doc) && !("message" in doc), JSON.stringify(doc));
+  // A success an older record still carries them for is projected without them.
+  await h.db.doc(`users/alice/items/${item.id}`).update({ lastWrite: { ...doc, reason: "compile-response-lost", recovery: { action: "reconcile", operation: "write" } } });
+  const projected = (await readItem(item.id)).lastWrite;
+  assert.deepEqual([projected.status, projected.reason, projected.recovery], ["ok", null, null]);
+});
+
 test("never records a reason or recovery that isn't of its shape", async () => {
   const MARKER = "SENTINEL-3a-shape";
   h.setCommand(() => ({
@@ -100,11 +123,11 @@ test("an item's generationFailure is the stored structure beside generationError
   await ref.update({
     generationStatus: "failed",
     generationError: "Generation did not finish in time. Try again.",
-    generationFailure: { code: "deadline_exceeded", retryable: true, message: "Generation did not finish in time. Try again.", recovery: { action: "retry-same-key", operation: null } },
+    generationFailure: { code: "deadline_exceeded", retryable: true, message: "Generation did not finish in time. Try again.", recovery: { action: "none", operation: null } },
   });
   const failed = await readItem(item.id);
   assert.equal(failed.generationError, "Generation did not finish in time. Try again.", "generationError is unchanged");
-  assert.deepEqual(failed.generationFailure, { code: "deadline_exceeded", retryable: true, message: "Generation did not finish in time. Try again.", recovery: { action: "retry-same-key", operation: null } });
+  assert.deepEqual(failed.generationFailure, { code: "deadline_exceeded", retryable: true, message: "Generation did not finish in time. Try again.", recovery: { action: "none", operation: null } });
   // An item from before 3a has only generationError.
   await ref.update({ generationFailure: null });
   const old = await readItem(item.id);
