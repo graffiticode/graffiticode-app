@@ -349,3 +349,94 @@ test("the console cross-check pages too: its cursors resume item and console-ope
   // Reported, never released.
   for (let i = 0; i < 3; i++) assert.equal((await itemDoc("alice", `item-g${i}`)).continuation.state, "pending");
 });
+
+// --- review regressions (27e9a219) ---------------------------------------------------------
+
+test("C3a and C4 only for a console record that is this operation: a mismatched destination is reported, nothing published", async () => {
+  await leftAfter("op-mm", "item-mm", "C3");
+  const cop = await consoleOp("op-mm");
+  await core.consoleOpRef("production", "op-mm").update({ destination: { ...cop.destination, itemId: "elsewhere" } });
+  const r = await runPass();
+  const rep = reportOf(r, "op-mm");
+  assert.equal(rep.result, "reported");
+  assert.deepEqual(rep.actions, []);
+  const st = await status("op-mm");
+  assert.equal(st.operation.state, "prepared");
+  assert.equal(st.operation.ack.finalized, undefined);
+  assert.equal((await bindingOf("item-mm"))?.active ?? null, null);
+  // The same for a record whose session differs, after the acknowledgement: no C4.
+  await leftAfter("op-mm2", "item-mm2", "C3a");
+  await core.consoleOpRef("production", "op-mm2").update({ session: "another-session" });
+  const r2 = await runPass();
+  assert.deepEqual([reportOf(r2, "op-mm2").result, reportOf(r2, "op-mm2").actions], ["reported", []]);
+  assert.equal((await status("op-mm2")).operation.state, "prepared");
+});
+
+test("a later, valid transfer doesn't keep an earlier completed operation from settling", async () => {
+  await leftAfter("op-e1", "item-e1", "C5");
+  const D = (await status("op-e1")).operation.destination;
+  // Bob opens the destination (its task is posted) and transfers it on.
+  assert.ok((await core.getItem({ auth: { uid: "bob", token: userToken("bob") }, id: D })).taskId);
+  assert.equal((await transfer("op-e2", D, { from: "bob", to: "carol" })).outcome, "completed");
+  assert.equal((await itemDoc("bob", D)).continuation.state, "read-only");
+  const r = await runPass();
+  assert.deepEqual([reportOf(r, "op-e1").result, reportOf(r, "op-e1").actions], ["settled", ["settle"]]);
+  assert.deepEqual((await status("op-e1")).settlement.outcome, "completed");
+});
+
+test("work a pass can't finish stays pending: out of steps, or a temporary failure", async () => {
+  await leftAfter("op-st", "item-st", "C3a");
+  let cursors: any = undefined;
+  const actions: string[] = [];
+  let passes = 0;
+  for (; passes < 10; passes++) {
+    const r = await runPass({ limits: { stepsPerOperation: 1 }, cursors });
+    actions.push(...(reportOf(r, "op-st")?.actions ?? []));
+    cursors = r.cursors;
+    if (!r.incomplete) break;
+    assert.deepEqual(r.cursors.pending, [{ namespace: "production", opId: "op-st" }]);
+  }
+  assert.deepEqual(actions, ["C4", "C5", "settle"]);
+  assert.ok(passes >= 2);
+  await assertFinished("op-st", "item-st", "completed");
+  // A status read that fails once: pending, even though discovery finished.
+  await leftAfter("op-tf", "item-tf", "C1");
+  let failed = false;
+  const flaky = core.buildContinuationClient({
+    audience: AUDIENCE, apiUrl: api.origin, identityToken: async (a: string) => serviceToken(RECOVERY_SA, a),
+    fetch: async (url: string, init: any) => {
+      if (url.endsWith("/status") && !failed) { failed = true; throw new Error("ECONNRESET"); }
+      const res = await fetch(url, init);
+      const text = await res.text();
+      return { status: res.status, text: async () => text };
+    },
+  });
+  const first = await core.runRecoveryPass({ recoveryClient: flaky, consoleClient: consoleClient(), now: () => Date.now() + 16 * MIN });
+  assert.equal(first.incomplete, true);
+  assert.deepEqual(first.cursors.pending, [{ namespace: "production", opId: "op-tf" }]);
+  assert.equal(first.cursors.unsettled.production, null);
+  const second = await core.runRecoveryPass({ recoveryClient: flaky, consoleClient: consoleClient(), now: () => Date.now() + 16 * MIN, cursors: first.cursors });
+  assert.deepEqual([reportOf(second, "op-tf").found, reportOf(second, "op-tf").result], [["pending"], "settled"]);
+  assert.equal(second.incomplete, false);
+  await assertFinished("op-tf", "item-tf", "cancelled");
+});
+
+test("a client that finishes between discovery and status is a healthy no-op, not a report", async () => {
+  await leftAfter("op-cl", "item-cl", "C3");
+  let resumed = false;
+  const racing = core.buildContinuationClient({
+    audience: AUDIENCE, apiUrl: api.origin, identityToken: async (a: string) => serviceToken(RECOVERY_SA, a),
+    fetch: async (url: string, init: any) => {
+      // The client resumes and finishes, settlement included, just before the runner's first status.
+      if (url.endsWith("/status") && !resumed) { resumed = true; assert.equal((await transfer("op-cl", "item-cl")).outcome, "completed"); }
+      const res = await fetch(url, init);
+      const text = await res.text();
+      return { status: res.status, text: async () => text };
+    },
+  });
+  const r = await core.runRecoveryPass({ recoveryClient: racing, consoleClient: consoleClient(), now: () => Date.now() + 16 * MIN });
+  const rep = reportOf(r, "op-cl");
+  assert.deepEqual([rep.result, rep.actions, rep.problem], ["settled", [], undefined]);
+  assert.deepEqual(r.orphans, []);
+  await assertFinished("op-cl", "item-cl", "completed");
+});

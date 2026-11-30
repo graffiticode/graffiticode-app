@@ -47,7 +47,7 @@
 import admin from "firebase-admin";
 import { db } from "./db.js";
 import { ContinuationCallError, type ContinuationClient, type Settlement } from "./continuation-client.js";
-import { ContinuationRefused, cleanup, readConsoleOp, unlock, type ConsoleOp, type OperationView } from "./continuation-console.js";
+import { ContinuationRefused, cleanup, readConsoleOp, sameOperation, unlock, type ConsoleOp, type OperationView } from "./continuation-console.js";
 import { CONTINUATION_FIELD, NAMESPACES, consoleOpRef, continuationOf, isNamespace, sha256, type Namespace } from "./continuation-locks.js";
 
 export const THRESHOLD_MS = 15 * 60 * 1000;
@@ -84,6 +84,9 @@ export type Cursors = {
   unsettled: Partial<Record<Namespace, string | null>>;
   consoleOps: Partial<Record<Namespace, string | null>>;
   items: string | null;
+  // Operations a pass found but couldn't finish (unavailable, or out of steps): the next pass
+  // of the cycle takes them first, whatever the discovery cursors have passed.
+  pending?: Array<{ namespace: Namespace; opId: string }>;
 };
 export type OperationReport = {
   namespace: Namespace;
@@ -97,6 +100,12 @@ export type Orphan = { kind: "item" | "console-op"; namespace: string | null; op
 export type PassResult = { operations: OperationReport[]; orphans: Orphan[]; cursors: Cursors; incomplete: boolean };
 
 class Report extends Error {
+  constructor(readonly problem: string) {
+    super(problem);
+  }
+}
+// Not finished in this pass, for a reason the next pass may not meet.
+class Deferred extends Error {
   constructor(readonly problem: string) {
     super(problem);
   }
@@ -149,11 +158,47 @@ async function recoverOne({ namespace, opId, recovery, acks, limits, cutoff, hoo
     }
   };
 
+  // The console's record must describe the api's operation exactly: namespace, session,
+  // revision, source and destination (a tombstone written before C1 has no items).
+  const sameIdentity = (cop: ConsoleOp, items = true) =>
+    items ? sameOperation(cop, view!) :
+      cop.opId === opId && cop.namespace === namespace && cop.session === view!.session && cop.revision === view!.revision &&
+      (cop.source === undefined || sameOperation(cop, view!));
+  // The items as C3 leaves them (rows 5 and 7): the source read-only and the destination
+  // finalizing, both by this operation and both carrying its session.
+  const finalizedItems = async (cop: ConsoleOp) => {
+    const { x, t } = await itemsOf(cop);
+    return lockOf(x, opId) === "read-only" && x?.respondentSession === view!.session &&
+      lockOf(t, opId) === "finalizing" && t?.respondentSession === view!.session && t?.continuedFrom?.opId === opId;
+  };
+  // A finished console half, by durable evidence that later, valid progress can't undo:
+  //   cancelled  the tombstone, and no lock of this operation left on either item;
+  //   completed  the console record completed, the source read-only by THIS operation (that is
+  //              terminal), and the destination continued from it carrying the session and no
+  //              lock of this operation (a later continuation may have locked it under its own).
+  const finished = async (cop: ConsoleOp | null) => {
+    if (!cop || cop.state !== view!.state) return false;
+    if (cop.state === "cancelled") {
+      if (!sameIdentity(cop, false)) return false;
+      const { x, t } = await itemsOf(cop);
+      return !OP_LOCK_STATES.includes(lockOf(x, opId) as string) && !OP_LOCK_STATES.includes(lockOf(t, opId) as string);
+    }
+    if (!sameIdentity(cop)) return false;
+    const { x, t } = await itemsOf(cop);
+    return lockOf(x, opId) === "read-only" && t !== null && t.continuedFrom?.opId === opId &&
+      t.respondentSession === view!.session && lockOf(t, opId) === null;
+  };
+
   await read();
   if (!settlement!) throw new Report("no settlement record");
   if (settlement!.settled) {
-    // Found by the cross-check, yet settled in the api: the console state doesn't fit.
-    throw new Report(`settled in the api (${settlement!.outcome}) with console state unfinished`);
+    // Settled since it was found (a client finishing meanwhile): a healthy no-op when the
+    // console's half is finished too; otherwise its state doesn't fit.
+    if (settlement!.outcome === view!.state && await finished(await readConsoleOp(namespace, opId))) {
+      report.result = "settled";
+      return;
+    }
+    throw new Report(`settled in the api (${settlement!.outcome}) with the console unfinished`);
   }
   // Old enough: created at or before now − threshold.
   if (settlement!.createdAt > cutoff) {
@@ -163,15 +208,14 @@ async function recoverOne({ namespace, opId, recovery, acks, limits, cutoff, hoo
   for (let i = 0; i < limits.stepsPerOperation; i++) {
     const cop = await readConsoleOp(namespace, opId);
     if (view!.state === "cancelled") {
-      const { x, t } = await itemsOf(cop);
-      const locked = OP_LOCK_STATES.includes(lockOf(x, opId) as string) || OP_LOCK_STATES.includes(lockOf(t, opId) as string);
-      if (cop?.state !== "cancelled" || locked) { // row 1
+      if (!(await finished(cop))) { // row 1
         if (cop && cop.state === "completed") throw new Report("api cancelled, console completed");
+        if (cop && cop.state !== "cancelled" && !sameIdentity(cop)) throw new Report("console operation differs from the api's");
         await act("cleanup", () => cleanup(view!));
         await read();
         continue;
       }
-      if (!settlement!.settled) await act("settle", () => acks.ackSettled({ ...ref, outcome: "cancelled" })); // row 2
+      await act("settle", () => acks.ackSettled({ ...ref, outcome: "cancelled" })); // row 2
       await read();
       if (settlement!.settled) { report.result = "settled"; return; }
       continue;
@@ -179,29 +223,33 @@ async function recoverOne({ namespace, opId, recovery, acks, limits, cutoff, hoo
     if (view!.state === "completed") {
       if (cop?.state !== "completed") { // row 3
         if (cop?.state !== "finalized") throw new Report(`api completed, console ${cop?.state ?? "missing"}`);
+        if (!sameIdentity(cop)) throw new Report("console operation differs from the api's");
         await act("C5", () => unlock(view!));
         await read();
         continue;
       }
-      // Row 4: acknowledged only once the console really finished: T unlocked, X read-only.
-      const { x, t } = await itemsOf(cop);
-      if (lockOf(x, opId) !== "read-only" || continuationOf(t) !== null) throw new Report("console completed, items not as C5 leaves them");
-      if (!settlement!.settled) await act("settle", () => acks.ackSettled({ ...ref, outcome: "completed" }));
+      if (!(await finished(cop))) throw new Report("console completed, items not as C5 leaves them"); // row 4
+      await act("settle", () => acks.ackSettled({ ...ref, outcome: "completed" }));
       await read();
       if (settlement!.settled) { report.result = "settled"; return; }
       continue;
     }
-    if (view!.state === "prepared" && view!.ack?.finalized) { // row 5
-      await act("C4", () => recovery.activate(ref));
-      await read();
-      continue;
-    }
-    if (view!.state === "prepared" && cop?.state === "finalized") { // row 7
-      const { x, t } = await itemsOf(cop);
-      if (lockOf(x, opId) !== "read-only" || lockOf(t, opId) !== "finalizing") throw new Report("console finalized, items not as C3 leaves them");
-      await act("C3a", () => acks.ackFinalized({ ...ref, revision: view!.revision, destination: view!.destination, source: view!.source }));
-      await read();
-      continue;
+    if (view!.state === "prepared") {
+      // Rows 5 and 7 publish or acknowledge the console's finalization: only for a console
+      // record that is this operation, finalized, with its items as C3 leaves them.
+      const verified = cop?.state === "finalized" && sameIdentity(cop) && await finalizedItems(cop);
+      if (view!.ack?.finalized) { // row 5
+        if (!verified) throw new Report(`api acknowledged, console ${cop?.state ?? "missing"} or not this operation's`);
+        await act("C4", () => recovery.activate(ref));
+        await read();
+        continue;
+      }
+      if (cop?.state === "finalized") { // row 7
+        if (!verified) throw new Report("console finalized, but not this operation's or its items not as C3 leaves them");
+        await act("C3a", () => acks.ackFinalized({ ...ref, revision: view!.revision, destination: view!.destination, source: view!.source }));
+        await read();
+        continue;
+      }
     }
     if (view!.state === "registered" || view!.state === "prepared") { // row 9
       if (cop && cop.state !== "allocated" && cop.state !== "cancelled") throw new Report(`api ${view!.state}, console ${cop.state}`);
@@ -212,7 +260,8 @@ async function recoverOne({ namespace, opId, recovery, acks, limits, cutoff, hoo
     }
     throw new Report(`phase ${String(view!.state)}`);
   }
-  throw new Report("stalled");
+  // Out of steps for this pass: not finished, so not forgotten (it stays pending).
+  throw new Deferred("steps-exhausted");
 }
 
 export type RecoveryHooks = {
@@ -253,7 +302,7 @@ export async function runRecoveryPass({
   const resume = (c: string | null | undefined): string | null | false =>
     resuming && c === null ? false : c && c !== "start" ? c : null;
   const cutoff = now() - threshold;
-  const result: PassResult = { operations: [], orphans: [], cursors: { unsettled: {}, consoleOps: {}, items: null }, incomplete: false };
+  const result: PassResult = { operations: [], orphans: [], cursors: { unsettled: {}, consoleOps: {}, items: null, pending: [] }, incomplete: false };
   const candidates = new Map<string, { namespace: Namespace; opId: string; found: Set<string> }>();
   const room = () => limits.operations - candidates.size;
   const add = (namespace: Namespace, opId: string, how: string) => {
@@ -261,6 +310,12 @@ export async function runRecoveryPass({
     if (!candidates.has(key)) candidates.set(key, { namespace, opId, found: new Set() });
     candidates.get(key)!.found.add(how);
   };
+
+  // 0. What the previous pass left pending, first.
+  for (const p of from.pending ?? []) {
+    if (room() <= 0) { result.cursors.pending!.push(p); continue; }
+    if (isNamespace(p.namespace) && namespaces.includes(p.namespace) && typeof p.opId === "string" && p.opId) add(p.namespace, p.opId, "pending");
+  }
 
   // 1. The api's unsettled records, page by page, empty pages included.
   for (const namespace of namespaces) {
@@ -342,14 +397,15 @@ export async function runRecoveryPass({
           if (how === "console-op") result.orphans.push({ kind: "console-op", namespace: c.namespace, opId: c.opId, path: consoleOpRef(c.namespace, c.opId).path, problem: "missing-operation" });
           if (how.startsWith("item:")) result.orphans.push({ kind: "item", namespace: c.namespace, opId: c.opId, path: how.slice(5), problem: "missing-operation" });
         }
-      } else if (err instanceof ContinuationCallError && err.temporary) {
-        // Unavailable: left for the next pass.
-        report.problem = err.reason;
-        result.incomplete = true;
+      } else if (err instanceof Deferred || (err instanceof ContinuationCallError && err.temporary)) {
+        // Unavailable, or out of steps: pending, for the next pass.
+        report.problem = err instanceof Deferred ? err.problem : err.reason;
+        result.cursors.pending!.push({ namespace: c.namespace, opId: c.opId });
       } else {
         throw err;
       }
     }
   }
+  if (result.cursors.pending!.length > 0) result.incomplete = true;
   return result;
 }

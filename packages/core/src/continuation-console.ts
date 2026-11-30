@@ -107,7 +107,7 @@ const checkView = (view: OperationView, states: string[]) => {
 };
 
 // The console record and the api's answer must describe the same operation.
-const sameOperation = (op: ConsoleOp, view: OperationView) =>
+export const sameOperation = (op: ConsoleOp, view: OperationView) =>
   op.opId === view.opId && op.namespace === view.namespace && op.session === view.session &&
   op.source?.itemId === view.source && op.destination?.itemId === view.destination && op.revision === view.revision;
 
