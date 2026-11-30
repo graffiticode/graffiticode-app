@@ -141,3 +141,23 @@ test("an incomplete or inconsistent operation is refused, whatever its status", 
   const { client } = fakeClient(() => ok({ operation: view(), settlement: { opId: "op-1", settled: "yes" } }));
   await assert.rejects(client.status({ opId: "op-1" }), (e: any) => e.reason === "continuation-response-invalid");
 });
+
+test("discovery pages and the guarded cancel: their shapes, and failing closed", async () => {
+  const hex = "a".repeat(64);
+  const page = fakeClient(() => ok({ operations: [{ opId: "op-1", createdAt: 5 }], next: hex }));
+  assert.deepEqual(await page.client.unsettled({ namespace: "production", before: 10, limit: 2 }), { operations: [{ opId: "op-1", createdAt: 5 }], next: hex });
+  assert.deepEqual(page.sent[0].body, { namespace: "production", before: 10, limit: 2, after: null });
+  for (const bad of [
+    { operations: [{ opId: "op-1", createdAt: 11 }], next: null }, // newer than asked
+    { operations: [{ opId: "", createdAt: 5 }], next: null },
+    { operations: [{ opId: "a", createdAt: 1 }, { opId: "b", createdAt: 1 }, { opId: "c", createdAt: 1 }], next: null }, // over the limit
+    { operations: [], next: "not-a-cursor" },
+    { next: null },
+  ]) {
+    const { client } = fakeClient(() => ok(bad));
+    await assert.rejects(client.unsettled({ namespace: "production", before: 10, limit: 2 }), (e: any) => e.reason === "continuation-response-invalid" && e.temporary);
+  }
+  const cancel = fakeClient(() => ok(view({ state: "cancelled", cancelReason: "abandoned" })));
+  await cancel.client.cancel({ opId: "op-1", namespace: "production", reason: "abandoned", ifPhase: { state: "registered", ackFinalized: false } });
+  assert.deepEqual(cancel.sent[0].body, { opId: "op-1", namespace: "production", reason: "abandoned", ifPhase: { state: "registered", ackFinalized: false } });
+});

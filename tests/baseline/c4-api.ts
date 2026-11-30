@@ -70,11 +70,13 @@ export type C4Api = {
   stop(): Promise<void>;
 };
 
-export async function startC4Api({ freePlanUid, canarySessions = [], canaryPrincipals = [], callers }: {
+export async function startC4Api({ freePlanUid, canarySessions = [], canaryPrincipals = [], callers, now }: {
   freePlanUid: string;
   canarySessions?: string[];
   canaryPrincipals?: unknown[];
   callers?: Map<string, string>;
+  // The store's clock (operation and settlement createdAt), for tests that need old records.
+  now?: () => number;
 }): Promise<C4Api> {
   assertLoopbackEmulator([API_PROJECT, process.env.GCLOUD_PROJECT ?? "demo-baseline"]);
   verifySnapshot();
@@ -89,7 +91,7 @@ export async function startC4Api({ freePlanUid, canarySessions = [], canaryPrinc
 
   const app = admin.apps.find((a: any) => a?.name === "c4-api") ?? admin.initializeApp({ projectId: API_PROJECT }, "c4-api");
   const db: FirebaseFirestore.Firestore = app.firestore();
-  const store = continuations.buildContinuationStore({ db, canarySessions, canaryPrincipals });
+  const store = continuations.buildContinuationStore({ db, canarySessions, canaryPrincipals, ...(now ? { now } : {}) });
 
   // Google's verifier, stubbed: the token names its email and audience.
   const verifyIdToken = async (idToken: string, audience: string) => {

@@ -229,14 +229,26 @@ export function buildContinuationClient({
       operation(await call("activate", { opId, namespace }), opId, namespace),
     // The console may cancel any operation before C4; a recovery runner's guarded cancel is
     // not this client's.
-    cancel: async ({ opId, namespace, reason }: { opId: string; namespace: string; reason: string }) =>
-      operation(await call("cancel", { opId, namespace, reason }), opId, namespace),
+    // `ifPhase` is a recovery runner's observed phase, which the api rechecks in its
+    // transaction (`phase-advanced` if it moved); the recovery role must send it.
+    cancel: async ({ opId, namespace, reason, ifPhase }: { opId: string; namespace: string; reason: string; ifPhase?: { state: string; ackFinalized: boolean } }) =>
+      operation(await call("cancel", { opId, namespace, reason, ...(ifPhase ? { ifPhase } : {}) }), opId, namespace),
     async ackSettled({ opId, namespace, outcome }: { opId: string; namespace: string; outcome: "completed" | "cancelled" }): Promise<Settlement> {
       const data = await call("ack-settled", { opId, namespace, outcome });
       if (settlementProblem(data, opId) || data.settled !== true || data.outcome !== outcome) {
         throw new ContinuationCallError("continuation-response-invalid", { temporary: true, message: "the settlement isn't this operation's" });
       }
       return data;
+    },
+    // Unsettled operations in one namespace created at or before `before`, a page at a time
+    // (the recovery runner's discovery). A page may hold no operation and still have a `next`.
+    async unsettled({ namespace, before, limit, after = null }: { namespace: string; before: number; limit: number; after?: string | null }): Promise<{ operations: { opId: string; createdAt: number }[]; next: string | null }> {
+      const data = await call("unsettled", { namespace, before, limit, after });
+      const ops = data?.operations;
+      const valid = Array.isArray(ops) && ops.length <= limit && ops.every((o: any) => record(o) && text(o.opId) && count(o.createdAt) && o.createdAt <= before) &&
+        (data.next === null || (typeof data.next === "string" && /^[0-9a-f]{64}$/.test(data.next)));
+      if (!valid) throw new ContinuationCallError("continuation-response-invalid", { temporary: true, message: "unsettled page" });
+      return { operations: ops.map((o: any) => ({ opId: o.opId, createdAt: o.createdAt })), next: data.next };
     },
     // The one namespace-discovery read: the operation and its settlement, in the namespace the
     // api's index records.
