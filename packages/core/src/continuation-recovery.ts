@@ -172,9 +172,10 @@ async function recoverOne({ namespace, opId, recovery, acks, limits, cutoff, hoo
   };
   // Any lock naming this opId at all, well-formed or not: never taken for absence.
   const anyLockOfOp = (item: any) => (continuationOf(item) as any)?.opId === opId;
-  // A lock of this opId that cleanup hasn't resolved: anything naming it but a destination's
-  // terminal `cancelled{opId}` (what cleanup leaves) in this namespace.
-  const unresolved = (item: any) => anyLockOfOp(item) && !locked(item, "cancelled");
+  // A lock of this opId that cleanup hasn't resolved: anything naming it, except what cleanup
+  // leaves on THE DESTINATION (the item with the operation's destination id): its terminal
+  // `cancelled{opId}` in this namespace. A source never keeps a lock of a cancelled operation.
+  const unresolved = (item: any) => anyLockOfOp(item) && !(item?.id === view!.destination && locked(item, "cancelled"));
   // The items as C3 leaves them (rows 5 and 7): the source read-only and the destination
   // finalizing, both by this operation (opId and namespace), carrying its session.
   const finalizedItems = async (cop: ConsoleOp) => {
@@ -184,8 +185,13 @@ async function recoverOne({ namespace, opId, recovery, acks, limits, cutoff, hoo
   };
   // Every item holding the operation's source or destination id, anywhere: how a lock is
   // known to be absent when the console record can't say where its items are.
-  const holdersOfItems = async () =>
-    (await db().collectionGroup("items").where("id", "in", [view!.source, view!.destination]).get()).docs.map(d => d.data());
+  // Bounded by `limits.scan`: a lookup that would read more is never taken as complete, and is
+  // reported (two ids normally have at most two holders).
+  const holdersOfItems = async () => {
+    const snap = await db().collectionGroup("items").where("id", "in", [view!.source, view!.destination]).limit(limits.scan + 1).get();
+    if (snap.size > limits.scan) throw new Report(`holder lookup truncated at ${limits.scan}: locks of this operation unverified`);
+    return snap.docs.map(d => d.data());
+  };
   // A finished console half, by durable evidence that later, valid progress can't undo:
   //   cancelled  the tombstone, this operation's; and no unresolved lock naming this opId (only
   //              the destination's terminal cancelled{opId} may remain) on either item,

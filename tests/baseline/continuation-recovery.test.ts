@@ -498,3 +498,40 @@ test("a client that finishes after the runner's status read and before its conso
   assert.deepEqual([rep.result, rep.actions, rep.problem], ["settled", [], undefined]);
   await assertFinished("op-late", "item-late", "completed");
 });
+
+// --- review regressions (9869eee3) ---------------------------------------------------------
+
+test("without a console record, a cancelled lock on the SOURCE is unresolved: reported, never settled", async () => {
+  await leftAfter("op-sx", "item-sx", "C1");
+  const D = (await status("op-sx")).operation.destination;
+  await core.consoleOpRef("production", "op-sx").delete();
+  // The source carries this operation's lock in the destination's terminal state.
+  await ref("alice", "item-sx").update({ continuation: { state: "cancelled", opId: "op-sx", namespace: "production" } });
+  await ref("bob", D).update({ continuation: { state: "cancelled", opId: "op-sx", namespace: "production" } });
+  const r = await runPass();
+  const rep = reportOf(r, "op-sx");
+  assert.equal(rep.result, "reported");
+  assert.ok(!rep.actions.includes("settle"));
+  assert.equal((await status("op-sx")).settlement.settled, false);
+  assert.equal((await itemDoc("alice", "item-sx")).continuation.state, "cancelled");
+});
+
+test("the holder lookup is bounded: more holders than the scan limit is reported, not taken as absence", async () => {
+  await leftAfter("op-hb", "item-hb", "C0");
+  const D = (await status("op-hb")).operation.destination;
+  // Six holders of the operation's item ids, under other owners, none locked by it.
+  for (let i = 0; i < 3; i++) {
+    await ref(`other-${i}`, "item-hb").set({ id: "item-hb", lang: "0182" });
+    await ref(`other-${i}`, D).set({ id: D, lang: "0182" });
+  }
+  const r = await runPass({ limits: { scan: 2 } });
+  const rep = reportOf(r, "op-hb");
+  assert.equal(rep.result, "reported");
+  assert.match(rep.problem, /holder lookup truncated at 2/);
+  assert.ok(!rep.actions.includes("settle") && !rep.actions.includes("cleanup"));
+  assert.equal((await status("op-hb")).settlement.settled, false);
+  // Within the bound, the same lookup completes: absence verified, cleanup and settlement.
+  for (let i = 0; i < 3; i++) { await ref(`other-${i}`, "item-hb").delete(); await ref(`other-${i}`, D).delete(); }
+  const ok2 = await runPass({ limits: { scan: 2 } });
+  assert.equal(reportOf(ok2, "op-hb").result, "settled");
+});
