@@ -59,6 +59,16 @@ export const continuationOf = (item: any): ItemLock | null => {
 const wellFormed = (lock: any): lock is ItemLock =>
   lock && typeof lock === "object" && ITEM_LOCK_STATES.includes(lock.state) && typeof lock.opId === "string" && isNamespace(lock.namespace);
 
+// The destination states ordinary reads don't show: a destination is hidden until C5 unlocks
+// it (pending, finalizing), and for good once cancelled. Sources (continuing, read-only) stay
+// visible under the ordinary rules. Visibility follows the stored state whatever
+// RESPONDENT_SESSIONS says, and is console visibility only: authority isn't affected.
+// Internal readers (the continuation steps, recovery, status) read the documents directly.
+export const HIDDEN_DESTINATION_STATES = ["pending", "finalizing", "cancelled"] as const;
+export const HIDDEN_STATE_PATH = `${CONTINUATION_FIELD}.state`;
+export const isHiddenDestination = (item: any) =>
+  (HIDDEN_DESTINATION_STATES as readonly string[]).includes(continuationOf(item)?.state as string);
+
 // Content writes (answers, regenerations, program edits) and every metadata change on a
 // locked item are refused, with the item unchanged.
 export function assertNotContinuing(item: any) {
