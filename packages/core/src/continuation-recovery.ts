@@ -164,65 +164,94 @@ async function recoverOne({ namespace, opId, recovery, acks, limits, cutoff, hoo
     items ? sameOperation(cop, view!) :
       cop.opId === opId && cop.namespace === namespace && cop.session === view!.session && cop.revision === view!.revision &&
       (cop.source === undefined || sameOperation(cop, view!));
+  // An item's lock is this operation's in `state` only if its whole identity is: well-formed,
+  // this opId, this namespace.
+  const locked = (item: any, state: string) => {
+    const lock = continuationOf(item) as any;
+    return lock?.state === state && lock.opId === opId && lock.namespace === namespace;
+  };
+  // Any lock naming this opId at all, well-formed or not: never taken for absence.
+  const anyLockOfOp = (item: any) => (continuationOf(item) as any)?.opId === opId;
+  // A lock of this opId that cleanup hasn't resolved: anything naming it but a destination's
+  // terminal `cancelled{opId}` (what cleanup leaves) in this namespace.
+  const unresolved = (item: any) => anyLockOfOp(item) && !locked(item, "cancelled");
   // The items as C3 leaves them (rows 5 and 7): the source read-only and the destination
-  // finalizing, both by this operation and both carrying its session.
+  // finalizing, both by this operation (opId and namespace), carrying its session.
   const finalizedItems = async (cop: ConsoleOp) => {
     const { x, t } = await itemsOf(cop);
-    return lockOf(x, opId) === "read-only" && x?.respondentSession === view!.session &&
-      lockOf(t, opId) === "finalizing" && t?.respondentSession === view!.session && t?.continuedFrom?.opId === opId;
+    return locked(x, "read-only") && x?.respondentSession === view!.session &&
+      locked(t, "finalizing") && t?.respondentSession === view!.session && t?.continuedFrom?.opId === opId;
   };
+  // Every item holding the operation's source or destination id, anywhere: how a lock is
+  // known to be absent when the console record can't say where its items are.
+  const holdersOfItems = async () =>
+    (await db().collectionGroup("items").where("id", "in", [view!.source, view!.destination]).get()).docs.map(d => d.data());
   // A finished console half, by durable evidence that later, valid progress can't undo:
-  //   cancelled  the tombstone, and no lock of this operation left on either item;
+  //   cancelled  the tombstone, this operation's; and no unresolved lock naming this opId (only
+  //              the destination's terminal cancelled{opId} may remain) on either item,
+  //              verified at the record's items, or, for a tombstone without them, at every
+  //              holder of the operation's item ids;
   //   completed  the console record completed, the source read-only by THIS operation (that is
   //              terminal), and the destination continued from it carrying the session and no
-  //              lock of this operation (a later continuation may have locked it under its own).
+  //              lock naming this operation (a later continuation may lock it under its own).
   const finished = async (cop: ConsoleOp | null) => {
     if (!cop || cop.state !== view!.state) return false;
     if (cop.state === "cancelled") {
       if (!sameIdentity(cop, false)) return false;
+      if (!cop.source || !cop.destination) return !(await holdersOfItems()).some(unresolved);
       const { x, t } = await itemsOf(cop);
-      return !OP_LOCK_STATES.includes(lockOf(x, opId) as string) && !OP_LOCK_STATES.includes(lockOf(t, opId) as string);
+      return !anyLockOfOp(x) && !unresolved(t);
     }
     if (!sameIdentity(cop)) return false;
     const { x, t } = await itemsOf(cop);
-    return lockOf(x, opId) === "read-only" && t !== null && t.continuedFrom?.opId === opId &&
-      t.respondentSession === view!.session && lockOf(t, opId) === null;
+    return locked(x, "read-only") && t !== null && t.continuedFrom?.opId === opId &&
+      t.respondentSession === view!.session && !anyLockOfOp(t);
+  };
+  // Before declaring the stores inconsistent: read the api again. If the operation moved (a
+  // client finishing meanwhile), the rows start over; only a mismatch that holds is reported.
+  const reconsider = async (problem: string) => {
+    const seen = JSON.stringify([view!.state, Boolean(view!.ack?.finalized), settlement?.settled ?? null]);
+    await read();
+    if (JSON.stringify([view!.state, Boolean(view!.ack?.finalized), settlement?.settled ?? null]) === seen) throw new Report(problem);
   };
 
   await read();
   if (!settlement!) throw new Report("no settlement record");
-  if (settlement!.settled) {
-    // Settled since it was found (a client finishing meanwhile): a healthy no-op when the
-    // console's half is finished too; otherwise its state doesn't fit.
-    if (settlement!.outcome === view!.state && await finished(await readConsoleOp(namespace, opId))) {
-      report.result = "settled";
-      return;
-    }
-    throw new Report(`settled in the api (${settlement!.outcome}) with the console unfinished`);
-  }
-  // Old enough: created at or before now − threshold.
-  if (settlement!.createdAt > cutoff) {
+  // Old enough: created at or before now − threshold (a settled one is checked whatever its age).
+  if (!settlement!.settled && settlement!.createdAt > cutoff) {
     report.result = "young";
     return;
   }
   for (let i = 0; i < limits.stepsPerOperation; i++) {
     const cop = await readConsoleOp(namespace, opId);
+    if (settlement!.settled) {
+      // Settled (perhaps by a client since discovery): a healthy no-op when the console half
+      // is finished too.
+      if (settlement!.outcome === view!.state && await finished(cop)) { report.result = "settled"; return; }
+      await reconsider(`settled in the api (${settlement!.outcome}) with the console unfinished`);
+      continue;
+    }
     if (view!.state === "cancelled") {
+      // A tombstone is immutable: one that isn't this operation's is reported at once.
+      if (cop?.state === "cancelled" && !sameIdentity(cop, false)) throw new Report("console tombstone differs from the api's operation");
+      if (cop && cop.state !== "cancelled" && cop.state !== "completed" && !sameIdentity(cop)) throw new Report("console operation differs from the api's");
       if (!(await finished(cop))) { // row 1
-        if (cop && cop.state === "completed") throw new Report("api cancelled, console completed");
-        if (cop && cop.state !== "cancelled" && !sameIdentity(cop)) throw new Report("console operation differs from the api's");
+        if (cop?.state === "completed") { await reconsider("api cancelled, console completed"); continue; }
+        // Without a console record, cleanup can't find the items: a lock naming this operation
+        // anywhere is unresolved, and reported, never acknowledged as cleaned up.
+        if (!cop && (await holdersOfItems()).some(unresolved)) throw new Report("locks of this operation without its console record");
+        if (cop?.state === "cancelled" && (!cop.source || !cop.destination)) throw new Report("locks of this operation unresolved by its tombstone");
         await act("cleanup", () => cleanup(view!));
         await read();
         continue;
       }
       await act("settle", () => acks.ackSettled({ ...ref, outcome: "cancelled" })); // row 2
       await read();
-      if (settlement!.settled) { report.result = "settled"; return; }
       continue;
     }
     if (view!.state === "completed") {
       if (cop?.state !== "completed") { // row 3
-        if (cop?.state !== "finalized") throw new Report(`api completed, console ${cop?.state ?? "missing"}`);
+        if (cop?.state !== "finalized") { await reconsider(`api completed, console ${cop?.state ?? "missing"}`); continue; }
         if (!sameIdentity(cop)) throw new Report("console operation differs from the api's");
         await act("C5", () => unlock(view!));
         await read();
@@ -231,28 +260,31 @@ async function recoverOne({ namespace, opId, recovery, acks, limits, cutoff, hoo
       if (!(await finished(cop))) throw new Report("console completed, items not as C5 leaves them"); // row 4
       await act("settle", () => acks.ackSettled({ ...ref, outcome: "completed" }));
       await read();
-      if (settlement!.settled) { report.result = "settled"; return; }
       continue;
     }
     if (view!.state === "prepared") {
       // Rows 5 and 7 publish or acknowledge the console's finalization: only for a console
       // record that is this operation, finalized, with its items as C3 leaves them.
+      if (cop && cop.state !== "allocated" && cop.state !== "cancelled" && cop.state !== "finalized") {
+        await reconsider(`api prepared, console ${cop.state}`);
+        continue;
+      }
       const verified = cop?.state === "finalized" && sameIdentity(cop) && await finalizedItems(cop);
       if (view!.ack?.finalized) { // row 5
-        if (!verified) throw new Report(`api acknowledged, console ${cop?.state ?? "missing"} or not this operation's`);
+        if (!verified) { await reconsider(`api acknowledged, console ${cop?.state ?? "missing"} or not this operation's`); continue; }
         await act("C4", () => recovery.activate(ref));
         await read();
         continue;
       }
       if (cop?.state === "finalized") { // row 7
-        if (!verified) throw new Report("console finalized, but not this operation's or its items not as C3 leaves them");
+        if (!verified) { await reconsider("console finalized, but not this operation's or its items not as C3 leaves them"); continue; }
         await act("C3a", () => acks.ackFinalized({ ...ref, revision: view!.revision, destination: view!.destination, source: view!.source }));
         await read();
         continue;
       }
     }
     if (view!.state === "registered" || view!.state === "prepared") { // row 9
-      if (cop && cop.state !== "allocated" && cop.state !== "cancelled") throw new Report(`api ${view!.state}, console ${cop.state}`);
+      if (cop && cop.state !== "allocated" && cop.state !== "cancelled") { await reconsider(`api ${view!.state}, console ${cop.state}`); continue; }
       const ifPhase = { state: view!.state, ackFinalized: Boolean(view!.ack?.finalized) };
       await act("cancel", () => recovery.cancelAbandoned({ ...ref, ifPhase }));
       await read();

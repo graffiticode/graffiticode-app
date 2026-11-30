@@ -440,3 +440,61 @@ test("a client that finishes between discovery and status is a healthy no-op, no
   assert.deepEqual(r.orphans, []);
   await assertFinished("op-cl", "item-cl", "completed");
 });
+
+// --- review regressions (77fb30c6) ---------------------------------------------------------
+
+test("a lock with a malformed namespace blocks C3a and everything after it", async () => {
+  await leftAfter("op-lk", "item-lk", "C3");
+  const D = (await status("op-lk")).operation.destination;
+  await ref("bob", D).update({ "continuation.namespace": "canry" });
+  const r = await runPass();
+  assert.deepEqual([reportOf(r, "op-lk").result, reportOf(r, "op-lk").actions], ["reported", []]);
+  assert.ok(r.orphans.some((o: any) => o.problem === "malformed lock" && o.path.endsWith(D)));
+  const st = await status("op-lk");
+  assert.deepEqual([st.operation.state, st.operation.ack.finalized, st.settlement.settled], ["prepared", undefined, false]);
+  assert.equal((await bindingOf("item-lk"))?.active ?? null, null);
+});
+
+test("a lost console record: the locks it held are reported, never acknowledged as cleaned up", async () => {
+  await leftAfter("op-lost1", "item-lost1", "C1");
+  const D = (await status("op-lost1")).operation.destination;
+  await core.consoleOpRef("production", "op-lost1").delete();
+  const r = await runPass();
+  const rep = reportOf(r, "op-lost1");
+  assert.equal(rep.result, "reported");
+  assert.match(rep.problem, /locks of this operation without its console record/);
+  assert.ok(!rep.actions.includes("settle") && !rep.actions.includes("cleanup"));
+  assert.equal((await status("op-lost1")).settlement.settled, false);
+  assert.equal((await itemDoc("alice", "item-lost1")).continuation.state, "continuing");
+  assert.equal((await itemDoc("bob", D)).continuation.state, "pending");
+  assert.equal(await consoleOp("op-lost1"), null);
+});
+
+test("a tombstone that isn't this operation's is reported at once, without retries", async () => {
+  await leftAfter("op-tb", "item-tb", "C1");
+  await assert.rejects(core.cancelContinuation({ client: consoleClient(), opId: "op-tb", hooks: { after: (s: string) => { if (s === "cancel") throw new Crash(s); } } }), Crash);
+  await core.consoleOpRef("production", "op-tb").update({ state: "cancelled", session: "another-session" });
+  const r = await runPass();
+  assert.deepEqual([reportOf(r, "op-tb").result, reportOf(r, "op-tb").actions, reportOf(r, "op-tb").problem], ["reported", [], "console tombstone differs from the api's operation"]);
+  assert.deepEqual(r.cursors.pending, []);
+  assert.equal((await status("op-tb")).settlement.settled, false);
+});
+
+test("a client that finishes after the runner's status read and before its console read is still a healthy no-op", async () => {
+  await leftAfter("op-late", "item-late", "C3");
+  let raced = false;
+  const racing = core.buildContinuationClient({
+    audience: AUDIENCE, apiUrl: api.origin, identityToken: async (a: string) => serviceToken(RECOVERY_SA, a),
+    fetch: async (url: string, init: any) => {
+      const res = await fetch(url, init);
+      const text = await res.text();
+      // The runner holds the api's answer (prepared) while the client finishes everything.
+      if (url.endsWith("/status") && !raced) { raced = true; assert.equal((await transfer("op-late", "item-late")).outcome, "completed"); }
+      return { status: res.status, text: async () => text };
+    },
+  });
+  const r = await core.runRecoveryPass({ recoveryClient: racing, consoleClient: consoleClient(), now: () => Date.now() + 16 * MIN });
+  const rep = reportOf(r, "op-late");
+  assert.deepEqual([rep.result, rep.actions, rep.problem], ["settled", [], undefined]);
+  await assertFinished("op-late", "item-late", "completed");
+});
