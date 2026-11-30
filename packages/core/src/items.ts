@@ -26,9 +26,10 @@ import { randomUUID } from "crypto";
 import { assertNoActiveGeneration, effectiveProtocol } from "./generation-protocol.js";
 import { connectionIntent, processEffectsFor, recordConnectionWrite } from "./effects.js";
 import {
-  RespondentSessionRefused, assertCopyAllowed, commitGuard, gatherEvidence, isRespondentBound, respondentSessionsEnabled,
+  RespondentSessionRefused, assertCopyAllowed, commitGuard, gatherEvidence, isRespondentBound, refusal, respondentSessionsEnabled,
   taskHead, withoutRespondentSession, type TaskHead,
 } from "./respondent-session.js";
+import { assertMetadataWriteAllowed, assertNotContinuing, continuationOf, nextContentRevision } from "./continuation-locks.js";
 
 // A new item document before it has content. Shared by createItem and the v2
 // generation reservation, which writes the shell inside its transaction.
@@ -325,6 +326,10 @@ export async function updateItem({
       if (isExpiredForFreePlan(itemData, auth)) throw buildItemExpiredError();
       throw new Error("Item not found");
     }
+    // An item in a continuation (continuation-locks.ts) takes no change but a completed
+    // source's archive state; refused here, before anything else is done for the update.
+    const requested = Object.fromEntries(Object.entries({ name, taskId, mark, help, isPublic, client, upstreamLangs, lang }).filter(([, v]) => v !== undefined));
+    if (continuationOf(itemData)) await assertMetadataWriteAllowed(itemData, requested, ref => ref.get().then(snap => snap.data()));
     // This is a mutation on an existing item, so the item's workspace wins over
     // whatever ephemeral session the request arrived on.
     adoptWorkspace(auth, itemData);
@@ -459,7 +464,8 @@ export async function updateItem({
     if (taskIdChanged) {
       updates.updated = Date.now();
     }
-    if (auth.freePlan) {
+    // A locked item (only a completed source's archive gets this far) keeps its expiry.
+    if (auth.freePlan && !continuationOf(itemData)) {
       const ttlBase = updates.updated || itemData.updated || Date.now();
       updates.expiresAt = ttlBase + freePlanItemTtlMs();
     }
@@ -474,6 +480,7 @@ export async function updateItem({
       await db().runTransaction(async (tx) => {
         const fresh = (await tx.get(itemRef)).data();
         assertNoActiveGeneration(fresh);
+        assertNotContinuing(fresh);
         // A respondent-bound program carries the item's session, as this transaction reads
         // it (respondent-session.ts); a refusal writes nothing.
         if (respondentSessionsEnabled()) {
@@ -481,13 +488,23 @@ export async function updateItem({
             item: fresh, itemId: id, label: updates.lang ?? fresh?.lang, canonical: canonical?.lang, code: canonical?.code, evidence,
           }));
         }
-        tx.update(itemRef, updates);
+        tx.update(itemRef, { ...updates, ...nextContentRevision() });
         if (saveId) {
           recordConnectionWrite(tx, {
             sourceId: saveId, uid: auth.uid, itemId: id, taskId, lang: updates.lang ?? itemData.lang, connection: saveConnection, now: Date.now(),
           });
         }
       });
+    } else if (continuationOf(itemData) || (respondentSessionsEnabled() && isRespondentBound(itemData.lang))) {
+      // A respondent-bound item could be locked by a continuation's C1 since it was read:
+      // the update lands only on the version checked, else it is refused unchanged.
+      await assertMetadataWriteAllowed(itemData, updates, ref => ref.get().then(snap => snap.data()));
+      try {
+        await itemRef.update(updates, { lastUpdateTime: itemDoc.updateTime });
+      } catch (err: any) {
+        if (err?.code === 9 || /FAILED_PRECONDITION/i.test(String(err?.message))) throw refusal("respondent-session-changed");
+        throw err;
+      }
     } else {
       await itemRef.update(updates);
     }
@@ -637,6 +654,22 @@ export async function getItemNames({ auth, lang, mark }: { auth: AuthArg; lang: 
   return snap.docs.map(doc => doc.get("name")).filter(name => typeof name === "string" && name !== "");
 }
 
+// A lazy re-post's commit (getItem, getItems): the task posted under the reader's uid is
+// written only onto the item as it was read: still without a task, at the same content
+// revision, and not in a continuation. A read that lost a race to another write (another
+// read's re-post, a save, a continuation's lock) writes nothing and answers with the item's
+// current taskId.
+export async function commitRepostedTask(ref: FirebaseFirestore.DocumentReference, read: any, taskId: string): Promise<{ written: boolean; taskId: string | null }> {
+  return db().runTransaction(async (tx) => {
+    const fresh = (await tx.get(ref)).data();
+    if (!fresh || fresh.taskId || continuationOf(fresh) || (fresh.contentRevision ?? 0) !== (read?.contentRevision ?? 0)) {
+      return { written: false, taskId: fresh?.taskId ?? null };
+    }
+    tx.update(ref, { taskId, ...nextContentRevision() });
+    return { written: true, taskId };
+  });
+}
+
 export async function getItems({ auth, lang, mark, client }) {
   try {
     // Build the base query (lang + optional mark + free-plan). Client filtering
@@ -687,7 +720,8 @@ export async function getItems({ auth, lang, mark, client }) {
       let taskId = data.taskId;
 
       // If item doesn't have a taskId (e.g., shared item), post the task to create one
-      if (!taskId && data.code) {
+      // Not while the item is in a continuation (see getItem).
+      if (!taskId && data.code && !continuationOf(data)) {
         try {
           const taskData = await postTask({
             auth,
@@ -700,14 +734,14 @@ export async function getItems({ auth, lang, mark, client }) {
           });
 
           if (taskData && taskData.id) {
-            taskId = taskData.id;
-            // Update the item with the new taskId
-            await doc.ref.update({ taskId });
+            // Update the item with the new taskId, only onto the item as it was read.
+            const committed = await commitRepostedTask(doc.ref, data, taskData.id);
+            taskId = committed.taskId;
             // This repost is where a shared/claimed item's v1 comes into
             // existence — the copy sites deliberately leave taskId null, and the
             // original's taskId isn't in this uid's ACL, so it can't be recorded
             // there. Idempotent, so re-running on a later read is harmless.
-            await recordVersion({
+            if (committed.written) await recordVersion({
               auth,
               itemId: doc.id,
               taskId,
@@ -853,7 +887,8 @@ export async function getItem({ auth, id, includeSpec = false, connectionFields 
     // If the item has no taskId (e.g., copied via shareItem or claim flow),
     // post the task under the current uid to bind it. Mirrors the guard in
     // getItems().
-    if (!taskId && data.code) {
+    // Not while the item is in a continuation: a destination is posted once it is unlocked.
+    if (!taskId && data.code && !continuationOf(data)) {
       try {
         const taskData = await postTask({
           auth,
@@ -861,9 +896,9 @@ export async function getItem({ auth, id, includeSpec = false, connectionFields 
           ephemeral: false,
           isPublic: false,
         });
-        if (taskData?.id) {
-          taskId = taskData.id;
-          await itemRef.update({ taskId });
+        const committed = taskData?.id ? await commitRepostedTask(itemRef, data, taskData.id) : null;
+        if (committed) taskId = committed.taskId;
+        if (committed?.written) {
           // Mirrors getItems(): the repost is where a shared/claimed item's
           // first version record is born.
           await recordVersion({

@@ -38,6 +38,7 @@ import { newItemDoc } from "./items.js";
 import { bindClaim, readClaim, type IdempotencyClaim } from "./idempotency.js";
 import { NEVER, processEffectsFor, recordEffect, connectionIntent, recordConnectionWrite, type ConnectionIntent } from "./effects.js";
 import { RespondentSessionRefused, commitGuard, gatherEvidence, governs, planSession, type TaskHead } from "./respondent-session.js";
+import { assertNotContinuing, nextContentRevision } from "./continuation-locks.js";
 
 export const JOB_DEADLINE_MS = 45 * 60_000;
 export const LEASE_MS = 3 * 60_000;
@@ -253,6 +254,8 @@ export async function reserveGeneration({
     if (!snap.exists) throw new NotFoundError(`Item not found: ${itemId}`);
     const item = snap.data();
     assertNoActiveGeneration(item);
+    // Nothing is generated for an item in a continuation (continuation-locks.ts).
+    assertNotContinuing(item);
     // A respondent-bound revision only where the item's session is established or
     // demonstrated (respondent-session.ts); otherwise refused before anything is spent.
     if (governs(item.lang ?? lang)) planSession(item, id, evidence);
@@ -468,6 +471,8 @@ export async function completeJob(generationId: string, owner: string, auth: Pri
     const upstreamLangs = Array.isArray(result.upstreamLangs) ? result.upstreamLangs : (item.upstreamLangs ?? []);
     const taskIdChanged = result.taskId !== item.taskId;
     const firstTaskId = !item.taskId;
+    // An item locked by a continuation since the reservation takes nothing (continuation-locks.ts).
+    assertNotContinuing(item);
     // The respondent session, decided again from the item this transaction read, and checked
     // in the program it writes (respondent-session.ts). A refusal writes nothing.
     const sessionFields = taskIdChanged
@@ -512,6 +517,7 @@ export async function completeJob(generationId: string, owner: string, auth: Pri
     if (taskIdChanged) {
       updates.taskId = result.taskId;
       updates.updated = now;
+      Object.assign(updates, nextContentRevision());
       if (result.taskCode !== undefined && result.taskCode !== null) updates.code = result.taskCode;
       Object.assign(updates, sessionFields);
     }
