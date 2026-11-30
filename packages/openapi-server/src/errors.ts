@@ -1,10 +1,46 @@
 // Core's typed errors, as problems. Each keeps the code core gives it.
 import { ApiProblem } from "./problems.js";
+import { categoryOf, PUBLIC_ERROR_VERSION, recoveryOf } from "@graffiticode-app/core/lib/public-error";
+
+// A typed core error's structured extensions (error handling 3a/3c), checked:
+// its code, category and recovery, and a conflict's own reason.
+const STATUS_OF: Record<string, number> = { authentication: 401, permission: 403, malformed: 400, conflict: 409, unavailable: 503 };
+const structuredOf = (e: any) => {
+  const ext = e?.extensions;
+  if (!ext || typeof ext !== "object" || ext.version !== PUBLIC_ERROR_VERSION) return null;
+  const category = categoryOf(ext.category);
+  const recovery = recoveryOf(ext.recovery);
+  if (!category || !recovery || typeof ext.code !== "string") return null;
+  return { code: ext.code as string, category, recovery, conflictReason: typeof ext.conflictReason === "string" ? ext.conflictReason as string : null };
+};
 
 export function fromCoreError(err: any): ApiProblem {
   if (err instanceof ApiProblem) return err;
   // createItem wraps a refusal ("Failed to create item: …") with its cause.
   const e = err?.cause && !err?.extensions && !err?.reason ? err.cause : err;
+  // Error handling 3c: a typed core error is mapped from its extensions, not
+  // its name or message. The problem keeps every field it has always had
+  // (status, code, title, detail, Retry-After) and adds `category` and
+  // `recovery`. A free-plan refusal keeps its own branch below (its status
+  // and payload are its own).
+  const structured = structuredOf(e);
+  if (structured && !structured.code.startsWith("free_plan_")) {
+    const { code, category, recovery, conflictReason } = structured;
+    const publicFields = { category, recovery };
+    if (code === "conflict") {
+      const reason = conflictReason ?? e.reason ?? "conflict";
+      return new ApiProblem(409, reason, "Conflict", {
+        detail: e.message,
+        ...publicFields,
+        ...(reason === "generation_in_progress" ? { headers: { "Retry-After": "5" } } : {}),
+      });
+    }
+    if (code === "not_found") return new ApiProblem(404, "not_found", "Not found", { detail: e.message, ...publicFields });
+    if (code === "forbidden") return new ApiProblem(403, "forbidden", "Forbidden", { detail: e.message, ...publicFields });
+    return new ApiProblem(STATUS_OF[category] ?? 500, code, "Request refused", { detail: e.message, ...publicFields });
+  }
+  // Without extensions (an error from before 3a, or a plain one): by name,
+  // as before.
   if (e?.name === "ConflictError" || (e?.code === "conflict" && e?.reason)) {
     return new ApiProblem(409, e.reason, "Conflict", {
       detail: e.message,

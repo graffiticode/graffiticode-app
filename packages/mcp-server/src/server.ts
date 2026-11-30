@@ -61,7 +61,7 @@ import {
 import { formatToolResult } from "./tool-result.js";
 import { buildChallengeResponse } from "./challenge.js";
 import { startSseKeepalive } from "./sse-keepalive.js";
-import { FreePlanLimitError, buildFreePlanLimitText } from "./free-plan-limit.js";
+import { FreePlanLimitError, freePlanLimitResult } from "./free-plan-limit.js";
 import type { AuthContext } from "./api.js";
 import { withUpstreamTiming, getCachedFullCatalog, warmCatalog } from "./api.js";
 import { watchBadRequests } from "./bad-request-log.js";
@@ -120,6 +120,7 @@ import {
   matchSkillUri,
   readSkillResource,
 } from "./resources.js";
+import { StructuredToolError, structuredErrorResult } from "./structured-error.js";
 
 const PORT = parseInt(process.env.PORT || "3001", 10);
 
@@ -908,12 +909,11 @@ function createMcpServer(authProvider: AuthProvider, sessionMeta: SessionMeta = 
       }
       // A Graffiticode free-plan refusal: name it as ours and say not to retry,
       // so it can't be mistaken for the host's own limit (see free-plan-limit.ts).
-      if (error instanceof FreePlanLimitError) {
-        return {
-          content: [{ type: "text", text: buildFreePlanLimitText(error) }],
-          isError: true,
-        };
-      }
+      if (error instanceof FreePlanLimitError) return freePlanLimitResult(error);
+      // Error handling 3c: a structured error keeps its fields. The text is
+      // the existing line, then its reason and next action; the fields
+      // themselves go in `_meta["graffiticode/error"]`.
+      if (error instanceof StructuredToolError) return structuredErrorResult(error, message);
       return {
         content: [
           {

@@ -637,6 +637,35 @@ test("a failed item names how to retry, and when not to", () => {
   );
 });
 
+// Error handling 3c: a failure recorded since 3a decides instead of advising.
+// The model never retries on its own; retryable, kept separately, says whether
+// trying again can help at the user's request.
+test("a failed item with a recorded failure follows its recovery, retryable kept separately", () => {
+  const none = { action: "none", operation: null };
+  const temporary = buildFailedSummary("Quiz", "L0176", "Generation did not finish in time. Try again.", "abc123",
+    { code: "deadline_exceeded", retryable: true, message: "Generation did not finish in time. Try again.", recovery: none });
+  assert.match(temporary, /Don't retry on your own/);
+  assert.match(temporary, /if the user asks to try again, call `update_item\("abc123"/);
+  const final = buildFailedSummary("Quiz", "L0176", "out of scope", "abc123", { code: "out_of_scope", retryable: false, message: null, recovery: none });
+  assert.match(final, /Trying again won't help/);
+  assert.doesNotMatch(final, /update_item/);
+  // No recovery is acted on automatically (review of #150): update_item starts
+  // a new generation without the original key, so not even retry-same-key.
+  for (const action of ["retry-same-key", "reauthenticate", "read-existing"]) {
+    const s = buildFailedSummary("Quiz", "L0176", "x", "abc123", { code: "c", retryable: true, message: null, recovery: { action, operation: null } });
+    assert.match(s, /Don't retry on your own/, action);
+    assert.doesNotMatch(s, /\n\nCall `update_item/, action);
+  }
+  // A missing recovery is none.
+  assert.match(buildFailedSummary("Quiz", "L0176", "x", "abc123", { code: "c", retryable: false, message: null, recovery: null }), /Trying again won't help/);
+});
+
+test("an older failed item, with its message alone, keeps the advice it always had", () => {
+  const older = buildFailedSummary("Retirement Calculator", "L0179", "The generator produced no code for this request.", "abc123");
+  assert.equal(older, buildFailedSummary("Retirement Calculator", "L0179", "The generator produced no code for this request.", "abc123", null));
+  assert.match(older, /If that reads as a temporary failure/);
+});
+
 test("the ready directive asks for the contents AND the link", () => {
   const d = buildLinkDirective("https://app.graffiticode.org/form/abc");
   // The content must be asked for FIRST — a terminal client can mount no widget,

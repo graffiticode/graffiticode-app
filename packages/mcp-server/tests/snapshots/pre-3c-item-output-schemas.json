@@ -1,0 +1,120 @@
+{
+  "$comment": "The get_item and render_item outputSchemas as published before error handling 3c (origin/main d58325ac, tools/list for openai-mcp, from tests/snapshots/graffiticode-surfaces.json). A client holding these (ChatGPT's frozen app metadata) rejects any undeclared field. Never edit: the compatibility regression in item-output-schema.test.ts validates against them.",
+  "get_item": {
+    "type": "object",
+    "properties": {
+      "item_id": {
+        "type": "string"
+      },
+      "status": {
+        "enum": [
+          "ready",
+          "generating",
+          "failed"
+        ]
+      },
+      "language": {
+        "type": "string"
+      },
+      "name": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "message": {
+        "type": "string"
+      },
+      "error": {
+        "type": "string"
+      },
+      "summary": {
+        "type": "string"
+      },
+      "progress": {
+        "type": "string"
+      },
+      "task_id": {
+        "type": "string"
+      },
+      "src": {
+        "type": "string"
+      },
+      "data": {},
+      "created": {
+        "type": "string"
+      },
+      "updated": {
+        "type": "string"
+      },
+      "view_url": {
+        "type": "string"
+      },
+      "claim_url": {
+        "type": "string"
+      },
+      "claim_message": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "item_id",
+      "status",
+      "language",
+      "name"
+    ],
+    "additionalProperties": false
+  },
+  "render_item": {
+    "type": "object",
+    "properties": {
+      "item_id": {
+        "type": "string"
+      },
+      "status": {
+        "enum": [
+          "ready",
+          "generating",
+          "failed"
+        ]
+      },
+      "language": {
+        "type": "string"
+      },
+      "name": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "message": {
+        "type": "string"
+      },
+      "error": {
+        "type": "string"
+      },
+      "summary": {
+        "type": "string"
+      },
+      "progress": {
+        "type": "string"
+      },
+      "view_url": {
+        "type": "string"
+      },
+      "claim_url": {
+        "type": "string"
+      },
+      "claim_message": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "item_id",
+      "status",
+      "language",
+      "name"
+    ],
+    "additionalProperties": false
+  }
+}

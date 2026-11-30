@@ -11,6 +11,7 @@
 import assert from "node:assert/strict";
 import test, { mock } from "node:test";
 import Ajv from "ajv";
+import { readFileSync } from "node:fs";
 
 delete process.env.GRAFFITICODE_BACKEND;
 const { handleToolCall, getItemTool, renderItemTool, createItemTool, updateItemTool, renderIdOf } = await import("../src/tools.js");
@@ -215,4 +216,69 @@ test("still generating: get_item, and render_item for other clients, keep the ol
     const r = await stillGenerating("render_item", client);
     assert.match(msgOf(r), /^Still generating.*call render_item\(item_id\) again/, client.clientKind);
   }
+});
+
+// Error handling 3c: `failure` is declared in the new schemas and emitted
+// only with MCP_ITEM_FAILURE=on. By default the output stays valid against
+// the schemas published before 3c (a client's frozen metadata), which reject
+// any undeclared field (review of #150).
+const OLD = JSON.parse(readFileSync(new URL("./snapshots/pre-3c-item-output-schemas.json", import.meta.url), "utf8"));
+const oldValid = { get_item: ajv.compile(OLD.get_item), render_item: ajv.compile(OLD.render_item) } as const;
+const FAILURE = { code: "deadline_exceeded", retryable: true, message: "Generation did not finish in time. Try again.", recovery: { action: "none", operation: null } };
+const withEnv = async <T>(value: string | undefined, fn: () => Promise<T>) => {
+  const before = process.env.MCP_ITEM_FAILURE;
+  if (value === undefined) delete process.env.MCP_ITEM_FAILURE; else process.env.MCP_ITEM_FAILURE = value;
+  try { return await fn(); } finally {
+    if (before === undefined) delete process.env.MCP_ITEM_FAILURE; else process.env.MCP_ITEM_FAILURE = before;
+    itemState = {};
+  }
+};
+
+for (const tool of ["get_item", "render_item"] as const) {
+  test(`by default a failed item's ${tool} output still validates against the previously published schema`, async () => {
+    await withEnv(undefined, async () => {
+      itemState = { generationStatus: "failed", generationError: FAILURE.message, generationFailure: FAILURE };
+      const sc = (await call(tool, SIGNED_IN)).structuredContent as Record<string, unknown>;
+      assert.equal("failure" in sc, false, "not emitted");
+      assert.ok(oldValid[tool](sc), `old schema: ${JSON.stringify(oldValid[tool].errors)}`);
+      assert.ok((tool === "get_item" ? validGetItem : validRenderItem)(sc), "new schema too");
+      // The summary still follows the recorded failure: it is a string either way.
+      assert.match(String(sc.summary), /Don't retry on your own/);
+      assert.equal(sc.error, FAILURE.message);
+    });
+  });
+
+  test(`with MCP_ITEM_FAILURE=on, ${tool} emits failure, valid for the new schema and not the old`, async () => {
+    await withEnv("on", async () => {
+      itemState = { generationStatus: "failed", generationError: FAILURE.message, generationFailure: FAILURE };
+      const sc = (await call(tool, SIGNED_IN)).structuredContent as Record<string, unknown>;
+      assert.deepEqual(sc.failure, FAILURE);
+      const valid = tool === "get_item" ? validGetItem : validRenderItem;
+      assert.ok(valid(sc), JSON.stringify(valid.errors));
+      // Why it is gated: the previous schema rejects it, for `failure` alone.
+      assert.equal(oldValid[tool](sc), false);
+      assert.deepEqual(oldValid[tool].errors?.map(e => (e.params as { additionalProperty?: string }).additionalProperty), ["failure"]);
+    });
+  });
+
+  test(`an older failed item's ${tool} output is unchanged, flag or not`, async () => {
+    for (const flag of [undefined, "on"]) {
+      await withEnv(flag, async () => {
+        itemState = { generationStatus: "failed", generationError: "Generation failed: old" };
+        const sc = (await call(tool, SIGNED_IN)).structuredContent as Record<string, unknown>;
+        assert.equal("failure" in sc, false);
+        assert.ok(oldValid[tool](sc), JSON.stringify(oldValid[tool].errors));
+        assert.match(String(sc.summary), /If that reads as a temporary failure/);
+      });
+    }
+  });
+}
+
+test("a failure not of its shape is never reported", async () => {
+  await withEnv("on", async () => {
+    itemState = { generationStatus: "failed", generationError: "x", generationFailure: { code: 7, retryable: "yes" } };
+    const sc = (await call("get_item", SIGNED_IN)).structuredContent as Record<string, unknown>;
+    assert.equal("failure" in sc, false);
+    assert.ok(validGetItem(sc), JSON.stringify(validGetItem.errors));
+  });
 });

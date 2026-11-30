@@ -12,6 +12,7 @@ import { NotFoundError } from "@graffiticode-app/core/errors";
 import { listLanguages, getLanguageInfo } from "@graffiticode-app/core/languages-info";
 import type { AuthContext } from "./api.js";
 import { parseFreePlanError, parseFreePlanErrorBody } from "./free-plan-limit.js";
+import { publicErrorOf, StructuredToolError } from "./structured-error.js";
 
 export const coreBackendEnabled = () => process.env.GRAFFITICODE_BACKEND === "core";
 
@@ -84,6 +85,8 @@ async function item(i: any, ctx: Ctx, withGeneration: boolean, withTask: boolean
   if (withGeneration) {
     out.generationStatus = str(i.generationStatus);
     out.generationError = str(i.generationError);
+    // As the console's GraphQL item (3a): checked there, passed through here.
+    out.generationFailure = i.generationFailure ?? null;
     out.generationStartedAt = str(i.generationStartedAt);
     out.generationDeadlineAt = str(i.generationDeadlineAt);
     out.generationChars = int(i.generationChars);
@@ -166,7 +169,12 @@ export function asGraphqlError(err: any): Error {
   // instead of the Graffiticode-named text an update gets.
   const source = !err?.extensions && err?.cause?.extensions ? err.cause : err;
   const limit = source?.extensions ? parseFreePlanError(source.extensions, source.message) : null;
-  return limit ?? new Error(`GraphQL error: ${err?.message ?? err}`);
+  if (limit) return limit;
+  // Error handling 3c: core's own error keeps its structured extensions, as
+  // the HTTP path does (api.ts), its message unchanged.
+  const structured = publicErrorOf(source?.extensions);
+  if (structured) return new StructuredToolError(`GraphQL error: ${err?.message ?? err}`, structured);
+  return new Error(`GraphQL error: ${err?.message ?? err}`);
 }
 
 export async function coreExecute(auth: AuthContext, query: string, variables: Record<string, unknown>): Promise<any> {

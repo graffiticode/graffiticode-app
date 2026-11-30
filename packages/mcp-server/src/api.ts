@@ -8,6 +8,7 @@ import { FreePlanLimitError, parseFreePlanError, parseFreePlanErrorBody } from "
 import { coreBackendEnabled, coreHandles, coreExecute } from "./core-backend.js";
 
 import { installationHosts } from "@graffiticode-app/core/profile/runtime";
+import { publicErrorOf, StructuredToolError } from "./structured-error.js";
 
 // Hosts are resolved at use time, after the installation profile is loaded
 // (core/src/profile/hosts.ts), so every surface agrees on where it lives.
@@ -170,6 +171,10 @@ async function graphqlRequest<T>(
         const limit = parseFreePlanError(e.extensions, e.message);
         if (limit) throw limit;
       }
+      // Error handling 3c: an error with structured extensions keeps them,
+      // its message unchanged.
+      const structured = publicErrorOf(result.errors[0].extensions);
+      if (structured) throw new StructuredToolError(`GraphQL error: ${result.errors[0].message}`, structured);
       throw new Error(`GraphQL error: ${result.errors[0].message}`);
     }
 
@@ -397,6 +402,9 @@ export interface Item {
   // Async-generation status. Absent/null ⇒ legacy/ready.
   generationStatus?: "generating" | "ready" | "failed" | null;
   generationError?: string | null;
+  // Error handling 3a/3c: the structured failure beside generationError, for a
+  // generation that failed since it was recorded; null otherwise.
+  generationFailure?: { code: string; retryable: boolean; message: string | null; recovery: { action: string; operation: string | null } | null } | null;
   generationStartedAt?: string | null;
   // Set while a v2 generation job runs (Phase 3.5): its absolute deadline. An
   // item is reported failed only by the console's durable state.
@@ -543,6 +551,7 @@ export async function getItemWithTask(options: {
         claimToken
         generationStatus
         generationError
+        generationFailure { code retryable message recovery { action operation } }
         generationStartedAt
         generationDeadlineAt
         generationChars
