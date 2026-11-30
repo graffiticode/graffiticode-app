@@ -29,7 +29,9 @@ import {
   RespondentSessionRefused, assertCopyAllowed, commitGuard, gatherEvidence, isRespondentBound, refusal, respondentSessionsEnabled,
   taskHead, withoutRespondentSession, type TaskHead,
 } from "./respondent-session.js";
-import { assertMetadataWriteAllowed, assertNotContinuing, continuationOf, nextContentRevision } from "./continuation-locks.js";
+import { HIDDEN_DESTINATION_STATES, HIDDEN_STATE_PATH, assertMetadataWriteAllowed, assertNotContinuing, continuationOf, isHiddenDestination, nextContentRevision } from "./continuation-locks.js";
+
+const CONTINUATION = "continuation";
 
 // A new item document before it has content. Shared by createItem and the v2
 // generation reservation, which writes the shell inside its transaction.
@@ -633,8 +635,14 @@ export async function countItems({ auth, langs }: { auth: AuthArg; langs: string
     if (auth.freePlan) {
       query = query.where("sessionNamespace", "==", auth.sessionNamespace);
     }
-    const [all, hidden] = await Promise.all([count(query), count(query.where("mark", "==", 5))]);
-    return { lang, count: all - hidden };
+    // The listed items: not archived, and not a destination hidden by its continuation
+    // (continuation-locks.ts), as getItems and listItemSummaries list them. Equality filters
+    // only. Only the item list's counts use this; billing and quotas count elsewhere.
+    const destinations = query.where(HIDDEN_STATE_PATH, "in", [...HIDDEN_DESTINATION_STATES]);
+    const [all, archived, hiddenDestinations, archivedDestinations] = await Promise.all([
+      count(query), count(query.where("mark", "==", 5)), count(destinations), count(destinations.where("mark", "==", 5)),
+    ]);
+    return { lang, count: all - archived - hiddenDestinations + archivedDestinations };
   }));
 }
 
@@ -650,8 +658,10 @@ export async function getItemNames({ auth, lang, mark }: { auth: AuthArg; lang: 
   if (auth.freePlan) {
     query = query.where("sessionNamespace", "==", auth.sessionNamespace);
   }
-  const snap = await query.select("name").get();
-  return snap.docs.map(doc => doc.get("name")).filter(name => typeof name === "string" && name !== "");
+  const snap = await query.select("name", CONTINUATION).get();
+  return snap.docs
+    .filter(doc => !isHiddenDestination(doc.data()))
+    .map(doc => doc.get("name")).filter(name => typeof name === "string" && name !== "");
 }
 
 // A lazy re-post's commit (getItem, getItems): the task posted under the reader's uid is
@@ -713,6 +723,8 @@ export async function getItems({ auth, lang, mark, client }) {
     // avoids an N-item network waterfall. Order is restored by the sort below.
     const settled = await Promise.all(docs.map(async (doc) => {
       const data = doc.data();
+      // A destination hidden by its continuation isn't listed, and nothing is done for it.
+      if (isHiddenDestination(data)) return null;
       // Listing path — stays session-gated (no byId): a session must not enumerate
       // another session's items. `now` moves to the 4th arg after the new `opts`.
       if (!isItemVisibleToFreePlan(data, auth, {}, now)) return null;
@@ -838,11 +850,12 @@ export async function getItemClientTags({ auth, lang }) {
     if (auth.freePlan) {
       query = query.where("sessionNamespace", "==", auth.sessionNamespace);
     }
-    const snapshot = await query.select("client", "expiresAt").get();
+    const snapshot = await query.select("client", "expiresAt", CONTINUATION).get();
     const now = Date.now();
     const tags = new Set<string>();
     for (const doc of snapshot.docs) {
       const data = doc.data();
+      if (isHiddenDestination(data)) continue;
       if (auth.freePlan && typeof data.expiresAt === "number" && data.expiresAt <= now) continue;
       // Items with no client field are considered 'console'.
       tags.add(data.client ?? 'console');
@@ -875,6 +888,11 @@ export async function getItem({ auth, id, includeSpec = false, connectionFields 
     }
 
     const data = itemDoc.data();
+    // A destination hidden by its continuation reads as not found, before anything else is
+    // done for the read (no re-post, no version record).
+    if (isHiddenDestination(data)) {
+      return null;
+    }
     // By-id read: the item id is the capability (mirrors the public form page), so a
     // stateless MCP client can retrieve an item it created under a prior session.
     if (!isItemVisibleToFreePlan(data, auth, { byId: true })) {
@@ -985,7 +1003,8 @@ export async function shareItem({ auth, itemId, targetUserId }) {
     const itemRef = db().doc(`users/${auth.uid}/items/${itemId}`);
     const itemDoc = await itemRef.get();
 
-    if (!itemDoc.exists) {
+    // A destination hidden by its continuation is not found here either.
+    if (!itemDoc.exists || isHiddenDestination(itemDoc.data())) {
       return {
         success: false,
         message: "Item not found",
@@ -1118,11 +1137,12 @@ export async function listItemSummaries({ auth, lang, offset = 0, limit = 25, no
   const snap = await query.select(
     "name", "lang", "mark", "taskId", "created", "updated", "generationStatus", "generationError",
     "generationStartedAt", "generationDeadlineAt", "generationChars", "generation", "lastWrite",
-    "sessionNamespace", "expiresAt", "freePlan",
+    "sessionNamespace", "expiresAt", "freePlan", CONTINUATION,
   ).get();
+  // Hidden destinations are left out before paging, so they take no slot and no count.
   const rows = snap.docs
     .map(d => ({ id: d.id, ...d.data() } as any))
-    .filter(d => d.mark !== 5 && isItemVisibleToFreePlan(d, auth, {}, now))
+    .filter(d => d.mark !== 5 && !isHiddenDestination(d) && isItemVisibleToFreePlan(d, auth, {}, now))
     .sort((a, b) => (Number(b.updated || b.created) || 0) - (Number(a.updated || a.created) || 0));
   return {
     total: rows.length,

@@ -528,16 +528,17 @@ test("between C1 and C5 neither item takes a write, and a pending destination is
     await assert.rejects(core.updateItem({ auth: alice, id: S, taskId: newTask }), (e: any) => e.reason === "respondent-session-continuing");
     await assert.rejects(core.updateItem({ auth: alice, id: S, mark: 5 }), (e: any) => e.reason === "respondent-session-continuing");
     await assert.rejects(core.updateItem({ auth: bob, id: D, name: "mine" }), (e: any) => e.reason === "respondent-session-continuing");
-    // Reading the pending destination doesn't post its task or write it.
-    const read = await core.getItem({ auth: bob, id: D });
-    assert.equal(read.taskId, null);
+    // Reading the pending destination finds nothing (continuation-visibility.test.ts), and
+    // posts or writes nothing.
+    assert.equal(await core.getItem({ auth: bob, id: D }), null);
     assert.deepEqual([await itemDoc("alice", S), await itemDoc("bob", D)], before);
     // Cancelled: the source is open again and takes writes; the destination stays unusable.
     assert.equal((await core.cancelContinuation({ client: client(), opId: `op-k-${step}` })).outcome, "cancelled");
     await core.updateItem({ auth: alice, id: S, name: `renamed-${step}` });
     assert.equal((await itemDoc("alice", S)).name, `renamed-${step}`);
     await assert.rejects(core.updateItem({ auth: bob, id: D, name: "mine" }), (e: any) => e.reason === "respondent-session-continuing");
-    assert.equal((await core.getItem({ auth: bob, id: D })).taskId, null);
+    assert.equal(await core.getItem({ auth: bob, id: D }), null);
+    assert.equal((await itemDoc("bob", D)).taskId, null);
   }
 });
 
