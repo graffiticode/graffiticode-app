@@ -3,6 +3,7 @@ import { displayUrl, installationBrand, signupUrlWith } from "../profile/brand.j
 import crypto from "crypto";
 import { getCredentialsForApiKey, type ApiKeyCredentials } from "./api-credentials.js";
 import { looksLikeSessionToken, verifySessionToken } from "./free-plan-session-token.js";
+import { categoryForStatus, NO_RECOVERY, PUBLIC_ERROR_VERSION } from "./public-error.js";
 
 export const FREE_PLAN_SESSION_HEADER = "x-free-plan-session";
 
@@ -118,7 +119,9 @@ export class FreePlanError extends Error {
     this.code = code;
     this.status = status;
     this.payload = payload;
-    this.extensions = { code, status, ...payload };
+    // The public fields (error handling 3a) go beside the existing ones and
+    // never replace them.
+    this.extensions = { version: PUBLIC_ERROR_VERSION, category: categoryForStatus(status), recovery: NO_RECOVERY, code, status, ...payload };
   }
 }
 

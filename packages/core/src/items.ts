@@ -30,6 +30,17 @@ import {
   taskHead, withoutRespondentSession, type TaskHead,
 } from "./respondent-session.js";
 import { HIDDEN_DESTINATION_STATES, HIDDEN_STATE_PATH, assertMetadataWriteAllowed, assertNotContinuing, continuationOf, isHiddenDestination, nextContentRevision } from "./continuation-locks.js";
+import { recoveryOf } from "./lib/public-error.js";
+
+// An item's structured generation failure (error handling 3a), as stored by
+// generation-jobs.ts, checked field by field. Older items, which have only
+// generationError, read as null.
+const storedGenerationFailure = (value: unknown) => {
+  if (!value || typeof value !== "object") return null;
+  const v = value as { code?: unknown; retryable?: unknown; message?: unknown; recovery?: unknown };
+  if (typeof v.code !== "string" || typeof v.retryable !== "boolean") return null;
+  return { code: v.code, retryable: v.retryable, message: typeof v.message === "string" ? v.message : null, recovery: recoveryOf(v.recovery) };
+};
 
 const CONTINUATION = "continuation";
 
@@ -820,6 +831,7 @@ export async function getItems({ auth, lang, mark, client }) {
         upstreamLangs: Array.isArray(data.upstreamLangs) ? data.upstreamLangs : [],
         generationStatus: data.generationStatus ?? null,
         generationError: data.generationError ?? null,
+        generationFailure: storedGenerationFailure(data.generationFailure),
         generationStartedAt: data.generationStartedAt ? String(data.generationStartedAt) : null,
         generationDeadlineAt: data.generationDeadlineAt ? String(data.generationDeadlineAt) : null,
         generationChars: typeof data.generationChars === "number" ? data.generationChars : null,
@@ -964,6 +976,7 @@ export async function getItem({ auth, id, includeSpec = false, connectionFields 
       // Absent status ⇒ legacy/synchronous item, treated as ready by clients.
       generationStatus: data.generationStatus ?? null,
       generationError: data.generationError ?? null,
+      generationFailure: storedGenerationFailure(data.generationFailure),
       generationStartedAt: data.generationStartedAt ? String(data.generationStartedAt) : null,
       generationDeadlineAt: data.generationDeadlineAt ? String(data.generationDeadlineAt) : null,
       // The SINGLE-item resolver, which is the one the MCP polls. Adding this field
@@ -1135,7 +1148,7 @@ export async function listItemSummaries({ auth, lang, offset = 0, limit = 25, no
   if (auth.freePlan) query = query.where("sessionNamespace", "==", auth.sessionNamespace ?? "");
   if (lang) query = query.where("lang", "==", lang);
   const snap = await query.select(
-    "name", "lang", "mark", "taskId", "created", "updated", "generationStatus", "generationError",
+    "name", "lang", "mark", "taskId", "created", "updated", "generationStatus", "generationError", "generationFailure",
     "generationStartedAt", "generationDeadlineAt", "generationChars", "generation", "lastWrite",
     "sessionNamespace", "expiresAt", "freePlan", CONTINUATION,
   ).get();
@@ -1155,6 +1168,7 @@ export async function listItemSummaries({ auth, lang, offset = 0, limit = 25, no
       updated: d.updated != null ? String(d.updated) : null,
       generationStatus: d.generationStatus ?? null,
       generationError: d.generationError ?? null,
+      generationFailure: storedGenerationFailure(d.generationFailure),
       generationStartedAt: d.generationStartedAt ? String(d.generationStartedAt) : null,
       generationDeadlineAt: d.generationDeadlineAt ? String(d.generationDeadlineAt) : null,
       generationChars: typeof d.generationChars === "number" ? d.generationChars : null,

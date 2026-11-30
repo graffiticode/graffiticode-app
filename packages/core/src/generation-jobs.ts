@@ -39,6 +39,7 @@ import { bindClaim, readClaim, type IdempotencyClaim } from "./idempotency.js";
 import { NEVER, processEffectsFor, recordEffect, connectionIntent, recordConnectionWrite, type ConnectionIntent } from "./effects.js";
 import { RespondentSessionRefused, commitGuard, gatherEvidence, governs, planSession, type TaskHead } from "./respondent-session.js";
 import { assertNotContinuing, nextContentRevision } from "./continuation-locks.js";
+import type { Recovery } from "./lib/public-error.js";
 
 export const JOB_DEADLINE_MS = 45 * 60_000;
 export const LEASE_MS = 3 * 60_000;
@@ -64,6 +65,21 @@ export type JobPrincipal =
   | { kind: "freePlan"; sessionNamespace: string | null; sessionUuid: string | null };
 
 export type JobFailure = { code: string; retryable: boolean; message: string };
+
+// The item's structured failure beside its generationError (error handling
+// 3a). `retryable` is the job's: a retryable failure may be retried with
+// retryGeneration, a separate operation. No recovery action names that
+// operation yet, and retry-same-key would be wrong (the same key replays the
+// stored answer; it never starts another job), so the recovery is `none`
+// until one can represent it. The codes are the app's own
+// (credentials_refused, deadline_exceeded, ...), not api reasons.
+export type GenerationFailure = JobFailure & { recovery: Recovery };
+export const generationFailureOf = (failure: JobFailure): GenerationFailure => ({
+  code: failure.code,
+  retryable: failure.retryable === true,
+  message: failure.message,
+  recovery: { action: "none", operation: null },
+});
 
 export type JobDispatch = {
   state: GenerationPointer["state"];
@@ -151,6 +167,7 @@ function pointerFields(generationId: string, state: GenerationPointer["state"], 
     generation: { id: generationId, state },
     generationStatus: "generating",
     generationError: null,
+    generationFailure: null,
     generationStartedAt: now,
     generationChars: 0,
     // Present while a v2 job runs: its absolute deadline. Clients report the
@@ -300,6 +317,7 @@ function failureFields(failure: JobFailure) {
   return {
     generationStatus: "failed",
     generationError: failure.message,
+    generationFailure: generationFailureOf(failure),
     generationStartedAt: null,
     generationChars: null,
     generationDeadlineAt: null,
@@ -509,6 +527,7 @@ export async function completeJob(generationId: string, owner: string, auth: Pri
       help: appendHelpEntry(item.help ?? "[]", env.modification, result.taskId, new Date(now)),
       generationStatus: "ready",
       generationError: null,
+      generationFailure: null,
       generationStartedAt: null,
       generationChars: null,
       generationDeadlineAt: null,

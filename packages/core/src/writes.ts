@@ -10,6 +10,7 @@ import { db } from "./db.js";
 import { getItem } from "./items.js";
 import type { AuthArg } from "./types.js";
 import { requireFullAccount } from "./errors.js";
+import { firstPublicFailure, isReason, publicFailureOf, recoveryOf, type PublicFailure, type Recovery } from "./lib/public-error.js";
 
 export type LastWrite = {
   taskId: string;
@@ -26,6 +27,11 @@ export type LastWrite = {
   reconcile?: { verdict: "applied" | "unresolved" | "too-early" | "refused" | "partial"; text: string; at: number };
   // Set when a check confirmed the save, which turned it into a success.
   confirmed?: boolean;
+  // Error handling 3a: why a write failed, as the api reported it (a
+  // registered reason), and what may safely be done next. Recorded on new
+  // failed writes only; older records have neither, and `message` stays.
+  reason?: string;
+  recovery?: Recovery;
 };
 
 // A stored message is display text, not a log: keep the item doc small.
@@ -109,8 +115,8 @@ export async function performWrite({ auth, itemId, taskId, connectionId, idempot
   connectionId: string;
   idempotencyKey: string;
 }): Promise<LastWrite> {
-  const message = await sendWrite({ token: auth.token, taskId, connectionId, idempotencyKey });
-  return recordLastWrite({ auth, itemId, taskId, connectionId, message, idempotencyKey });
+  const { message, reason, recovery } = await sendWriteOutcome({ token: auth.token, taskId, connectionId, idempotencyKey });
+  return recordLastWrite({ auth, itemId, taskId, connectionId, message, idempotencyKey, reason, recovery });
 }
 
 // Refusals of POST /command that mean "this isn't a command": a chain with no
@@ -149,12 +155,28 @@ const commandMessage = ({ outcome, statusUrl, reason }: { outcome: string; statu
 // key the legacy path already holds (a save from before commands, which stays
 // legacy) compile through the connection as before; the legacy key's compile
 // replays its recorded receipts and writes nothing again.
-export async function sendWrite({ token, taskId, connectionId, idempotencyKey }: {
+export async function sendWrite(args: {
   token: string;
   taskId: string;
   connectionId: string;
   idempotencyKey: string;
 }): Promise<string | null> {
+  return (await sendWriteOutcome(args)).message;
+}
+
+// sendWrite's outcome with what the api said about it (error handling 3a):
+// `message` exactly as sendWrite returns it, and for a failure the reason and
+// recovery the api reported, when it reported them in their shape: a refusal's
+// error body, a command's `failure` (or, still pending after the polls, its
+// `pendingReason`), or a compile's first diagnostic that carries them. A
+// transport failure reports neither.
+export type WriteOutcome = { message: string | null } & PublicFailure;
+export async function sendWriteOutcome({ token, taskId, connectionId, idempotencyKey }: {
+  token: string;
+  taskId: string;
+  connectionId: string;
+  idempotencyKey: string;
+}): Promise<WriteOutcome> {
   try {
     const resp = await postCommand({ authToken: token, id: taskId, connectionId, idempotencyKey });
     const reason = resp?.error?.reason;
@@ -163,8 +185,8 @@ export async function sendWrite({ token, taskId, connectionId, idempotencyKey }:
       return await sendCompile({ token, taskId, connectionId, idempotencyKey });
     }
     if (resp?.status !== "success") {
-      if (reason) return `Error: permission denied (${reason})`;
-      return errorMessages([resp?.error ?? "command failed"]);
+      const message = reason ? `Error: permission denied (${reason})` : errorMessages([resp?.error ?? "command failed"]);
+      return { message, ...publicFailureOf(resp?.error) };
     }
     let answer = resp.data;
     for (const wait of COMMAND_POLL_MS) {
@@ -174,9 +196,12 @@ export async function sendWrite({ token, taskId, connectionId, idempotencyKey }:
       if (read?.status !== "success") break;
       answer = read.data;
     }
-    return commandMessage(answer ?? { outcome: "uncertain" });
+    const message = commandMessage(answer ?? { outcome: "uncertain" });
+    if (message === null) return { message };
+    // A refused admission names only its reason, as before 2f.
+    return { message, ...firstPublicFailure([answer?.failure, answer?.pendingReason, isReason(answer?.reason) ? { reason: answer.reason } : null]) };
   } catch (err) {
-    return `Write failed: ${err?.message ?? err}`;
+    return { message: `Write failed: ${err?.message ?? err}` };
   }
 }
 
@@ -186,7 +211,7 @@ async function sendCompile({ token, taskId, connectionId, idempotencyKey }: {
   taskId: string;
   connectionId: string;
   idempotencyKey: string;
-}): Promise<string | null> {
+}): Promise<WriteOutcome> {
   const resp = await compileThroughConnection({ authToken: token, id: taskId, connectionId, idempotencyKey });
   const errors = [
     ...(Array.isArray(resp?.data?.errors) ? resp.data.errors : []),
@@ -195,23 +220,32 @@ async function sendCompile({ token, taskId, connectionId, idempotencyKey }: {
   if (resp?.status !== "success" && errors.length === 0) {
     errors.push(resp?.error ?? `compile ${resp?.status ?? "failed"}`);
   }
-  return errors.length ? errorMessages(errors) : null;
+  return errors.length ? { message: errorMessages(errors), ...firstPublicFailure(errors) } : { message: null };
 }
 
-export function buildLastWrite({ taskId, connectionId, message, status, idempotencyKey, at = Date.now() }: {
+// A failed write keeps its reason and recovery when the api reported them in
+// their shape (checked again here: nothing else is stored). A success or a
+// skip has neither.
+export function buildLastWrite({ taskId, connectionId, message, status, idempotencyKey, reason, recovery, at = Date.now() }: {
   taskId: string;
   connectionId: string | null;
   message: string | null;
   status?: "skipped";
   idempotencyKey?: string | null;
+  reason?: string;
+  recovery?: Recovery;
   at?: number;
 }): LastWrite {
+  const resolved = status ?? (message === null ? "ok" : "failed");
+  const checkedRecovery = resolved === "failed" ? recoveryOf(recovery) : null;
   return {
     taskId,
     connectionId,
-    status: status ?? (message === null ? "ok" : "failed"),
+    status: resolved,
     ...(message === null ? {} : { message: message.slice(0, LAST_WRITE_MESSAGE_LIMIT) }),
     ...(idempotencyKey ? { idempotencyKey } : {}),
+    ...(resolved === "failed" && isReason(reason) ? { reason } : {}),
+    ...(checkedRecovery ? { recovery: checkedRecovery } : {}),
     at,
   };
 }
@@ -230,7 +264,7 @@ export function applyLastWrite(prev: LastWrite | null | undefined, next: LastWri
 }
 
 // Stores the outcome on the item, by applyLastWrite's rules.
-export async function recordLastWrite({ auth, itemId, taskId, connectionId, message, status, idempotencyKey }: {
+export async function recordLastWrite({ auth, itemId, taskId, connectionId, message, status, idempotencyKey, reason, recovery }: {
   auth: AuthArg;
   itemId: string;
   taskId: string;
@@ -238,8 +272,10 @@ export async function recordLastWrite({ auth, itemId, taskId, connectionId, mess
   message: string | null;
   status?: "skipped";
   idempotencyKey?: string;
+  reason?: string;
+  recovery?: Recovery;
 }): Promise<LastWrite> {
-  const lastWrite = buildLastWrite({ taskId, connectionId, message, status, idempotencyKey });
+  const lastWrite = buildLastWrite({ taskId, connectionId, message, status, idempotencyKey, reason, recovery });
   if (lastWrite.status === "failed") {
     console.error("writeThroughCurrentConnection(): write failed for item", itemId, message);
   }
@@ -322,7 +358,9 @@ export async function reconcileItemWrite({ auth, id }: { auth: AuthArg; id: stri
     // A newer save since the check started: it decides, not this check.
     if (!now || now.idempotencyKey !== target.idempotencyKey || now.taskId !== write.taskId) return;
     const reconcile = { verdict: summary.verdict, text: summary.text, at: Date.now() };
-    const { message: _failure, ...rest } = now;
+    // A confirmed save is a success: its failure's message, reason and
+    // recovery (error handling 3a) go with the failure.
+    const { message: _failure, reason: _reason, recovery: _recovery, ...rest } = now;
     tx.update(itemRef, {
       lastWrite: summary.verdict === "applied"
         ? { ...rest, status: "ok", confirmed: true, reconcile }

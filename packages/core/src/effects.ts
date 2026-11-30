@@ -26,7 +26,7 @@ import { actAsToken, ActAsError, signGrant } from "./act-as.js";
 import type { Principal } from "./auth.js";
 import { isConnectableLang, programSavesToItemBank } from "./lib/connectable.js";
 import { resolveCurrentConnection, saveWriteKey } from "./lib/current-connection.js";
-import { applyLastWrite, buildLastWrite, sendWrite, type LastWrite } from "./writes.js";
+import { applyLastWrite, buildLastWrite, sendWriteOutcome, type LastWrite } from "./writes.js";
 import { meterDecision, sendMeterEvent, MeterSendError } from "./lib/item-metering.js";
 import { maybeAlertSponsorLimit } from "./lib/sponsor-alerts.js";
 import { resolveFirstOutcome } from "./lib/workspace-registry.js";
@@ -195,10 +195,11 @@ async function connectionWrite(id: string, owner: string, e: EffectDoc, ctx: Ctx
       return retryLater(id, owner, e, String((err as Error)?.message ?? err), ctx.now);
     }
   }
-  const message = await sendWrite({ token, taskId: p.taskId, connectionId: p.connectionId, idempotencyKey: p.idempotencyKey });
+  // With its reason and recovery when the api reported them (error handling 3a).
+  const { message, reason, recovery } = await sendWriteOutcome({ token, taskId: p.taskId, connectionId: p.connectionId, idempotencyKey: p.idempotencyKey });
   if (message !== null) console.error("[effects] connection write failed for item", p.itemId, message);
   await recordWriteOutcome(id, owner, e, buildLastWrite({
-    taskId: p.taskId, connectionId: p.connectionId, message, idempotencyKey: p.idempotencyKey,
+    taskId: p.taskId, connectionId: p.connectionId, message, idempotencyKey: p.idempotencyKey, reason, recovery,
   }));
   return "done";
 }
