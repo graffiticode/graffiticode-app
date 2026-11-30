@@ -23,80 +23,129 @@ export const canRetryWrite = (
   currentConnectionId: string | null | undefined,
 ) => Boolean(problem && currentConnectionId && (problem.retryable || currentConnectionId !== (write?.connectionId ?? null)));
 
-type LastWriteLike = { status?: string | null; message?: string | null } | null | undefined;
+// `reason` and `recovery` (error handling 3a/3b): what the api reported for a
+// failed write, recorded on new writes. An older record has only `message`.
+type LastWriteLike = { status?: string | null; message?: string | null; reason?: unknown; recovery?: unknown } | null | undefined;
 
 const has = (message: string, ...codes: string[]) =>
   codes.some(code => new RegExp(`(^|[^A-Za-z-])${code}([^A-Za-z-]|$)`).test(message));
 
+// Why a refusal happened, by its reason, in the order the explanations have
+// always been chosen. A structured record matches its `reason` against
+// `codes`; an older one (legacyWriteProblem) finds the codes in its message.
+// The texts and retry decisions are the same either way.
+const REASON_PROBLEMS: readonly { codes: readonly string[]; problem: (brandName: string) => { text: string; retryable: boolean } }[] = [
+  { codes: ["system-connection"], problem: brandName => ({ text: `This is ${brandName}'s preview account; it can't write to an item bank. Add your own Learnosity connection in Settings.`, retryable: false }) },
+  // The owner's own settings for the connection refuse it the same way a
+  // narrower share does.
+  { codes: ["not-granted", "fn-not-in-session"], problem: () => ({ text: "This connection's access doesn't include saving to the item bank for this language. If it's your connection, change your access under Settings → Connections; if it was shared with you, ask its owner.", retryable: false }) },
+  { codes: ["connection-disabled"], problem: () => ({ text: "This connection is disabled.", retryable: false }) },
+  { codes: ["connection-not-found", "not-owner"], problem: () => ({ text: "This connection is no longer available to you.", retryable: false }) },
+  // Chain admission and contract v2 (capability W4).
+  // The save's idempotency key belongs to a run from before the W4 cutover,
+  // which can't be resumed: Retry reuses that key and fails the same way.
+  { codes: ["invocation-incompatible"], problem: () => ({ text: "This save started before a security update and can't be resumed. Recompile the item to save it again (the write may repeat).", retryable: false }) },
+  { codes: ["pinned-revision-unavailable"], problem: () => ({ text: "The language version this save started on has been retired. Recompile the item to save it again (the write may repeat).", retryable: false }) },
+  { codes: ["plan-mismatch", "idempotency-key-reused"], problem: () => ({ text: "This save's inputs changed after it started. Recompile the item to save it again.", retryable: false }) },
+  { codes: ["stage-not-pinnable"], problem: () => ({ text: "This item's pipeline includes a language that can't write through a connection.", retryable: false }) },
+  { codes: ["language-override-refused"], problem: () => ({ text: "You have a language-server override set for this language, and saves through a connection can't use one. Remove the override, then retry.", retryable: true }) },
+  { codes: ["revision-not-approved"], problem: () => ({ text: "This language's server version isn't approved for saving through a connection. Try again later; if it persists, contact support.", retryable: true }) },
+  { codes: ["preflight-unavailable", "token-expiring", "policy-unavailable"], problem: () => ({ text: "A service didn't respond in time. Try again in a moment.", retryable: true }) },
+];
+
+const PARTIAL_TEXT = "Only part of this save was written to the item bank. Check the item bank; to save again, recompile the item (the parts already written are written again).";
+const UNCERTAIN_TEXT = "The save is uncertain — it may or may not have been written. Check the item bank; to save again anyway, recompile the item (the write may repeat).";
+const PENDING_TEXT = "This save hasn't finished yet. Check again in a moment.";
+const SKIPPED: WriteProblem = { headline: "Not saved to the item bank", text: "no Learnosity connection. Add one in Settings.", retryable: false };
+const failedWith = (text: string, retryable: boolean): WriteProblem => ({ headline: "Not saved to the Learnosity item bank", text, retryable });
+
+// A record's structured fields, used only when it has a valid recovery: the
+// recovery decides the outcome and whether Retry can help, the reason only
+// the wording. Without one (missing or malformed), the record is explained as
+// an older one is, its outcome from its message, whatever its reason
+// (review of #148: a partial save keeps its partial guidance).
+const structuredOf = (write: NonNullable<LastWriteLike>) => {
+  const recovery = recoveryOf(write.recovery);
+  if (!recovery) return null;
+  return { recovery, reason: isReason(write.reason) ? write.reason : null };
+};
+
+// Broker wraps the reason it was refused with (`authorization-denied:<reason>`);
+// the explanation is the wrapped reason's. The recorded reason is kept as it
+// is (common/failures.ts underlyingReason).
+const WRAPPERS = ["authorization-denied:"];
+const underlyingReason = (reason: string): string => {
+  for (const prefix of WRAPPERS) {
+    if (reason.startsWith(prefix)) return underlyingReason(reason.slice(prefix.length));
+  }
+  return reason;
+};
+
+// The partial outcome has no recovery of its own (a partial command reads
+// existing, as a pending one does): its command's message names it.
+const saysPartial = (message: string) => has(message, "partial");
+
 export function describeWriteProblem(write: LastWriteLike, brandName: string): WriteProblem | null {
   if (!write || (write.status !== "failed" && write.status !== "skipped")) return null;
   const message = write.message || "";
-  if (write.status === "skipped" || message === "no-connection") {
-    return { headline: "Not saved to the item bank", text: "no Learnosity connection. Add one in Settings.", retryable: false };
-  }
-  const failed = (text: string, retryable: boolean): WriteProblem =>
-    ({ headline: "Not saved to the Learnosity item bank", text, retryable });
+  if (write.status === "skipped" || message === "no-connection") return SKIPPED;
+  const structured = structuredOf(write);
+  return structured ? structuredWriteProblem(structured, message, brandName) : legacyWriteProblem(message, brandName);
+}
+
+// A record with the api's recovery (error handling 3b): what the item bank
+// holds comes first, from the recovery (reconcile: uncertain; read-existing:
+// partial, or still running). Otherwise the reason (the one it wraps, for
+// Broker's) picks the explanation's wording, and the recovery alone decides
+// whether Retry can help: only retry-same-key sends the same write again.
+function structuredWriteProblem({ recovery, reason }: { recovery: NonNullable<ReturnType<typeof recoveryOf>>; reason: string | null }, message: string, brandName: string): WriteProblem {
+  // Retrying reuses the save's idempotency key, which only returns the same
+  // outcome; Recompile writes again under a new one.
+  if (recovery.action === "reconcile") return failedWith(UNCERTAIN_TEXT, false);
+  if (recovery.action === "read-existing") return failedWith(saysPartial(message) ? PARTIAL_TEXT : PENDING_TEXT, false);
+  const retryable = recovery.action === "retry-same-key";
+  const underlying = reason ? underlyingReason(reason) : null;
+  const known = underlying ? REASON_PROBLEMS.find(entry => entry.codes.includes(underlying)) : undefined;
+  return failedWith(known ? known.problem(brandName).text : (message || "unknown error"), retryable);
+}
+
+// An older record, with only its message (before error handling 3a): the
+// explanation is read from the codes the message names, as it always was.
+// Kept for every record written before reason and recovery were recorded.
+export function legacyWriteProblem(message: string, brandName: string): WriteProblem {
   // What the item bank holds comes first: a partial or uncertain save says
   // more than its cause (a partial save stopped by a revoked permission still
   // wrote its first part).
-  if (has(message, "partial")) {
-    // Retrying reuses the save's idempotency key, which only returns the same
-    // partial outcome.
-    return failed("Only part of this save was written to the item bank. Check the item bank; to save again, recompile the item (the parts already written are written again).", false);
+  // Retrying reuses the save's idempotency key, which only returns the same
+  // partial outcome.
+  if (saysPartial(message)) return failedWith(PARTIAL_TEXT, false);
+  // Retrying reuses the save's idempotency key, which only returns the same
+  // uncertain outcome; Recompile writes again under a new one.
+  if (has(message, "uncertain")) return failedWith(UNCERTAIN_TEXT, false);
+  // Each refusal names its reason code in the recorded message (resolvers.ts errorMessages).
+  for (const entry of REASON_PROBLEMS) {
+    if (has(message, ...entry.codes)) {
+      const { text, retryable } = entry.problem(brandName);
+      return failedWith(text, retryable);
+    }
   }
-  if (has(message, "uncertain")) {
-    // Retrying reuses the save's idempotency key, which only returns the same
-    // uncertain outcome; Recompile writes again under a new one.
-    return failed("The save is uncertain — it may or may not have been written. Check the item bank; to save again anyway, recompile the item (the write may repeat).", false);
-  }
-  if (has(message, "system-connection")) {
-    return failed(`This is ${brandName}'s preview account; it can't write to an item bank. Add your own Learnosity connection in Settings.`, false);
-  }
-  if (has(message, "not-granted", "fn-not-in-session")) {
-    // The owner's own settings for the connection refuse it the same way a
-    // narrower share does.
-    return failed("This connection's access doesn't include saving to the item bank for this language. If it's your connection, change your access under Settings → Connections; if it was shared with you, ask its owner.", false);
-  }
-  if (has(message, "connection-disabled")) {
-    return failed("This connection is disabled.", false);
-  }
-  if (has(message, "connection-not-found", "not-owner")) {
-    return failed("This connection is no longer available to you.", false);
-  }
-  // Chain admission and contract v2 (capability W4). Each refusal names its
-  // reason code in the recorded message (resolvers.ts errorMessages).
-  if (has(message, "invocation-incompatible")) {
-    // The save's idempotency key belongs to a run from before the W4 cutover,
-    // which can't be resumed: Retry reuses that key and fails the same way.
-    return failed("This save started before a security update and can't be resumed. Recompile the item to save it again (the write may repeat).", false);
-  }
-  if (has(message, "pinned-revision-unavailable")) {
-    return failed("The language version this save started on has been retired. Recompile the item to save it again (the write may repeat).", false);
-  }
-  if (has(message, "plan-mismatch", "idempotency-key-reused")) {
-    return failed("This save's inputs changed after it started. Recompile the item to save it again.", false);
-  }
-  if (has(message, "stage-not-pinnable")) {
-    return failed("This item's pipeline includes a language that can't write through a connection.", false);
-  }
-  if (has(message, "language-override-refused")) {
-    return failed("You have a language-server override set for this language, and saves through a connection can't use one. Remove the override, then retry.", true);
-  }
-  if (has(message, "revision-not-approved")) {
-    return failed("This language's server version isn't approved for saving through a connection. Try again later; if it persists, contact support.", true);
-  }
-  if (has(message, "preflight-unavailable", "token-expiring", "policy-unavailable")) {
-    return failed("A service didn't respond in time. Try again in a moment.", true);
-  }
-  return failed(message || "unknown error", true);
+  return failedWith(message || "unknown error", true);
 }
 
 // Reconciliation (capability W5, WRITE-02): an uncertain or partial save can
 // be checked against the item bank. Broker looks for the save's own mark on
 // each record it wrote: if every record carries it, the save is confirmed;
 // otherwise it stays unconfirmed, and a new save may repeat effects.
-export const isCheckableWrite = (write: LastWriteLike) =>
-  Boolean(write && write.status === "failed" && write.message && has(write.message, "uncertain", "partial"));
+// A record with a recovery (3b) is checkable when that recovery is to
+// reconcile (uncertain), or to read the existing outcome of a partial save; an
+// older record, when its message names either.
+export const isCheckableWrite = (write: LastWriteLike) => {
+  if (!write || write.status !== "failed") return false;
+  const recovery = recoveryOf(write.recovery);
+  const message = write.message || "";
+  if (recovery) return recovery.action === "reconcile" || (recovery.action === "read-existing" && saysPartial(message));
+  return Boolean(message && has(message, "uncertain", "partial"));
+};
 
 // What to check, from an item's lastWrite: the exact attempt's connection and
 // idempotency key (a recompile's fresh key replaces the earlier one), never
