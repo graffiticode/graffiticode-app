@@ -497,7 +497,10 @@ export async function generateCodeForRequest({
         mark("generate", tGen);
 
         if ('errors' in result && result.errors) {
-          return { src: null, taskId: null, language, description: null, changeSummary: null, model: null, provider: (result as any).provider ?? null, tier: (result as any).tier ?? null, usage: null, errors: mapUsageLimit(result.errors), upstreamLangs: [], rid };
+          // Error handling 3e: a repair stopped by a failure not the program's
+          // carries it, structured, for the job to record.
+          const failure = (result as any).failure ?? null;
+          return { src: null, taskId: null, language, description: null, changeSummary: null, model: null, provider: (result as any).provider ?? null, tier: (result as any).tier ?? null, usage: null, errors: mapUsageLimit(result.errors), upstreamLangs: [], rid, ...(failure ? { failure } : {}) };
         }
 
         const successResult = result as {

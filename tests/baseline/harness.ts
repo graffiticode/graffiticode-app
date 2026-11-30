@@ -160,7 +160,8 @@ function fakeBackend(calls: Calls, state: BackendState) {
     }
     if (req.method === "GET" && url.pathname === "/data") {
       const id = url.searchParams.get("id");
-      return sendJson(res, 200, { status: "success", data: { compiled: true, id } });
+      const r = state.data({ id: String(id) });
+      return sendJson(res, r.status, r.body);
     }
     if (req.method === "POST" && url.pathname === "/command") {
       const r = state.command({ method: "POST", taskId: body?.id, connectionId: body?.connectionId, idempotencyKey: body?.idempotencyKey });
@@ -182,6 +183,9 @@ function fakeBackend(calls: Calls, state: BackendState) {
 // --- the LLM ---------------------------------------------------------------
 
 export type LlmResponder = (req: { system?: string; messages: any[]; model: string }) => string;
+// GET /data (a compile, as code generation's verification reads it): its
+// answer for a task id. By default a clean compile.
+export type DataResponder = (req: { id: string }) => { status: number; body: unknown };
 
 function sseOf(text: string) {
   const lines = [
@@ -208,6 +212,7 @@ export type Harness = {
   jobs: Promise<unknown>[];
   jobPayloads: any[];
   setLlm(fn: LlmResponder, delayMs?: number): void;
+  setData(fn: DataResponder): void;
   setCompile(fn: CompileResponder): void;
   setCommand(fn: CommandResponder): void;
   setActAs(fn: ActAsResponder): void;
@@ -225,7 +230,7 @@ export type Harness = {
   stop(): Promise<void>;
 };
 
-const DEFAULT_PROGRAM = readFileSync(path.join(STATIC("0175"), "template.gc"), "utf8");
+export const DEFAULT_PROGRAM = readFileSync(path.join(STATIC("0175"), "template.gc"), "utf8");
 
 export async function start(): Promise<Harness> {
   if (!process.env.FIRESTORE_EMULATOR_HOST) {
@@ -248,7 +253,9 @@ export async function start(): Promise<Harness> {
   const defaultActAs = (({ identity, uid }) => identity === CONSOLE_IDENTITY
     ? { status: 200, body: { status: "success", data: { accessToken: `user:${uid}`, expiresIn: 300 } } }
     : { status: 401, body: { status: "error", error: { message: "caller-rejected" } } }) as ActAsResponder;
-  const state: BackendState & { llm: LlmResponder; llmDelayMs: number } = {
+  const defaultData: DataResponder = ({ id }) => ({ status: 200, body: { status: "success", data: { compiled: true, id } } });
+  const state: BackendState & { llm: LlmResponder; llmDelayMs: number; data: DataResponder } = {
+    data: defaultData,
     actAs: defaultActAs,
     compile: defaultCompile,
     command: defaultCommand,
@@ -375,6 +382,7 @@ export async function start(): Promise<Harness> {
     backendOrigin: backend.origin,
     calls, external, llmRequests, jobs, jobPayloads,
     setLlm(fn, delayMs = 0) { state.llm = fn; state.llmDelayMs = delayMs; },
+    setData(fn) { state.data = fn; },
     setCompile(fn) { state.compile = fn; },
     setCommand(fn) { state.command = fn; },
     setActAs(fn) { state.actAs = fn; },
@@ -406,7 +414,7 @@ export async function start(): Promise<Harness> {
       calls.length = 0;
       llmRequests.length = 0;
       jobPayloads.length = 0;
-      state.llm = defaultLlm; state.llmDelayMs = 0;
+      state.llm = defaultLlm; state.llmDelayMs = 0; state.data = defaultData;
       state.compile = defaultCompile; state.command = defaultCommand; state.reconcile = defaultReconcile; state.actAs = defaultActAs;
       state.connections = [];
       delete process.env.POLICY_URL;

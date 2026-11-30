@@ -39,7 +39,7 @@ import { bindClaim, readClaim, type IdempotencyClaim } from "./idempotency.js";
 import { NEVER, processEffectsFor, recordEffect, connectionIntent, recordConnectionWrite, type ConnectionIntent } from "./effects.js";
 import { RespondentSessionRefused, commitGuard, gatherEvidence, governs, planSession, type TaskHead } from "./respondent-session.js";
 import { assertNotContinuing, nextContentRevision } from "./continuation-locks.js";
-import type { Recovery } from "./lib/public-error.js";
+import { recoveryOf, type Recovery } from "./lib/public-error.js";
 
 export const JOB_DEADLINE_MS = 45 * 60_000;
 export const LEASE_MS = 3 * 60_000;
@@ -64,7 +64,7 @@ export type JobPrincipal =
   | { kind: "user"; uid: string }
   | { kind: "freePlan"; sessionNamespace: string | null; sessionUuid: string | null };
 
-export type JobFailure = { code: string; retryable: boolean; message: string };
+export type JobFailure = { code: string; retryable: boolean; message: string; recovery?: Recovery | null };
 
 // The item's structured failure beside its generationError (error handling
 // 3a). `retryable` is the job's: a retryable failure may be retried with
@@ -74,12 +74,18 @@ export type JobFailure = { code: string; retryable: boolean; message: string };
 // until one can represent it. The codes are the app's own
 // (credentials_refused, deadline_exceeded, ...), not api reasons.
 export type GenerationFailure = JobFailure & { recovery: Recovery };
-export const generationFailureOf = (failure: JobFailure): GenerationFailure => ({
-  code: failure.code,
-  retryable: failure.retryable === true,
-  message: failure.message,
-  recovery: { action: "none", operation: null },
-});
+export const generationFailureOf = (failure: JobFailure): GenerationFailure => {
+  // A recovery the failure carries (3e: a repair stopped by a refused
+  // credential says reauthenticate) is kept, except retry-same-key, which a
+  // generation can't honour (above): `retryable` says it instead.
+  const carried = recoveryOf(failure.recovery);
+  return {
+    code: failure.code,
+    retryable: failure.retryable === true,
+    message: failure.message,
+    recovery: carried && carried.action !== "retry-same-key" ? carried : { action: "none", operation: null },
+  };
+};
 
 export type JobDispatch = {
   state: GenerationPointer["state"];
@@ -660,7 +666,13 @@ export async function runJobV2(generationId: string): Promise<{ status: number; 
     if (result.errors?.length || !result.taskId) {
       const message = result.errors?.map((e: any) => e.message).join("\n") || "No taskId returned";
       const code = result.errors?.find((e: any) => e.code)?.code ?? "generation_failed";
-      await failJob(generationId, owner, { code, retryable: false, message }, auth);
+      // Error handling 3e: a repair stopped by a failure not the program's
+      // reports it structured (repair-gate.ts): recorded as it is.
+      const stopped = result.failure;
+      const failure: JobFailure = stopped && typeof stopped.code === "string" && typeof stopped.retryable === "boolean"
+        ? { code: stopped.code, retryable: stopped.retryable, message: String(stopped.message ?? message), recovery: recoveryOf(stopped.recovery) }
+        : { code, retryable: false, message };
+      await failJob(generationId, owner, failure, auth);
       await processEffectsFor(generationId);
       return { status: 200, body: { status: "failed", error: message } };
     }
