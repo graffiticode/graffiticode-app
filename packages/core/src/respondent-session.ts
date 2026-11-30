@@ -80,6 +80,8 @@ const MESSAGES: Record<string, string> = {
     "Survey responses can't be copied, shared or claimed yet: a copy is a new respondent and needs a fresh response. Nothing was copied.",
   "respondent-session-changed":
     "This survey response changed while the revision was prepared. Read it again, then retry.",
+  "respondent-session-continuing":
+    "This survey response is being continued under another owner, or already was, so it can't be changed here. Nothing was saved.",
 };
 
 export const refusal = (reason: string) => new RespondentSessionRefused(reason, MESSAGES[reason] ?? reason);

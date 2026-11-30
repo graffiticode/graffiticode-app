@@ -1,0 +1,41 @@
+{
+  "repository": "graffiticode/graffiticode",
+  "commit": "2d80020b5b6e700f54848b9b64175669e45caa0d",
+  "files": [
+    {
+      "path": "packages/api/src/routes/continuations.js",
+      "sha256": "c6edd44c424821d47a09d06d92b5be72e6169558caee06322a4667b4d1cd19ad",
+      "bytes": 13560
+    },
+    {
+      "path": "packages/api/src/continuations.js",
+      "sha256": "7c234795fc49f7343ef4a39095cb0e3e9a20c3909f371be3ada388b3129fa203",
+      "bytes": 19446
+    },
+    {
+      "path": "packages/api/src/assignments.js",
+      "sha256": "3e3e4022333c71a79c4c9d14b0ea57122c1d8c02dcca61dcec2e12c15b430dac",
+      "bytes": 24673
+    },
+    {
+      "path": "packages/api/src/respondent.js",
+      "sha256": "b6064c57f987b0ec755bc25ea817de432041537c01616e7fcfb2ceeeb87d9136",
+      "bytes": 7996
+    },
+    {
+      "path": "packages/api/src/errors/http.js",
+      "sha256": "380f80dbc80e7bfdbc9793bebfe1096bc74006960e3f702066417899b9ea754b",
+      "bytes": 1116
+    },
+    {
+      "path": "packages/api/src/storage/firebase.js",
+      "sha256": "5584a5097c10900a5e5caa3db57eff8898d7e34b215ea8a6184009cdbad43a83",
+      "bytes": 274
+    },
+    {
+      "path": "packages/common/src/failures.ts",
+      "sha256": "12c34a88466ef91c803fd4d695d47c8976b49e27c226b5a926544895852325f2",
+      "bytes": 24751
+    }
+  ]
+}

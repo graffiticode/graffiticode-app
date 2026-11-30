@@ -26,9 +26,10 @@ import { randomUUID } from "crypto";
 import { assertNoActiveGeneration, effectiveProtocol } from "./generation-protocol.js";
 import { connectionIntent, processEffectsFor, recordConnectionWrite } from "./effects.js";
 import {
-  RespondentSessionRefused, assertCopyAllowed, commitGuard, gatherEvidence, isRespondentBound, respondentSessionsEnabled,
+  RespondentSessionRefused, assertCopyAllowed, commitGuard, gatherEvidence, isRespondentBound, refusal, respondentSessionsEnabled,
   taskHead, withoutRespondentSession, type TaskHead,
 } from "./respondent-session.js";
+import { assertMetadataWriteAllowed, assertNotContinuing, continuationOf } from "./continuation-locks.js";
 
 // A new item document before it has content. Shared by createItem and the v2
 // generation reservation, which writes the shell inside its transaction.
@@ -325,6 +326,10 @@ export async function updateItem({
       if (isExpiredForFreePlan(itemData, auth)) throw buildItemExpiredError();
       throw new Error("Item not found");
     }
+    // An item in a continuation (continuation-locks.ts) takes no change but a completed
+    // source's archive state; refused here, before anything else is done for the update.
+    const requested = Object.fromEntries(Object.entries({ name, taskId, mark, help, isPublic, client, upstreamLangs, lang }).filter(([, v]) => v !== undefined));
+    if (continuationOf(itemData)) await assertMetadataWriteAllowed(itemData, requested, ref => ref.get().then(snap => snap.data()));
     // This is a mutation on an existing item, so the item's workspace wins over
     // whatever ephemeral session the request arrived on.
     adoptWorkspace(auth, itemData);
@@ -474,6 +479,7 @@ export async function updateItem({
       await db().runTransaction(async (tx) => {
         const fresh = (await tx.get(itemRef)).data();
         assertNoActiveGeneration(fresh);
+        assertNotContinuing(fresh);
         // A respondent-bound program carries the item's session, as this transaction reads
         // it (respondent-session.ts); a refusal writes nothing.
         if (respondentSessionsEnabled()) {
@@ -488,6 +494,16 @@ export async function updateItem({
           });
         }
       });
+    } else if (continuationOf(itemData) || (respondentSessionsEnabled() && isRespondentBound(itemData.lang))) {
+      // A respondent-bound item could be locked by a continuation's C1 since it was read:
+      // the update lands only on the version checked, else it is refused unchanged.
+      await assertMetadataWriteAllowed(itemData, updates, ref => ref.get().then(snap => snap.data()));
+      try {
+        await itemRef.update(updates, { lastUpdateTime: itemDoc.updateTime });
+      } catch (err: any) {
+        if (err?.code === 9 || /FAILED_PRECONDITION/i.test(String(err?.message))) throw refusal("respondent-session-changed");
+        throw err;
+      }
     } else {
       await itemRef.update(updates);
     }
@@ -687,7 +703,8 @@ export async function getItems({ auth, lang, mark, client }) {
       let taskId = data.taskId;
 
       // If item doesn't have a taskId (e.g., shared item), post the task to create one
-      if (!taskId && data.code) {
+      // Not while the item is in a continuation (see getItem).
+      if (!taskId && data.code && !continuationOf(data)) {
         try {
           const taskData = await postTask({
             auth,
@@ -853,7 +870,8 @@ export async function getItem({ auth, id, includeSpec = false, connectionFields 
     // If the item has no taskId (e.g., copied via shareItem or claim flow),
     // post the task under the current uid to bind it. Mirrors the guard in
     // getItems().
-    if (!taskId && data.code) {
+    // Not while the item is in a continuation: a destination is posted once it is unlocked.
+    if (!taskId && data.code && !continuationOf(data)) {
       try {
         const taskData = await postTask({
           auth,
