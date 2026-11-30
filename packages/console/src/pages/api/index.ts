@@ -148,6 +148,10 @@ const typeDefs = `
     task: Task
     generationStatus: String
     generationError: String
+    # Error handling 3a: the structured failure beside generationError, for a
+    # generation that failed since it was recorded; null otherwise (and for
+    # older items, which have only generationError).
+    generationFailure: GenerationFailure
     generationStartedAt: String
     # Set while a v2 generation job runs (its absolute deadline); null otherwise.
     # A v2 item is reported failed only from durable state, never by staleness.
@@ -198,6 +202,28 @@ const typeDefs = `
     checkable: Boolean
     # The latest check of an uncertain or partial save against the item bank.
     reconcile: ItemWriteCheck
+    # Error handling 3a: why a failed write failed, as the api reported it (a
+    # registered reason), and what may safely be done next. Recorded on new
+    # failed writes only; null for older records and successes.
+    reason: String
+    recovery: Recovery
+  }
+
+  # What may safely be done next (error handling proposal): action is one of
+  # retry-same-key, read-existing, reauthenticate, change-connection,
+  # edit-source, supply-input, reconcile, repair or none; operation is "read",
+  # "write" or null when unknown.
+  type Recovery {
+    action: String!
+    operation: String
+  }
+
+  type GenerationFailure {
+    # The app's own failure code (credentials_refused, deadline_exceeded, ...).
+    code: String!
+    retryable: Boolean!
+    message: String
+    recovery: Recovery
   }
 
   type ItemWriteCheck {
@@ -247,6 +273,13 @@ const typeDefs = `
     message: String!
     from: Int
     to: Int
+    # Error handling 3a: the diagnostic's own fields, when it carries them as
+    # strings: its code, its registered reason, its category, and how it
+    # blocks (severity).
+    code: String
+    reason: String
+    category: String
+    severity: String
   }
 
   type ParseResult {
@@ -951,6 +984,14 @@ const resolvers = {
   },
   ItemWrite: {
     checkable: write => Boolean(reconcileTarget(write)),
+  },
+  // A diagnostic's fields pass through only as strings: one a language sends
+  // in another type reads as null rather than failing the query.
+  CodeError: {
+    code: e => (typeof e?.code === "string" ? e.code : null),
+    reason: e => (typeof e?.reason === "string" ? e.reason : null),
+    category: e => (typeof e?.category === "string" ? e.category : null),
+    severity: e => (typeof e?.severity === "string" ? e.severity : null),
   },
   Item: {
     task: async (parent, _, ctx) => {

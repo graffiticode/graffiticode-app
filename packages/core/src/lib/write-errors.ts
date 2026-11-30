@@ -4,6 +4,7 @@
 // "permission denied (system-connection)". Browser-safe, with no installation
 // state of its own: the caller passes the installation's name (in a browser,
 // from its public configuration).
+import { isReason, recoveryOf } from "./public-error.js";
 
 export type WriteProblem = {
   // "Not saved to …", to lead the reason with.
@@ -129,6 +130,10 @@ export const itemWriteFields = (write: StoredLastWrite | null | undefined) =>
       reconcile: write.reconcile
         ? { verdict: write.reconcile.verdict, text: write.reconcile.text, at: String(write.reconcile.at) }
         : null,
+      // Error handling 3a: recorded on new failed writes only; an older
+      // record, or a value not of its shape, reads as null.
+      reason: isReason((write as { reason?: unknown }).reason) ? (write as { reason: string }).reason : null,
+      recovery: recoveryOf((write as { recovery?: unknown }).recovery),
     }
     : null;
 
