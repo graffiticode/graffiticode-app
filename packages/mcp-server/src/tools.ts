@@ -279,6 +279,26 @@ const itemStatusProperties = {
   // perfectly for terminal clients reading the text. The widget needs something it
   // can display, not prose it would have to parse.
   progress: { type: "string" },
+  // Error handling 3c: a failed generation's structured failure, beside
+  // `error` (unchanged): the app's code, whether it may be tried again, its
+  // message, and what may be done next. Present only for a failure recorded
+  // since 3a; an older failed item has `error` alone.
+  failure: {
+    type: "object",
+    properties: {
+      code: { type: "string" },
+      retryable: { type: "boolean" },
+      message: nullableString,
+      recovery: {
+        type: ["object", "null"],
+        properties: { action: { type: "string" }, operation: nullableString },
+        required: ["action"],
+        additionalProperties: false,
+      },
+    },
+    required: ["code", "retryable"],
+    additionalProperties: false,
+  },
 } as const;
 
 const renderItemOutputSchema = {
@@ -1340,17 +1360,44 @@ export function buildFailedSummary(
   name: string | null,
   language: string,
   error: string,
-  itemId?: string
+  itemId?: string,
+  failure?: GenerationFailure | null,
 ): string {
   const shown = displayName(name);
   const title = shown ? `**${shown}**` : "Your item";
   const head = `${title} (${language}) could not be generated — ${error}`;
   if (!itemId) return head;
+  const retry = `\`update_item("${itemId}", "<the same request>")\``;
+  // Error handling 3c: a failure recorded since 3a decides instead of
+  // advising. Its recovery says whether to act on its own; `retryable`, kept
+  // separately, says whether trying again can help at the user's request.
+  if (failure) {
+    const action = failure.recovery?.action ?? "none";
+    if (action === "retry-same-key") return `${head}\n\nCall ${retry} to try again on this same item.`;
+    if (action !== "none") return `${head}\n\nDon't retry on your own; tell the user what happened.`;
+    return failure.retryable
+      ? `${head}\n\nDon't retry on your own. The failure is temporary: if the user asks to try again, call ${retry} on this same item.`
+      : `${head}\n\nTrying again won't help: tell the user what happened instead of retrying.`;
+  }
+  // An older failure, with its message alone: both branches, for the model to choose.
   return (
     `${head}\n\nIf that reads as a temporary failure, call ` +
-    `\`update_item("${itemId}", "<the same request>")\` to try again on this same item. ` +
+    `${retry} to try again on this same item. ` +
     `If it says the request is out of scope, tell the user what happened instead of retrying.`
   );
+}
+
+// A generation failure as an item reports it (3a), checked again here: only
+// a code and a boolean `retryable` make one.
+export type GenerationFailure = { code: string; retryable: boolean; message: string | null; recovery: { action: string; operation: string | null } | null };
+export function generationFailureOf(value: unknown): GenerationFailure | null {
+  if (!value || typeof value !== "object") return null;
+  const v = value as Record<string, any>;
+  if (typeof v.code !== "string" || typeof v.retryable !== "boolean") return null;
+  const recovery = v.recovery && typeof v.recovery === "object" && typeof v.recovery.action === "string"
+    ? { action: v.recovery.action, operation: typeof v.recovery.operation === "string" ? v.recovery.operation : null }
+    : null;
+  return { code: v.code, retryable: v.retryable, message: typeof v.message === "string" ? v.message : null, recovery };
 }
 
 // Conservative guard against the over-reaching inputs get_spec exists to replace: passing an item
@@ -1787,13 +1834,15 @@ async function handleItemResult(
     if (status === "failed") {
       // No view_url/claim_url: a failed item has nothing to open or claim.
       const error = item.generationError || "Generation failed";
+      const failure = generationFailureOf(item.generationFailure);
       return {
         item_id: item.id,
         status: "failed",
         error,
         language: `L${item.lang}`,
         name: item.name,
-        summary: buildFailedSummary(item.name, `L${item.lang}`, error, item.id),
+        ...(failure ? { failure } : {}),
+        summary: buildFailedSummary(item.name, `L${item.lang}`, error, item.id, failure),
       };
     }
 

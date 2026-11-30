@@ -120,6 +120,7 @@ import {
   matchSkillUri,
   readSkillResource,
 } from "./resources.js";
+import { StructuredToolError, structuredErrorResult } from "./structured-error.js";
 
 const PORT = parseInt(process.env.PORT || "3001", 10);
 
@@ -914,6 +915,10 @@ function createMcpServer(authProvider: AuthProvider, sessionMeta: SessionMeta = 
           isError: true,
         };
       }
+      // Error handling 3c: a structured error keeps its fields. The text is
+      // the existing line, then its reason and next action; the fields
+      // themselves go in `_meta["graffiticode/error"]`.
+      if (error instanceof StructuredToolError) return structuredErrorResult(error, message);
       return {
         content: [
           {

@@ -216,3 +216,38 @@ test("still generating: get_item, and render_item for other clients, keep the ol
     assert.match(msgOf(r), /^Still generating.*call render_item\(item_id\) again/, client.clientKind);
   }
 });
+
+// Error handling 3c: a failed item's structured failure validates, beside its
+// unchanged `error`; an older failed item (no failure) validates as before.
+for (const tool of ["get_item", "render_item"] as const) {
+  test(`a failed item's ${tool} output, with or without its recorded failure, validates`, async () => {
+    const valid = tool === "get_item" ? validGetItem : validRenderItem;
+    const failure = { code: "deadline_exceeded", retryable: true, message: "Generation did not finish in time. Try again.", recovery: { action: "none", operation: null } };
+    try {
+      itemState = { generationStatus: "failed", generationError: failure.message, generationFailure: failure };
+      const withFailure = (await call(tool, SIGNED_IN)).structuredContent as Record<string, unknown>;
+      assert.ok(valid(withFailure), JSON.stringify(valid.errors));
+      assert.deepEqual(withFailure.failure, failure);
+      assert.equal(withFailure.error, failure.message, "error is unchanged");
+      assert.match(String(withFailure.summary), /Don't retry on your own/);
+      itemState = { generationStatus: "failed", generationError: "Generation failed: old" };
+      const older = (await call(tool, SIGNED_IN)).structuredContent as Record<string, unknown>;
+      assert.ok(valid(older), JSON.stringify(valid.errors));
+      assert.equal("failure" in older, false);
+      assert.match(String(older.summary), /If that reads as a temporary failure/);
+    } finally {
+      itemState = {};
+    }
+  });
+}
+
+test("a failure not of its shape is never reported", async () => {
+  try {
+    itemState = { generationStatus: "failed", generationError: "x", generationFailure: { code: 7, retryable: "yes" } };
+    const sc = (await call("get_item", SIGNED_IN)).structuredContent as Record<string, unknown>;
+    assert.equal("failure" in sc, false);
+    assert.ok(validGetItem(sc), JSON.stringify(validGetItem.errors));
+  } finally {
+    itemState = {};
+  }
+});

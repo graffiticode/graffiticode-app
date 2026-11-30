@@ -124,6 +124,11 @@ test("revisions: 202, and a second while one runs is a 409 with Retry-After", as
   assert.equal(second.status, 409);
   assert.equal(p.code, "generation_in_progress");
   assert.equal(second.headers.get("retry-after"), "5");
+  // Error handling 3c: mapped from core's extensions, the problem keeps every
+  // field it had and gains the category and what to do next.
+  assert.deepEqual([p.status, p.title, typeof p.detail], [409, "Conflict", "string"]);
+  assert.equal(p.category, "conflict");
+  assert.deepEqual(p.recovery, { action: "read-existing", operation: null });
   await h.drainJobs();
   const versions = await conforms(await call("GET", `/items/${item.id}/revisions`, alice), "list_revisions");
   assert.equal(versions.data.length, 2);
