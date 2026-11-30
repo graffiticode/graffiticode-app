@@ -59,12 +59,26 @@ const PENDING_TEXT = "This save hasn't finished yet. Check again in a moment.";
 const SKIPPED: WriteProblem = { headline: "Not saved to the item bank", text: "no Learnosity connection. Add one in Settings.", retryable: false };
 const failedWith = (text: string, retryable: boolean): WriteProblem => ({ headline: "Not saved to the Learnosity item bank", text, retryable });
 
-// A record's structured fields, when it has them in their shape: a recovery
-// decides the outcome, a reason the explanation.
+// A record's structured fields, used only when it has a valid recovery: the
+// recovery decides the outcome and whether Retry can help, the reason only
+// the wording. Without one (missing or malformed), the record is explained as
+// an older one is, its outcome from its message, whatever its reason
+// (review of #148: a partial save keeps its partial guidance).
 const structuredOf = (write: NonNullable<LastWriteLike>) => {
   const recovery = recoveryOf(write.recovery);
-  const reason = isReason(write.reason) ? write.reason : null;
-  return recovery || reason ? { recovery, reason } : null;
+  if (!recovery) return null;
+  return { recovery, reason: isReason(write.reason) ? write.reason : null };
+};
+
+// Broker wraps the reason it was refused with (`authorization-denied:<reason>`);
+// the explanation is the wrapped reason's. The recorded reason is kept as it
+// is (common/failures.ts underlyingReason).
+const WRAPPERS = ["authorization-denied:"];
+const underlyingReason = (reason: string): string => {
+  for (const prefix of WRAPPERS) {
+    if (reason.startsWith(prefix)) return underlyingReason(reason.slice(prefix.length));
+  }
+  return reason;
 };
 
 // The partial outcome has no recovery of its own (a partial command reads
@@ -79,21 +93,20 @@ export function describeWriteProblem(write: LastWriteLike, brandName: string): W
   return structured ? structuredWriteProblem(structured, message, brandName) : legacyWriteProblem(message, brandName);
 }
 
-// A record with the api's reason and recovery (error handling 3b): what the
-// item bank holds comes first, from the recovery (reconcile: uncertain;
-// read-existing: partial, or still running); then the reason's explanation;
-// then the recovery alone decides whether Retry can help.
-function structuredWriteProblem({ recovery, reason }: { recovery: ReturnType<typeof recoveryOf>; reason: string | null }, message: string, brandName: string): WriteProblem {
+// A record with the api's recovery (error handling 3b): what the item bank
+// holds comes first, from the recovery (reconcile: uncertain; read-existing:
+// partial, or still running). Otherwise the reason (the one it wraps, for
+// Broker's) picks the explanation's wording, and the recovery alone decides
+// whether Retry can help: only retry-same-key sends the same write again.
+function structuredWriteProblem({ recovery, reason }: { recovery: NonNullable<ReturnType<typeof recoveryOf>>; reason: string | null }, message: string, brandName: string): WriteProblem {
   // Retrying reuses the save's idempotency key, which only returns the same
   // outcome; Recompile writes again under a new one.
-  if (recovery?.action === "reconcile") return failedWith(UNCERTAIN_TEXT, false);
-  if (recovery?.action === "read-existing") return failedWith(saysPartial(message) ? PARTIAL_TEXT : PENDING_TEXT, false);
-  const known = reason ? REASON_PROBLEMS.find(entry => entry.codes.includes(reason)) : undefined;
-  if (known) {
-    const { text, retryable } = known.problem(brandName);
-    return failedWith(text, retryable);
-  }
-  return failedWith(message || "unknown error", recovery?.action === "retry-same-key");
+  if (recovery.action === "reconcile") return failedWith(UNCERTAIN_TEXT, false);
+  if (recovery.action === "read-existing") return failedWith(saysPartial(message) ? PARTIAL_TEXT : PENDING_TEXT, false);
+  const retryable = recovery.action === "retry-same-key";
+  const underlying = reason ? underlyingReason(reason) : null;
+  const known = underlying ? REASON_PROBLEMS.find(entry => entry.codes.includes(underlying)) : undefined;
+  return failedWith(known ? known.problem(brandName).text : (message || "unknown error"), retryable);
 }
 
 // An older record, with only its message (before error handling 3a): the

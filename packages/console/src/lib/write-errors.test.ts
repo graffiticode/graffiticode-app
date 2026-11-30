@@ -203,13 +203,44 @@ test("an older, message-only record is explained by the legacy adapter, unchange
   }
 });
 
-test("a structured reason gives the same explanation its code always had", () => {
+test("a structured reason gives the wording its code always had; its recovery decides Retry", () => {
   for (const [code, message] of Object.entries(W4)) {
-    assert.deepEqual(structured({ reason: code, recovery: recovery("none") }), failed(message), code);
+    assert.equal(structured({ reason: code, recovery: recovery("none") })!.text, failed(message)!.text, code);
+    assert.equal(structured({ reason: code, recovery: recovery("none") })!.retryable, false, code);
+    assert.equal(structured({ reason: code, recovery: recovery("retry-same-key") })!.retryable, true, code);
   }
   for (const code of ["system-connection", "not-granted", "fn-not-in-session", "connection-disabled", "connection-not-found", "not-owner", "idempotency-key-reused", "policy-unavailable"]) {
-    assert.deepEqual(structured({ reason: code, recovery: recovery("none") }), failed(`Error: permission denied (${code})`), code);
+    assert.equal(structured({ reason: code, recovery: recovery("none") })!.text, failed(`Error: permission denied (${code})`)!.text, code);
   }
+});
+
+// Review of #148 (1): a known reason's recovery decides, not the table.
+test("a known reason with recovery none offers no Retry, though the old message mapping did", () => {
+  const p = structured({ reason: "revision-not-approved", recovery: recovery("none"), message: "Error: permission denied (revision-not-approved)" });
+  assert.match(p!.text, /isn't approved for saving/);
+  assert.equal(p!.retryable, false);
+  assert.equal(canRetryWrite(p, { connectionId: "c1" }, "c1"), false);
+  assert.equal(failed("Error: permission denied (revision-not-approved)")!.retryable, true, "an older record keeps its mapping");
+});
+
+// Review of #148 (2): without a valid recovery, the outcome comes from the
+// message, as for an older record.
+test("a reason with a missing or malformed recovery keeps the legacy outcome guidance", () => {
+  const message = "Error: Item bank save partial: items write failed (policy-unavailable)";
+  for (const bad of [undefined, null, { action: "rm -rf" }, "reconcile"]) {
+    const p = structured({ reason: "policy-unavailable", recovery: bad, message });
+    assert.match(p!.text, /Only part of this save/, JSON.stringify(bad));
+    assert.equal(p!.retryable, false, JSON.stringify(bad));
+    assert.equal(isCheckableWrite({ status: "failed", message, reason: "policy-unavailable", recovery: bad }), true, JSON.stringify(bad));
+  }
+});
+
+// Review of #148 (3): Broker's wrapped reason is explained as the reason it wraps.
+test("a wrapped Broker reason gets the wrapped reason's explanation", () => {
+  const p = structured({ reason: "authorization-denied:not-granted", recovery: recovery("change-connection"), message: "Error: permission denied (authorization-denied:not-granted)" });
+  assert.match(p!.text, /access doesn't include saving/);
+  assert.equal(p!.retryable, false);
+  assert.match(structured({ reason: "authorization-denied:authorization-denied:connection-disabled", recovery: recovery("none") })!.text, /This connection is disabled/);
 });
 
 test("the structured fields decide over the message's wording", () => {
