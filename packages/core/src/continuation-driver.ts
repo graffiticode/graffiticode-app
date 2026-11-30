@@ -38,6 +38,16 @@ export type ContinuationOutcome =
 export type DriverHooks = { after?: (step: string, opId: string) => void | Promise<void> };
 
 const MAX_STEPS = 16;
+
+// Refusals of the CALLER, not of the operation: this service's identity or role, or the
+// respondent's credentials. They say nothing about whether the continuation can proceed, so
+// at any step they stop the run with the operation left as it is, resumable with valid
+// credentials; they never cancel it.
+export const CREDENTIAL_REFUSALS = new Set([
+  "respondent-credential-missing", "respondent-credential-invalid", "respondent-unattested", "workspace-unattested",
+  "claim-workspace-unattested", "claim-needs-user", "continuation-caller-invalid", "continuation-caller-not-allowed",
+  "continuation-role-not-allowed",
+]);
 const PERMANENT_CANCEL_REASONS = { C1: "allocation-refused", C2: "prepare-refused", C3: "finalize-refused" } as const;
 
 const refusedOutcome = (opId: string, namespace: string | null, reason: string): ContinuationOutcome => ({ outcome: "refused", opId, namespace, reason });
@@ -71,6 +81,7 @@ async function advance({ client, view: first, allocation, hooks, now }: {
     // Only the api's own permanent refusal (it answered, with a reason) decides anything here:
     // a local failure, such as an answer that couldn't be validated, may hide a committed step.
     if (!(err instanceof ContinuationCallError) || err.temporary || err.status === null) throw err;
+    if (CREDENTIAL_REFUSALS.has(err.reason)) throw err;
     if (err.reason === "operation-terminal") return refresh();
     if (cancelReason === null) throw err;
     refused ??= err.reason;

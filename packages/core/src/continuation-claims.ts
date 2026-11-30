@@ -42,7 +42,7 @@ import { RESPONDENT_SESSION_FIELD, isRespondentBound, respondentSessionsEnabled,
 import { attestedWorkspace } from "./lib/workspace-attestation.js";
 import { ContinuationCallError, type ContinuationClient } from "./continuation-client.js";
 import { INSTALLATION, type Principal } from "./continuation-console.js";
-import { cancelContinuation, frozenSourceOf, runContinuation, type DriverHooks, type FrozenSource, type VerifiedRespondent } from "./continuation-driver.js";
+import { CREDENTIAL_REFUSALS, cancelContinuation, frozenSourceOf, runContinuation, type DriverHooks, type FrozenSource, type VerifiedRespondent } from "./continuation-driver.js";
 import { canonicalJson, sha256 } from "./continuation-locks.js";
 
 export const CLAIM_SCOPE = "l0182-responses";
@@ -204,13 +204,9 @@ async function recordPending(actionId: string, child: ChildOutcome) {
   });
 }
 
-// Refusals that are about the attempt's credentials, never about a source: the attempt stops,
-// its children stay pending, and a retry with valid credentials resumes.
-const ATTEMPT_REFUSALS = new Set([
-  "respondent-credential-missing", "respondent-credential-invalid", "respondent-unattested", "workspace-unattested",
-  "claim-workspace-unattested", "claim-needs-user", "continuation-caller-invalid", "continuation-caller-not-allowed",
-  "continuation-role-not-allowed",
-]);
+// Refusals of the attempt's credentials (continuation-driver.ts), never about a source: the
+// attempt stops, its children stay pending, and a retry with valid credentials resumes.
+const ATTEMPT_REFUSALS = CREDENTIAL_REFUSALS;
 
 // After a refusal: what the api holds for the opId. Only an operation this claim's request was
 // ADMITTED to (C0 accepted this request's digest, in this attempt) is finished or adopted here:
@@ -319,7 +315,10 @@ export async function claimResponses({
       const reason = out.outcome === "refused" ? out.reason : out.reason ?? "cancelled";
       items.push(await recordTerminal(actionId, { ...base, outcome: out.outcome === "cancelled" ? "cancelled" : "refused", reason, namespace: out.namespace, at: now() }));
     } catch (err: any) {
-      if (err instanceof ContinuationCallError && err.temporary) {
+      // Temporary, or the caller's credentials refused at a later step: pending, the operation
+      // left as it is for a retry.
+      if (err instanceof ContinuationCallError && (err.temporary || ATTEMPT_REFUSALS.has(err.reason))) {
+        if (ATTEMPT_REFUSALS.has(err.reason)) attemptError = err.reason;
         const pending: ChildOutcome = { ...base, outcome: "pending", lastError: err.reason, at: now() };
         await recordPending(actionId, pending);
         items.push(pending);

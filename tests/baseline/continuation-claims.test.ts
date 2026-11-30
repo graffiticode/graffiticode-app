@@ -77,8 +77,8 @@ const seedWorkspace = async () => {
 const client = () => core.buildContinuationClient({ audience: AUDIENCE, apiUrl: api.origin, identityToken: async (a: string) => serviceToken(CONSOLE_SA, a) });
 const readTask = (taskId: string) => core.taskHead(taskId, { uid: TRIAL_UID, token: "free-plan" });
 const credentialFor = (workspace: string, uuid = "uuid-1") => mintSessionToken({ sessionNamespace: workspace, sessionUuid: uuid });
-const claim = async (actionId: string, { by = "bob", workspace = "ws-a", token = accessToken(by), credential, hooks = {}, reader = readTask }: any = {}) => core.claimResponses({
-  client: client(), actionId, freePlanUid: TRIAL_UID, readTask: reader, hooks,
+const claim = async (actionId: string, { by = "bob", workspace = "ws-a", token = accessToken(by), credential, hooks = {}, reader = readTask, c = client() }: any = {}) => core.claimResponses({
+  client: c, actionId, freePlanUid: TRIAL_UID, readTask: reader, hooks,
   respondent: { uid: by, accessToken: token, workspace, workspaceCredential: credential ?? await credentialFor(workspace) },
 });
 const opOf = (actionId: string, itemId: string) => core.childOpId(actionId, { uid: TRIAL_UID, itemId });
@@ -387,4 +387,40 @@ test("rejected credentials stop the attempt without refusing any source; renewed
   const renewed = await claim("action-cr", { token: accessToken("bob") });
   assert.equal(renewed.status, "complete");
   await assertContinued("action-cr", ["item-a", "item-b"]);
+});
+
+// --- review regression (69ddc582) ----------------------------------------------------------
+
+test("a service-identity rejection at any step after C0 stops the attempt and leaves the operation resumable", async () => {
+  for (const route of ["prepare", "ack-finalized", "activate", "ack-settled"]) {
+    await h.resetFirestore();
+    await api.reset();
+    await api.setBarrier("production", "open");
+    const actionId = `action-id-${route}`;
+    const S = `item-id-${route}`;
+    await trialItem(S);
+    // This one call carries an identity for another audience; every other call is sound.
+    let rejected = false;
+    const once = core.buildContinuationClient({
+      audience: AUDIENCE, apiUrl: api.origin, identityToken: async (a: string) => serviceToken(CONSOLE_SA, a),
+      fetch: async (url: string, init: any) => {
+        if (url.endsWith(`/${route}`) && !rejected) { rejected = true; init = { ...init, headers: { ...init.headers, "X-Caller-Identity": serviceToken(CONSOLE_SA, "urn:another") } }; }
+        const res = await fetch(url, init);
+        const text = await res.text();
+        return { status: res.status, text: async () => text };
+      },
+    });
+    const first = await claim(actionId, { c: once });
+    assert.ok(rejected, route);
+    assert.equal(first.status, "incomplete", route);
+    assert.equal(first.error, "continuation-caller-invalid", route);
+    assert.equal(first.items[0].outcome, "pending", route);
+    const st = await status(opOf(actionId, S));
+    assert.notEqual(st.operation.state, "cancelled", route);
+    assert.equal(st.settlement.settled, false, route);
+    // Sound credentials resume the same action to completion.
+    const renewed = await claim(actionId);
+    assert.equal(renewed.status, "complete", route);
+    await assertContinued(actionId, [S]);
+  }
 });
