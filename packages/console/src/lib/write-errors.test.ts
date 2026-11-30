@@ -1,7 +1,7 @@
 // node:test via tsx: `npm test`.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { describeWriteProblem, canRetryWrite, isCheckableWrite, itemWriteFields, reconcileTarget, describeReconcile, describeReconcileRefusal } from "@graffiticode-app/core/lib/write-errors";
+import { describeWriteProblem, canRetryWrite, isCheckableWrite, itemWriteFields, reconcileTarget, describeReconcile, describeReconcileRefusal, legacyWriteProblem } from "@graffiticode-app/core/lib/write-errors";
 
 const failed = (message: string) => describeWriteProblem({ status: "failed", message }, "Graffiticode");
 
@@ -172,4 +172,89 @@ test("a refused capture reads as refused, never as an unconfirmed save", () => {
 
   // A refusal that isn't final is never taken as one.
   assert.equal(describeReconcile({ operations: [{ verdict: "refused", final: false }] }).verdict, "unresolved");
+});
+
+// Error handling 3b: a record with the api's reason and recovery is explained
+// from them; an older, message-only record by the legacy adapter, exactly as
+// before.
+const structured = (fields: { reason?: unknown; recovery?: unknown; message?: string }) =>
+  describeWriteProblem({ status: "failed", message: fields.message ?? "Error: permission denied", ...fields }, "Graffiticode");
+const recovery = (action: string, operation: string | null = null) => ({ action, operation });
+
+// Old, message-only records (before 3a): every one is explained as it always
+// was, by the legacy adapter.
+const LEGACY_FIXTURES = [
+  ...Object.values(W4),
+  "system-connection",
+  "Error: permission denied (not-granted)",
+  "Error: permission denied (fn-not-in-session)",
+  "Error: permission denied (connection-disabled)",
+  "Error: permission denied (connection-not-found)",
+  "Error: Item bank save partial: items write failed (authorization-denied:not-granted)",
+  "Error: Item bank save uncertain: socket hang up",
+  "Error: the command is pending, read it at /command/c%3A1 (command-not-completed)",
+  "Write failed: fetch failed",
+  "something unexpected",
+];
+
+test("an older, message-only record is explained by the legacy adapter, unchanged", () => {
+  for (const message of LEGACY_FIXTURES) {
+    assert.deepEqual(failed(message), legacyWriteProblem(message, "Graffiticode"), message);
+  }
+});
+
+test("a structured reason gives the same explanation its code always had", () => {
+  for (const [code, message] of Object.entries(W4)) {
+    assert.deepEqual(structured({ reason: code, recovery: recovery("none") }), failed(message), code);
+  }
+  for (const code of ["system-connection", "not-granted", "fn-not-in-session", "connection-disabled", "connection-not-found", "not-owner", "idempotency-key-reused", "policy-unavailable"]) {
+    assert.deepEqual(structured({ reason: code, recovery: recovery("none") }), failed(`Error: permission denied (${code})`), code);
+  }
+});
+
+test("the structured fields decide over the message's wording", () => {
+  // A message that names another code (or the word uncertain) doesn't decide.
+  const p = structured({ reason: "not-granted", recovery: recovery("change-connection"), message: "Error: uncertain wording (connection-disabled)" });
+  assert.match(p!.text, /access doesn't include saving/);
+  assert.equal(p!.retryable, false);
+  // An uncertain outcome is known from its recovery, whatever the message says.
+  const lost = structured({ reason: "compile-response-lost", recovery: recovery("reconcile", "write"), message: "Error: the command is uncertain" });
+  assert.match(lost!.text, /uncertain/);
+  assert.equal(lost!.retryable, false);
+  // A partial command reads its existing outcome; its message names it partial.
+  assert.match(structured({ recovery: recovery("read-existing"), message: "Error: the command is partial, read it at /command/x" })!.text, /Only part of this save/);
+});
+
+test("a save still running is explained as such, and Retry isn't offered", () => {
+  const p = structured({ reason: "preflight-unavailable", recovery: recovery("read-existing", "write"), message: "Error: the command is pending, read it at /command/x" });
+  assert.equal(p!.text, "This save hasn't finished yet. Check again in a moment.");
+  assert.equal(p!.retryable, false);
+});
+
+test("an unknown reason is retryable only when its recovery says to send it again", () => {
+  assert.equal(structured({ reason: "some-other-reason", recovery: recovery("retry-same-key"), message: "Error: busy" })!.retryable, true);
+  assert.equal(structured({ reason: "some-other-reason", recovery: recovery("none"), message: "Error: no" })!.retryable, false);
+  assert.equal(structured({ reason: "some-other-reason", recovery: recovery("none"), message: "Error: no" })!.text, "Error: no");
+});
+
+test("fields not of their shape are ignored: the legacy adapter explains the record", () => {
+  const message = "Error: permission denied (connection-disabled)";
+  assert.deepEqual(structured({ reason: "Not A Reason", recovery: { action: "rm -rf" }, message }), failed(message));
+  assert.deepEqual(structured({ reason: 7, recovery: "reconcile", message }), failed(message));
+});
+
+test("a structured record is checkable when its recovery is to reconcile, or to read a partial save", () => {
+  assert.equal(isCheckableWrite({ status: "failed", message: "Error: the command is uncertain", recovery: recovery("reconcile", "write") }), true);
+  // Even when the message doesn't use the word.
+  assert.equal(isCheckableWrite({ status: "failed", message: "Error: lost", recovery: recovery("reconcile") }), true);
+  assert.equal(isCheckableWrite({ status: "failed", message: "Error: the command is partial", recovery: recovery("read-existing") }), true);
+  // Still running: nothing to check yet.
+  assert.equal(isCheckableWrite({ status: "failed", message: "Error: the command is pending", recovery: recovery("read-existing") }), false);
+  // A refusal, whatever its message says.
+  assert.equal(isCheckableWrite({ status: "failed", message: "Error: uncertain wording", recovery: recovery("change-connection") }), false);
+  // A confirmed save never is.
+  assert.equal(isCheckableWrite({ status: "ok", message: null, recovery: recovery("reconcile") }), false);
+  // An older record, by its message, as before.
+  assert.equal(isCheckableWrite({ status: "failed", message: "Error: Item bank save partial: items" }), true);
+  assert.equal(reconcileTarget({ status: "failed", message: "Error: lost", recovery: recovery("reconcile"), connectionId: "c1", idempotencyKey: "k1" } as any)?.idempotencyKey, "k1");
 });
