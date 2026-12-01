@@ -70,6 +70,8 @@ import { admitRequest, authenticate, resolveAuth } from "@graffiticode-app/core/
 import { startGeneration } from "@graffiticode-app/core/generation";
 import { readItemDataOrFail } from "@graffiticode-app/core/tasks";
 import { RespondentSessionRefused, assertProgramSession, respondentSessionForRequest } from "@graffiticode-app/core/respondent-session";
+import { actionsOff, claimSurveyResponses, transferSurveyResponse } from "@graffiticode-app/core/continuation-actions";
+import { continuationClientFromEnv } from "@graffiticode-app/core/continuation-client";
 import { withInstallation } from "../../lib/with-installation";
 
 // Policy errors surface as their reason only ("not-owner", "unavailable", …).
@@ -444,6 +446,35 @@ const typeDefs = `
     newItemId: String
   }
 
+  # A survey response's continuation (L0182), as one claim or transfer action reports it.
+  type SurveyContinuationItem {
+    itemId: String!
+    outcome: String!
+    reason: String
+    destination: String
+    lastError: String
+  }
+
+  # claimSurveyResponses: the workspace's survey responses only; its other items aren't claimed by it.
+  type SurveyClaimResult {
+    status: String!
+    reason: String
+    error: String
+    actionId: String
+    scope: String
+    note: String
+    workspace: String
+    items: [SurveyContinuationItem!]
+  }
+
+  type SurveyTransferResult {
+    status: String!
+    reason: String
+    error: String
+    actionId: String
+    item: SurveyContinuationItem
+  }
+
   type SpecCoverage {
     checked: Int!
     missing: [String!]!
@@ -490,6 +521,11 @@ const typeDefs = `
     republishItem(id: String!): Item!
     shareItem(itemId: String!, targetUserId: String!): ShareItemResult!
     claimFreePlanSession(token: String!): ClaimResult!
+    # Continue a free-plan workspace's survey responses (L0182) to the signed-in user. actionId is
+    # the frontend's stable id for this action, kept across its retries.
+    claimSurveyResponses(token: String!, actionId: String!): SurveyClaimResult!
+    # Continue one of the signed-in user's survey responses to another account (an exact account id).
+    transferSurveyResponse(itemId: String!, recipientId: String!, actionId: String!): SurveyTransferResult!
     createConnection(backend: String!, label: String, key: String!, secret: String!): Connection!
     rotateConnection(connectionId: String!, key: String!, secret: String!): Boolean!
     disableConnection(connectionId: String!): Boolean!
@@ -905,6 +941,39 @@ const resolvers = {
         }
         throw err;
       }
+    },
+    claimSurveyResponses: async (_, args, ctx) => {
+      if (ctx.freePlan) throw new Error("Claim requires a real account, not a free-plan session.");
+      if (!ctx.token) throw new Error("Authentication required.");
+      const { uid, idToken } = await authenticate(ctx.token);
+      // The local gates first: a disabled action needs no other credential.
+      const client = continuationClientFromEnv();
+      const off = actionsOff(client);
+      if (off) return off;
+      // Only an enabled claim reads the trial account's items, with its own credential.
+      const { uid: trialUid, idToken: trialIdToken } = await getFreePlanCredentials();
+      return await claimSurveyResponses({
+        caller: { uid, accessToken: idToken }, claimToken: args.token, actionId: args.actionId,
+        client, freePlanUid: trialUid, freePlanToken: trialIdToken,
+      });
+    },
+    transferSurveyResponse: async (_, args, ctx) => {
+      if (ctx.freePlan) throw new Error("Transfers require a full account.");
+      if (!ctx.token) throw new Error("Authentication required.");
+      // An exact account ID: there is no account search (AT-02).
+      if (!isAccountId(args.recipientId)) throw new Error("An account ID is 40 hexadecimal characters, with or without 0x.");
+      const recipientUid = normalizeAccountId(args.recipientId);
+      if (isSystemAccount(recipientUid)) return { status: "refused", reason: "recipient-unsupported" };
+      const { uid, idToken } = await authenticate(ctx.token);
+      const client = continuationClientFromEnv();
+      const off = actionsOff(client);
+      if (off) return off;
+      // The configured system-account uid (the trial account is never a sender or recipient);
+      // no free-plan credential is needed. Unset: refused by the transfer, nothing registered.
+      return await transferSurveyResponse({
+        caller: { uid, accessToken: idToken }, itemId: args.itemId, recipientUid, actionId: args.actionId,
+        client, freePlanUid: process.env.FREE_PLAN_UID ?? "",
+      });
     },
     createConnection: async (_, args, ctx) => {
       if (ctx.freePlan) throw new Error("Connections require a full account.");

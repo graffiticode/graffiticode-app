@@ -741,3 +741,36 @@ export const generateCode = async ({ user, prompt, language, options, currentSrc
   }
   return result;
 };
+
+// A new id for one survey claim or transfer action. The caller keeps it for every retry of that
+// action (a retry with a new id would be another action); the server scopes it to the signed-in
+// user.
+export const newContinuationActionId = () => crypto.randomUUID();
+
+const SURVEY_ITEM_FIELDS = "itemId outcome reason destination lastError";
+
+// Continue a free-plan workspace's survey responses (L0182) to the signed-in user.
+export const claimSurveyResponses = async ({ user, token, actionId }: { user: any; token: string; actionId: string }) => {
+  const client = new GraphQLClient("/api", { headers: { authorization: await user.getToken() } });
+  const mutation = gql`
+    mutation claimSurveyResponses($token: String!, $actionId: String!) {
+      claimSurveyResponses(token: $token, actionId: $actionId) {
+        status reason error actionId scope note workspace items { ${SURVEY_ITEM_FIELDS} }
+      }
+    }
+  `;
+  return client.request(mutation, { token, actionId }).then((data: any) => data.claimSurveyResponses);
+};
+
+// Continue one of the signed-in user's survey responses to another account.
+export const transferSurveyResponse = async ({ user, itemId, recipientId, actionId }: { user: any; itemId: string; recipientId: string; actionId: string }) => {
+  const client = new GraphQLClient("/api", { headers: { authorization: await user.getToken() } });
+  const mutation = gql`
+    mutation transferSurveyResponse($itemId: String!, $recipientId: String!, $actionId: String!) {
+      transferSurveyResponse(itemId: $itemId, recipientId: $recipientId, actionId: $actionId) {
+        status reason error actionId item { ${SURVEY_ITEM_FIELDS} }
+      }
+    }
+  `;
+  return client.request(mutation, { itemId, recipientId, actionId }).then((data: any) => data.transferSurveyResponse);
+};
