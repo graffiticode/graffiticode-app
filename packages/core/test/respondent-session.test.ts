@@ -13,6 +13,7 @@ import {
   isRespondentBound,
   planSession,
   surveySessions,
+  surveyForm,
   withoutRespondentSession,
   type TaskHead,
 } from "../src/respondent-session.js";
@@ -271,4 +272,11 @@ test("a workspace is attested only by a signed credential covering it", async ()
   } finally {
     if (salt === undefined) delete process.env.FREE_PLAN_NAMESPACE_SALT; else process.env.FREE_PLAN_NAMESPACE_SALT = salt;
   }
+});
+
+test("the survey form: its one id, its sessions and whether it holds a response", () => {
+  assert.deepEqual(surveyForm(pool()), { id: "civic-priorities", sessions: ["item-1"], responses: 1 });
+  assert.deepEqual(surveyForm(pool({ session: null })), { id: "civic-priorities", sessions: [], responses: 1 });
+  assert.equal(surveyForm(pool({ surveys: 2 })), null);
+  assert.equal(surveyForm(pool({ extra: [record] })), null);
 });
