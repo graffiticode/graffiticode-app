@@ -36,7 +36,7 @@ before(async () => {
 after(async () => { await api?.stop(); await h?.stop(); });
 beforeEach(async () => {
   apiNow = null;
-  await h.resetFirestore();
+  await h.resetFirestore(); await seedRecipients();
   await api.reset();
   await api.setBarrier("production", "open");
   process.env.RESPONDENT_SESSIONS = "on";
@@ -535,3 +535,8 @@ test("the holder lookup is bounded: more holders than the scan limit is reported
   const ok2 = await runPass({ limits: { scan: 2 } });
   assert.equal(reportOf(ok2, "op-hb").result, "settled");
 });
+
+// The users these tests continue responses to: a transfer's recipient must exist at C1.
+async function seedRecipients() {
+  await Promise.all(["alice", "bob", "carol", "canary-a", "canary-b"].map(uid => h.db.doc(`users/${uid}`).set({ uid }, { merge: true })));
+}

@@ -405,3 +405,57 @@ test("recovery finishes a transfer on its own; the transfer records it, and the 
   assert.deepEqual(await transfer("action-x"), out);
   assert.equal((await core.readTransfer("action-x")).outcome.destination, D);
 });
+
+// --- review regressions (e04029bd) ---------------------------------------------------
+
+test("a recipient deleted during registration's preflight: nothing is registered or created", async () => {
+  await userItem("item-a");
+  const reader = async (taskId: string) => {
+    const head = await readerFor("alice")(taskId);
+    await h.db.doc("users/bob").delete();
+    return head;
+  };
+  assert.deepEqual(await transfer("action-rd", { reader }), { status: "refused", reason: "recipient-unknown" });
+  assert.equal(await core.readTransfer("action-rd"), null);
+  await assertUntouched("action-rd", "item-a", "item-a");
+  assert.equal((await itemsOf("bob")).length, 0);
+});
+
+test("a recipient deleted just after C0: C1 refuses, and only this request's operation is finished", async () => {
+  await userItem("item-a");
+  const hooks = { after: async (s: string) => { if (s === "C0") await h.db.doc("users/bob").delete(); } };
+  const out = await transfer("action-r0", { hooks });
+  assert.deepEqual([out.status, out.item.outcome, out.item.reason], ["complete", "refused", "recipient-unknown"]);
+  const st = await status(opOf("action-r0"));
+  assert.deepEqual([st.operation.state, st.settlement.settled], ["cancelled", true]);
+  assert.equal((await itemsOf("bob")).length, 0);
+  assert.equal((await itemDoc("alice", "item-a")).continuation, undefined);
+  assert.deepEqual(await transfer("action-r0"), out);
+});
+
+test("an operation settled before its outcome was recorded is reconciled by replay, even while a later transfer holds the source", async () => {
+  await userItem("item-a");
+  // Action 1: the source is revised after registration, so C1 refuses it and the operation is
+  // cancelled and settled; the run crashes before the outcome is recorded.
+  const registered = async () => {
+    const revised = h.addTask({ lang: "0182", code: await fold("item-a", 'survey [id "civic-priorities" session-id get-val-public "itemId" response [choices ["libraries"]]]..') });
+    await ref("alice", "item-a").update({ taskId: revised, contentRevision: 1 });
+  };
+  await assert.rejects(transfer("action-s1", { hooks: { registered, after: (s: string) => { if (s === "settled") throw new Crash(s); } } }), Crash);
+  assert.equal((await core.readTransfer("action-s1")).outcome.outcome, "pending");
+  assert.equal((await status(opOf("action-s1"))).settlement.settled, true);
+  // Action 2, to carol, takes the source and stops after C1.
+  await assert.rejects(transfer("action-s2", { to: "carol", hooks: { after: (s: string) => { if (s === "C1") throw new Crash(s); } } }), Crash);
+  assert.equal((await itemDoc("alice", "item-a")).continuation.opId, opOf("action-s2"));
+  // Retrying action 1 records its settled cancellation; it doesn't wait on action 2.
+  const out = await transfer("action-s1");
+  assert.equal(out.status, "complete", JSON.stringify(out));
+  assert.equal(out.item.outcome, "cancelled");
+  assert.deepEqual(await transfer("action-s1"), out);
+  // Action 2 is exactly as it was, and finishes on its own.
+  const other = await status(opOf("action-s2"));
+  assert.deepEqual([other.operation.state, other.settlement.settled], ["registered", false]);
+  assert.equal((await itemDoc("alice", "item-a")).continuation.opId, opOf("action-s2"));
+  assert.equal((await transfer("action-s2", { to: "carol" })).status, "complete");
+  await assertTransferred("action-s2", { to: "carol" });
+});

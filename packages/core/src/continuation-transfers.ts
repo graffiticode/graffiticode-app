@@ -33,14 +33,17 @@
 // transfers of the destination); an operation is finished or adopted only once this request was
 // admitted to it (C0 in this attempt), and one the api holds for another request is never
 // cancelled, advanced or recorded as this transfer's; refused credentials and temporary failures
-// leave it pending, resumable. A source another operation is continuing leaves it pending too,
-// with nothing registered at the api.
+// leave it pending, resumable. An operation the api already holds under the opId is reconciled
+// first, by exact-digest replay; only a NEW operation waits (pending, nothing registered at the
+// api) while another operation is continuing the source. The recipient's existence is checked
+// in registration's transaction and again in C1's, where authority moves to them; a refusal
+// there finishes only this request's operation.
 
 import { db } from "./db.js";
 import { RESPONDENT_SESSION_FIELD, isRespondentBound, respondentSessionsEnabled, surveySessions, type TaskHead } from "./respondent-session.js";
-import type { ContinuationClient } from "./continuation-client.js";
+import { ContinuationCallError, type ContinuationClient } from "./continuation-client.js";
 import { INSTALLATION, type Principal } from "./continuation-console.js";
-import { frozenSourceOf, type DriverHooks, type FrozenSource, type VerifiedRespondent } from "./continuation-driver.js";
+import { CREDENTIAL_REFUSALS, frozenSourceOf, type DriverHooks, type FrozenSource, type VerifiedRespondent } from "./continuation-driver.js";
 import { canonicalJson, continuationOf, isHiddenDestination, sha256 } from "./continuation-locks.js";
 import { isTerminal, recordPending, recordTerminal, runChild, type ChildOutcome } from "./continuation-orchestration.js";
 
@@ -147,7 +150,10 @@ async function register({ actionId, bindings, readTask, now }: {
       return await db().runTransaction(async (tx) => {
         const current = (await tx.get(ref)).data() as TransferRegistration | undefined;
         if (current) return sameBindings(current, actionId, digest, bindings) ? current : { mismatch: true as const };
-        if (!sameSource(read, (await tx.get(itemRef)).data())) throw new SourceChanged();
+        const [item, recipient] = await Promise.all([tx.get(itemRef), tx.get(recipientRef)]);
+        // The recipient still exists as authority is bound to them (C1 checks again).
+        if (!recipient.exists) return { refused: "recipient-unknown" };
+        if (!sameSource(read, item.data())) throw new SourceChanged();
         const registration: TransferRegistration = {
           actionId, ...bindings, digest, opId: transferOpId(actionId, bindings.source), lang: c.lang, refusal: c.refusal, frozen: c.frozen, createdAt: now,
         };
@@ -225,14 +231,32 @@ export async function transferResponse({
   if (reg.refusal) {
     return result(await recordTerminal(ref, { opId: reg.opId, itemId: reg.source.itemId, outcome: "refused", reason: reg.refusal, namespace: null, at: now() }));
   }
-  // A source another operation is continuing right now: wait, registering nothing at the api, so
-  // the transfer stays resumable once that operation is settled. (One that takes the lock after
-  // this check is refused at C1, `item-locked`; the other operation is never touched.)
-  const lock = continuationOf((await db().doc(`users/${reg.source.uid}/items/${reg.source.itemId}`).get()).data());
-  if (lock?.state === "continuing" && lock.opId !== reg.opId) {
-    const item: ChildOutcome = { opId: reg.opId, itemId: reg.source.itemId, outcome: "pending", lastError: "source-continuing", at: now() };
+  const pending = async (reason: string, error?: string) => {
+    const item: ChildOutcome = { opId: reg.opId, itemId: reg.source.itemId, outcome: "pending", lastError: reason, at: now() };
     await recordPending(ref, item);
-    return result(item);
+    return result(item, error);
+  };
+  // An operation the api already holds under this opId is reconciled first, by replaying C0
+  // with this request's exact digest (runChild): if it is this request's, whatever it reached is
+  // finished and recorded, whoever holds the source now; if not, it is never touched.
+  let known: boolean;
+  try {
+    await client.status({ opId: reg.opId });
+    known = true;
+  } catch (err) {
+    if (!(err instanceof ContinuationCallError)) throw err;
+    if (err.reason === "unknown-operation" && err.status !== null) known = false;
+    else if (CREDENTIAL_REFUSALS.has(err.reason)) return pending(err.reason, err.reason);
+    else if (err.temporary) return pending(err.reason);
+    else throw err;
+  }
+  // A new operation for a source another operation is continuing right now: wait, registering
+  // nothing at the api, so the transfer stays resumable once that operation is settled. (One that
+  // takes the lock after this check is refused at C1, `item-locked`; the other operation is never
+  // touched.)
+  if (!known) {
+    const lock = continuationOf((await db().doc(`users/${reg.source.uid}/items/${reg.source.itemId}`).get()).data());
+    if (lock?.state === "continuing" && lock.opId !== reg.opId) return pending("source-continuing");
   }
   const run = await runChild({
     client, ref, opId: reg.opId, source: reg.source, action: { kind: "transfer", recipient: reg.destPrincipal },

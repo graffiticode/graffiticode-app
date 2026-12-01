@@ -36,7 +36,7 @@ before(async () => {
 });
 after(async () => { await api?.stop(); await h?.stop(); });
 beforeEach(async () => {
-  await h.resetFirestore();
+  await h.resetFirestore(); await seedRecipients();
   await api.reset();
   await api.setBarrier("production", "open");
   process.env.RESPONDENT_SESSIONS = "on";
@@ -221,3 +221,8 @@ test("a cancelled destination stays hidden; its source is open and visible again
   assert.equal(x?.id, "item-C");
   assert.equal((await ref("alice", "item-C").get()).data().continuation, undefined);
 });
+
+// The users these tests continue responses to: a transfer's recipient must exist at C1.
+async function seedRecipients() {
+  await Promise.all(["alice", "bob", "carol", "canary-a", "canary-b"].map(uid => h.db.doc(`users/${uid}`).set({ uid }, { merge: true })));
+}

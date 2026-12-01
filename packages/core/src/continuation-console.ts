@@ -161,7 +161,11 @@ export async function allocate({ view, sourcePrincipal, destPrincipal, sourceVer
       if (!sameOperation(existing, view)) refuse("operation-mismatch");
       return existing;
     }
-    const [xSnap, xHolders, tSnap, tHolders] = await Promise.all([tx.get(xRef), tx.get(holders(view.source)), tx.get(tRef), tx.get(holders(view.destination))]);
+    // A transfer's recipient is a named user, who must still exist when authority moves to them
+    // (a claim's destination is the authenticated respondent).
+    const recipient = proof.kind === "transfer" ? tx.get(db().doc(`users/${destPrincipal.uid}`)) : null;
+    const [xSnap, xHolders, tSnap, tHolders, rSnap] = await Promise.all([tx.get(xRef), tx.get(holders(view.source)), tx.get(tRef), tx.get(holders(view.destination)), recipient]);
+    if (rSnap && !rSnap.exists) refuse("recipient-unknown");
     const x = xSnap.data();
     if (!x) refuse("unknown-item", view.source);
     if (xHolders.size !== 1 || xHolders.docs[0].ref.path !== xRef.path) refuse("item-ambiguous", view.source);
