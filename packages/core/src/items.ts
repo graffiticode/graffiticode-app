@@ -70,12 +70,14 @@ export function newItemDoc({ auth, id, lang, name, mark, help, isPublic, client,
 }
 
 // The Copy menu's copy of `sourceItemId`, if that item is a survey response: a fresh copy
-// (respondent-copy.ts), or a refusal. Null for anything else, which is copied as before. Decided
-// from the caller's own item: its label, and its canonical task. A copy must carry the task the
-// menu saw (`taskId`); none, or another, is refused, as is a survey response with no program.
+// (respondent-copy.ts), or a refusal. Null only once the item is established to be ordinary, which
+// is then copied as before. Decided from the caller's own item: its label, and its canonical
+// task. A source that isn't available (missing, hidden, not the caller's to see) is refused, never
+// taken as ordinary. A copy must carry the task the menu saw (`taskId`); none, or another, is
+// refused, as is a survey response with no program.
 async function copyIfSurveyResponse({ auth, sourceItemId, taskId, name }: { auth: AuthArg; sourceItemId: string; taskId?: string; name?: string }) {
   const source = (await db().doc(`users/${auth.uid}/items/${sourceItemId}`).get()).data();
-  if (!source || isHiddenDestination(source) || !isItemVisibleToFreePlan(source, auth, { byId: true })) return null;
+  if (!source || isHiddenDestination(source) || !isItemVisibleToFreePlan(source, auth, { byId: true })) throw new NotFoundError("Item not found");
   let survey: boolean;
   if (typeof source.taskId === "string" && source.taskId) {
     try {

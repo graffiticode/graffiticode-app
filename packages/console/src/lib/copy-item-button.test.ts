@@ -74,3 +74,30 @@ test("copyFailureMessage: only a respondent reason's own message is shown", () =
   assert.equal(copyFailureMessage(gqlError("Failed to create item: ", { conflictReason: "respondent-copy-unsupported" })), COPY_FAILED);
   assert.equal(copyFailureMessage(undefined), COPY_FAILED);
 });
+
+// Review of 404c2039: the console privacy contract. graphql-request's ClientError carries the
+// request's variables (the item's chat transcript in `help`) in its message and its `request`.
+test("a failed copy logs only a fixed reason, never the error or the request's variables", async () => {
+  const { ClientError } = await import("graphql-request");
+  const SECRET = "I pick parks because my address is 12 Elm St";
+  const variables = { lang: "0182", taskId: "t1", help: JSON.stringify([{ role: "user", content: SECRET }]), sourceItemId: "item-a" };
+  const cases: Array<[any, string]> = [
+    [new ClientError({ errors: [{ message: `Failed to create item: ${REFUSAL}`, extensions: { conflictReason: "respondent-copy-unsupported" } }] as any, status: 200 }, { query: "mutation", variables }), "respondent-copy-unsupported"],
+    [new ClientError({ errors: [{ message: "Failed to create item: boom", extensions: { code: "internal" } }] as any, status: 200 }, { query: "mutation", variables }), "failed"],
+  ];
+  for (const [err, reason] of cases) {
+    assert.ok(String(err.message).includes(SECRET), "the raw error does carry the transcript");
+    const logged: unknown[][] = [];
+    const e = console.error;
+    console.error = (...args: unknown[]) => { logged.push(args); };
+    try {
+      const m = await mount(() => Promise.reject(err));
+      await m.click();
+      assert.ok(!(m.alert() ?? "").includes(SECRET));
+      await m.unmount();
+    } finally {
+      console.error = e;
+    }
+    assert.deepEqual(logged, [["Failed to copy item", { reason }]]);
+  }
+});

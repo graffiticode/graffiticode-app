@@ -16,3 +16,10 @@ export function copyFailureMessage(error: unknown): string {
   }
   return COPY_FAILED;
 }
+
+// A fixed, loggable code for a failed copy: a survey response's refusal reason, or "failed". Never
+// the error's message, request or response, which may hold the item's content.
+export function copyFailureReason(error: unknown): string {
+  const reason = (error as any)?.response?.errors?.[0]?.extensions?.conflictReason;
+  return typeof reason === "string" && /^respondent-[a-z-]+$/.test(reason) ? reason : "failed";
+}

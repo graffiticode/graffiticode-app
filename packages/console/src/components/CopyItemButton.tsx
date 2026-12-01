@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { DocumentDuplicateIcon } from '@heroicons/react/24/outline';
-import { copyFailureMessage } from '../lib/copy-feedback';
+import { copyFailureMessage, copyFailureReason } from '../lib/copy-feedback';
 
 // The menu's "Make a copy": runs the copy, and on a refusal or failure says so in the menu
 // (sanitized: lib/copy-feedback.ts) instead of only logging it.
@@ -22,7 +22,9 @@ export default function CopyItemButton({ onCopy, onCopied, disabled = false }: {
       if (newItem && newItem.id) onCopied();
       else setError(copyFailureMessage(null));
     } catch (err) {
-      console.error('Failed to copy item:', err);
+      // Never the error itself: a GraphQL client error carries the request's variables, which
+      // include the item's chat transcript. Only a fixed reason code.
+      console.error('Failed to copy item', { reason: copyFailureReason(err) });
       setError(copyFailureMessage(err));
     } finally {
       setIsCopying(false);

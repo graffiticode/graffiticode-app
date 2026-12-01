@@ -195,3 +195,27 @@ test("a Copy refusal reaches the menu with its reason: the GraphQL error carries
   // And a Copy not naming its source keeps the earlier refusal, with its reason too.
   assert.equal(errorOf(await copyMenu({ lang: "0182", taskId })).extensions?.conflictReason, "respondent-session-copy-unsupported");
 });
+
+// --- review regressions (404c2039) ---------------------------------------------------
+
+test("a source-named Copy whose source is missing or hidden is refused, never taken as ordinary", async () => {
+  // A hidden continuation destination, labelled as a survey.
+  await seedResponse("item-h");
+  await ref("alice", "item-h").update({ continuation: { state: "pending", opId: "op", namespace: "production" } });
+  const n = (await itemsOf("alice")).length;
+  for (const vars of [
+    { lang: "0182", sourceItemId: "item-gone" },
+    { lang: "0182", sourceItemId: "item-h" },
+    { lang: "0182", taskId: null, sourceItemId: "item-gone" },
+  ]) {
+    assert.match(errorOf(await copyMenu(vars)).message, /not found/i, JSON.stringify(vars));
+  }
+  assert.equal((await itemsOf("alice")).length, n);
+});
+
+test("another user's item, named as the source, is not found: nothing is created", async () => {
+  await h.db.doc(`users/${BOB}/items/item-b`).set({ id: "item-b", name: "bob's", lang: "0182", mark: 1, client: "console", created: 1, updated: 1, taskId: null, respondentSession: "item-b" });
+  const n = (await itemsOf("alice")).length;
+  assert.match(errorOf(await copyMenu({ lang: "0182", sourceItemId: "item-b" })).message, /not found/i);
+  assert.equal((await itemsOf("alice")).length, n);
+});
