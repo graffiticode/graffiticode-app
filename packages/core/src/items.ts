@@ -69,6 +69,32 @@ export function newItemDoc({ auth, id, lang, name, mark, help, isPublic, client,
   return item;
 }
 
+// The Copy menu's copy of `sourceItemId`, if that item is a survey response: a fresh copy
+// (respondent-copy.ts), or a refusal. Null for anything else, which is copied as before. Decided
+// from the caller's own item: its label, and its canonical task. A copy must carry the task the
+// menu saw (`taskId`); none, or another, is refused, as is a survey response with no program.
+async function copyIfSurveyResponse({ auth, sourceItemId, taskId, name }: { auth: AuthArg; sourceItemId: string; taskId?: string; name?: string }) {
+  const source = (await db().doc(`users/${auth.uid}/items/${sourceItemId}`).get()).data();
+  if (!source || isHiddenDestination(source) || !isItemVisibleToFreePlan(source, auth, { byId: true })) return null;
+  let survey: boolean;
+  if (typeof source.taskId === "string" && source.taskId) {
+    try {
+      await assertCopyAllowed({ label: source.lang, taskId: source.taskId, auth });
+      survey = false;
+    } catch (err) {
+      if (!(err instanceof RespondentSessionRefused) || err.reason !== "respondent-session-copy-unsupported") throw err;
+      survey = true;
+    }
+  } else {
+    survey = isRespondentBound(source.lang);
+  }
+  if (!survey) return null;
+  const copied = await copyRespondentItem({ auth, itemId: sourceItemId, name, expectedTaskId: typeof taskId === "string" && taskId ? taskId : null });
+  const created = await getItem({ auth, id: copied.id });
+  if (!created) throw new NotFoundError("Item not found");
+  return created;
+}
+
 export async function createItem({
   auth,
   lang,
@@ -115,22 +141,15 @@ export async function createItem({
     // program written before the item existed can't: a supplied task (the Copy menu) is a
     // copy, and copies aren't supported yet (respondent-session.ts). Decided by the task's own
     // language, not only the label it is given.
-    const suppliedTask = Boolean(taskId);
-    if (suppliedTask) {
-      try {
-        await assertCopyAllowed({ label: lang, taskId, auth });
-      } catch (err) {
-        // A survey response, copied from the Copy menu (RESPONDENT_SESSIONS on): a fresh copy of
-        // the caller's source item, with its own session and no answers. Anything else refused
-        // stays refused, as does a copy that doesn't name its source item.
-        if (!(err instanceof RespondentSessionRefused) || err.reason !== "respondent-session-copy-unsupported" ||
-          typeof sourceItemId !== "string" || !sourceItemId) throw err;
-        const copied = await copyRespondentItem({ auth, itemId: sourceItemId, name, expectedTaskId: taskId });
-        const created = await getItem({ auth, id: copied.id });
-        if (!created) throw new NotFoundError("Item not found");
-        return created;
-      }
+    // The Copy menu names the item it copies. A survey response's copy (RESPONDENT_SESSIONS on)
+    // is a fresh one made from that item, decided from the item itself before anything else can
+    // run (a template is never made in its place), and requires the task the menu saw.
+    if (typeof sourceItemId === "string" && sourceItemId && respondentSessionsEnabled()) {
+      const copied = await copyIfSurveyResponse({ auth, sourceItemId, taskId, name });
+      if (copied) return copied;
     }
+    const suppliedTask = Boolean(taskId);
+    if (suppliedTask) await assertCopyAllowed({ label: lang, taskId, auth });
 
     // Generate a unique ID for the item
     const itemRef = db().collection(`users/${auth.uid}/items`).doc();
@@ -264,6 +283,9 @@ export async function createItem({
     // first attempt's outcome as "wall" rather than "error".
     const wrapped = new Error(`Failed to create item: ${error.message}`);
     (wrapped as Error & { cause?: unknown }).cause = error;
+    // A survey response's refusal keeps its reason (extensions.conflictReason), so the Copy menu
+    // can tell it apart from a failure and show it.
+    if (error instanceof RespondentSessionRefused) (wrapped as Error & { extensions?: unknown }).extensions = error.extensions;
     throw wrapped;
   }
 }

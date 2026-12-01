@@ -115,11 +115,15 @@ const freshItem = ({ owner, id, source, name, code, taskId, now }: {
 // Copy: a fresh copy in the caller's own items, gated and counted as ordinary Copy is.
 export async function copyRespondentItem({ auth, itemId, name, expectedTaskId }: {
   auth: AuthArg; itemId: string; name?: string;
-  // The task the Copy menu saw on the item: the copy is refused if the item has moved on since.
-  expectedTaskId?: string;
+  // The task the Copy menu saw on the item (null: it saw none): the copy is refused if the item
+  // has moved on since, or if the menu saw no task.
+  expectedTaskId?: string | null;
 }) {
   const source = await readSource(auth, itemId);
-  if (expectedTaskId !== undefined && source.taskId !== expectedTaskId) throw unsupported("the item changed since it was shown");
+  if (expectedTaskId !== undefined) {
+    if (expectedTaskId === null) throw unsupported(typeof source.taskId === "string" && source.taskId ? "the copy didn't say which version to copy" : "it has no program");
+    if (source.taskId !== expectedTaskId) throw unsupported("the item changed since it was shown");
+  }
   await assertItemCreateAllowed(auth, source.lang);
   const ref = db().collection(`users/${auth.uid}/items`).doc();
   const { lang, code } = await reconstructFreshCopy({ auth, taskId: source.taskId, label: source.lang, newItemId: ref.id });

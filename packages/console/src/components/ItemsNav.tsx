@@ -2,13 +2,14 @@ import { Menu, Transition } from '@headlessui/react'
 import { Fragment, useEffect, useState, useRef, forwardRef, useImperativeHandle } from 'react';
 import { EllipsisVerticalIcon } from '@heroicons/react/16/solid';
 import { PlusIcon, ShareIcon, UserIcon } from '@heroicons/react/20/solid';
-import { DocumentDuplicateIcon, ArrowTopRightOnSquareIcon, ArrowPathIcon, PhotoIcon } from '@heroicons/react/24/outline';
+import { ArrowTopRightOnSquareIcon, ArrowPathIcon, PhotoIcon } from '@heroicons/react/24/outline';
 import MarkSelector, { marks } from './mark-selector';
 import { clientOptionForId } from './client-selector';
 import PublicToggle from './public-toggle';
 import ItemConnection, { ITEM_RUN_EVENT } from './ItemConnection';
 import { isConnectableLang } from '@graffiticode-app/core/lib/connectable';
 import ShareItemDialog from './ShareItemDialog';
+import CopyItemButton from './CopyItemButton';
 import CopyableId from './CopyableId';
 import { createItem, recompileItem } from '../utils/swr/fetchers';
 import { elideCompoundId } from '../utils';
@@ -38,7 +39,6 @@ function EllipsisMenu({ itemId, name, taskId, mark, isPublic, sharedWith = [], l
   const { user } = useGraffiticodeAuth();
   const [nameValue, setNameValue] = useState(name);
   const [showShareDialog, setShowShareDialog] = useState(false);
-  const [isCopying, setIsCopying] = useState(false);
   const [isRecompiling, setIsRecompiling] = useState(false);
   const [recompileMessage, setRecompileMessage] = useState(null);
   // Snapshot generation is tracked in a shared store keyed by item id, so the spinner survives
@@ -124,38 +124,19 @@ function EllipsisMenu({ itemId, name, taskId, mark, isPublic, sharedWith = [], l
     }
   };
 
-  // Handle copying the item
-  const handleCopyItem = async (e) => {
-    e.stopPropagation();
-    if (!user || isCopying) return;
-
-    setIsCopying(true);
-    try {
-      const newItem = await createItem({
-        user,
-        lang,
-        name: `Copy of ${name}`,
-        taskId,
-        mark,
-        help,
-        isPublic: false, // Don't copy public status
-        client: 'console',
-        // The item copied: a survey response's copy is made fresh from it, server side.
-        sourceItemId: itemId,
-      });
-
-      if (newItem && newItem.id) {
-        // Close the menu
-        onClose();
-        // Refresh the items list
-        onRefresh();
-      }
-    } catch (error) {
-      console.error('Failed to copy item:', error);
-    } finally {
-      setIsCopying(false);
-    }
-  };
+  // Copy the item (a survey response's copy is made fresh from it, server side). A refusal or a
+  // failure is shown in the menu by CopyItemButton.
+  const copyItem = () => createItem({
+    user,
+    lang,
+    name: `Copy of ${name}`,
+    taskId,
+    mark,
+    help,
+    isPublic: false, // Don't copy public status
+    client: 'console',
+    sourceItemId: itemId,
+  });
 
   // Generate (or refresh) this item's gallery thumbnail via the L0013 snap dialect. Runs in the
   // background (~10s); the shared job store drives the spinner here and on other surfaces.
@@ -330,14 +311,7 @@ function EllipsisMenu({ itemId, name, taskId, mark, isPublic, sharedWith = [], l
               )}
 
               <div className="mt-4 border-t pt-4">
-                <button
-                  onClick={handleCopyItem}
-                  disabled={isCopying}
-                  className="flex items-center w-full px-3 py-2 text-xs text-gray-700 hover:bg-gray-100 rounded-none disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  <DocumentDuplicateIcon className="h-4 w-4 mr-2" />
-                  <span>{isCopying ? 'Copying...' : 'Make a copy'}</span>
-                </button>
+                <CopyItemButton onCopy={copyItem} onCopied={() => { onClose(); onRefresh(); }} disabled={!user} />
                 {!isSnapLang && (
                   <button
                     onClick={handleGenerateThumbnail}

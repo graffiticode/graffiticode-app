@@ -163,3 +163,35 @@ test("flag off (the default): Copy and Share of a survey response behave as befo
   assert.match(s.help, /Shared by alice/);
   assert.equal(s.respondentSession, undefined);
 });
+
+// --- review regressions (ba36e5c4) ---------------------------------------------------
+
+test("a source-named Copy of a survey response never falls through to a template: no task, or no program, is refused", async () => {
+  await seedResponse("item-n");
+  // A source with no program at all, labelled as a survey.
+  await ref("alice", "item-0").set({ id: "item-0", name: "empty", lang: "0182", mark: 1, client: "console", created: 1, updated: 1, taskId: null, respondentSession: "item-0" });
+  const n = (await itemsOf("alice")).length;
+  const llmCalls = () => h.calls.filter(c => c.path.includes("messages")).length;
+  const llm = llmCalls();
+  for (const [vars, why] of [
+    [{ lang: "0182", sourceItemId: "item-n" }, /didn't say which version/],
+    [{ lang: "0182", taskId: null, sourceItemId: "item-n" }, /didn't say which version/],
+    [{ lang: "0182", sourceItemId: "item-0" }, /no program/],
+  ] as const) {
+    const err = errorOf(await copyMenu(vars));
+    assert.match(err.message, why, JSON.stringify(vars));
+    assert.equal(err.extensions?.conflictReason, "respondent-copy-unsupported", JSON.stringify(vars));
+  }
+  assert.equal((await itemsOf("alice")).length, n);
+  assert.equal(llmCalls(), llm);
+});
+
+test("a Copy refusal reaches the menu with its reason: the GraphQL error carries it", async () => {
+  const taskId = await seedResponse("item-a");
+  const other = h.addTask({ lang: "0182", code: await fold(ANSWERED, "item-before") });
+  const err = errorOf(await copyMenu({ lang: "0182", taskId: other, sourceItemId: "item-a" }));
+  assert.equal(err.extensions?.conflictReason, "respondent-copy-unsupported");
+  assert.match(err.message, /^Failed to create item: .*changed since it was shown/);
+  // And a Copy not naming its source keeps the earlier refusal, with its reason too.
+  assert.equal(errorOf(await copyMenu({ lang: "0182", taskId })).extensions?.conflictReason, "respondent-session-copy-unsupported");
+});
