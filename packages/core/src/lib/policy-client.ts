@@ -16,10 +16,16 @@ const POLICY_AUDIENCE = "urn:graffiticode:policy";
 export class PolicyError extends Error {
   status: number;
   reason?: string;
-  constructor(message: string, status: number, reason?: string) {
+  // Policy's public fields when its error body carried them (error handling
+  // 2b), unchecked here: ConnectionRefusedError keeps only valid ones.
+  category?: unknown;
+  recovery?: unknown;
+  constructor(message: string, status: number, reason?: string, fields: { category?: unknown; recovery?: unknown } = {}) {
     super(message);
     this.status = status;
     this.reason = reason;
+    this.category = fields.category;
+    this.recovery = fields.recovery;
   }
 }
 
@@ -112,7 +118,7 @@ async function call(method: string, path: string, userToken: string, body?: unkn
   if (!res.ok || json?.status !== "success") {
     // Only the reason travels back; policy never returns secrets or tokens in
     // an error, and this never logs a request body.
-    throw new PolicyError(`policy ${path} failed (${res.status})`, res.status, json?.error?.reason);
+    throw new PolicyError(`policy ${path} failed (${res.status})`, res.status, json?.error?.reason, { category: json?.error?.category, recovery: json?.error?.recovery });
   }
   return json.data;
 }

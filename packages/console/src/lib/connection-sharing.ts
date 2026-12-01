@@ -8,6 +8,7 @@
 // wait forever.
 import { createHash } from "crypto";
 import { coreConfig } from "@graffiticode-app/core/config";
+import { UnavailableError } from "@graffiticode-app/core/errors";
 
 // The installation's auth host, read at use time (core config).
 const AUTH_SERVICE_URL = () => coreConfig().authUrl;
@@ -29,12 +30,12 @@ export const isAccountId = (id: unknown): id is string =>
 // Whether an account with this ID exists. Throws when the auth service cannot
 // answer, so a share by ID fails visibly instead of granting to nobody.
 export async function accountExists(accountId: string): Promise<boolean> {
-  if (!INTERNAL_API_KEY) throw new Error("Account lookup is not configured on this server.");
+  if (!INTERNAL_API_KEY) throw new UnavailableError("Account lookup is not configured on this server.", { retry: false });
   const res = await fetch(
     `${AUTH_SERVICE_URL().replace(/\/$/, "")}/authenticate/ethereum/internal/exists/${normalizeAccountId(accountId)}`,
     { headers: { "X-Internal-API-Key": INTERNAL_API_KEY } },
   );
-  if (!res.ok) throw new Error("Could not look up that account right now. Try again.");
+  if (!res.ok) throw new UnavailableError("Could not look up that account right now. Try again.", { retry: true });
   const body = await res.json();
   return body?.status === "success" && body.data?.exists === true;
 }

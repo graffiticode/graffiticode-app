@@ -90,6 +90,8 @@ type BackendState = {
   compile: CompileResponder;
   command: CommandResponder;
   reconcile: ReconcileResponder;
+  policy: PolicyResponder | null;
+  accountLookup: AccountLookupResponder;
   connections: any[];
   tasks: Map<string, any>;
   // Holds each POST /task until it resolves (setTaskPostGate).
@@ -115,6 +117,11 @@ function fakeBackend(calls: Calls, state: BackendState) {
       const r = state.actAs({ identity: String(req.headers["x-caller-identity"] ?? ""), ...body });
       return sendJson(res, r.status, r.body);
     }
+    const exists = url.pathname.match(/^\/authenticate\/ethereum\/internal\/exists\/([^/]+)$/);
+    if (req.method === "GET" && exists) {
+      const r = state.accountLookup(decodeURIComponent(exists[1]));
+      return sendJson(res, r.status, r.body);
+    }
     if (req.method === "POST" && url.pathname === "/authenticate/api-key") {
       const token = String(body?.token ?? "");
       const uid = token === FREE_PLAN_KEY ? TRIAL_UID : token.startsWith("key:") ? token.slice(4) : null;
@@ -128,6 +135,10 @@ function fakeBackend(calls: Calls, state: BackendState) {
     }
     if (req.method === "GET" && url.pathname === "/v1/shared") {
       return sendJson(res, 200, { status: "success", data: [] });
+    }
+    if (state.policy && url.pathname.startsWith("/v1/")) {
+      const answer = state.policy({ method: String(req.method), path: url.pathname, body });
+      if (answer) return sendJson(res, answer.status, answer.body);
     }
     if (req.method === "POST" && url.pathname === "/v1/receipts/reconcile") {
       const r = await state.reconcile({ connectionId: body?.connectionId, idempotencyKey: body?.idempotencyKey });
@@ -202,6 +213,9 @@ export type LlmResponder = (req: { system?: string; messages: any[]; model: stri
 // connection (a body interrupted mid-stream).
 // `raw`: send this text as the whole body, as it is (a complete answer that
 // isn't JSON).
+export type AccountLookupResponder = (accountId: string) => { status: number; body: unknown };
+const defaultAccountLookup: AccountLookupResponder = () => ({ status: 200, body: { status: "success", data: { exists: false } } });
+export type PolicyResponder = (req: { method: string; path: string; body: any }) => { status: number; body: unknown } | undefined;
 export type DataResponder = (req: { id: string }) => { status: number; body: unknown; cutAfter?: string; raw?: string };
 
 function sseOf(text: string) {
@@ -236,6 +250,10 @@ export type Harness = {
   setCommand(fn: CommandResponder): void;
   setActAs(fn: ActAsResponder): void;
   setReconcile(fn: ReconcileResponder): void;
+  // Any other Policy connection route (create, rotate, share, …): the answer, or undefined for the default (no route).
+  setPolicy(fn: PolicyResponder | null): void;
+  // The auth service's account-exists lookup (sharing a connection by account ID). By default no account exists.
+  setAccountLookup(fn: AccountLookupResponder): void;
   setConnections(connections: any[]): void;
   addTask(task: { lang: string; code: unknown }): string;
   // While set, every POST /task waits on the gate before it is answered; null lets them through.
@@ -280,6 +298,8 @@ export async function start(): Promise<Harness> {
     compile: defaultCompile,
     command: defaultCommand,
     reconcile: defaultReconcile,
+    policy: null,
+    accountLookup: defaultAccountLookup,
     connections: [],
     tasks: new Map<string, any>(),
     llm: defaultLlm,
@@ -299,6 +319,8 @@ export async function start(): Promise<Harness> {
     // The trial account's uid, as production sets it: what the system-account checks key on.
     FREE_PLAN_UID: TRIAL_UID,
     INTERNAL_JOB_SECRET: JOB_SECRET,
+    // Connection sharing's account lookup (setAccountLookup); the scoped name, not INTERNAL_API_KEY.
+    AUTH_SERVICE_INTERNAL_API_KEY: "baseline-internal-key",
     ACT_AS_GRANT_SECRET: ACT_AS_SECRET,
     GENERATION_QUEUE_LOCAL: "1",
     GENERATION_JOB_URL: WORKER_URL,
@@ -408,6 +430,8 @@ export async function start(): Promise<Harness> {
     setCommand(fn) { state.command = fn; },
     setActAs(fn) { state.actAs = fn; },
     setReconcile(fn) { state.reconcile = fn; },
+    setPolicy(fn) { state.policy = fn; },
+    setAccountLookup(fn) { state.accountLookup = fn; },
     setConnections(connections) { state.connections = connections; },
     setTaskPostGate(gate) {
       state.taskPostGate = gate;
@@ -436,7 +460,7 @@ export async function start(): Promise<Harness> {
       llmRequests.length = 0;
       jobPayloads.length = 0;
       state.llm = defaultLlm; state.llmDelayMs = 0; state.data = defaultData; state.assetsDown.clear();
-      state.compile = defaultCompile; state.command = defaultCommand; state.reconcile = defaultReconcile; state.actAs = defaultActAs;
+      state.compile = defaultCompile; state.command = defaultCommand; state.reconcile = defaultReconcile; state.actAs = defaultActAs; state.policy = null; state.accountLookup = defaultAccountLookup;
       state.connections = [];
       delete process.env.POLICY_URL;
     },
