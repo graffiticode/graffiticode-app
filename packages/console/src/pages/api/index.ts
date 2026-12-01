@@ -1,4 +1,5 @@
 import { makeExecutableSchema } from "@graphql-tools/schema";
+import { AuthenticationError, ConnectionRefusedError, type ConnectionRequestKind, ForbiddenError, InvalidInputError, NotFoundError, requireFullAccount } from "@graffiticode-app/core/errors";
 import { describeReconcileRefusal, reconcileTarget } from "@graffiticode-app/core/lib/write-errors";
 import { generateCodeForRequest } from "@graffiticode-app/core/lib/code-generation/generate-for-request";
 import {
@@ -75,12 +76,14 @@ import { continuationClientFromEnv } from "@graffiticode-app/core/continuation-c
 import { withInstallation } from "../../lib/with-installation";
 
 // Policy errors surface as their reason only ("not-owner", "unavailable", …).
-async function viaPolicy<T>(fn: () => Promise<T>): Promise<T> {
+// `kind` says whether the request may change anything: a write whose outcome
+// is unknown is never offered a retry on its status alone (ConnectionRefusedError).
+async function viaPolicy<T>(kind: ConnectionRequestKind, fn: () => Promise<T>): Promise<T> {
   try {
     return await fn();
   } catch (err) {
     if (err instanceof PolicyError) {
-      throw new Error(`Connection request refused: ${err.reason ?? err.status}`);
+      throw new ConnectionRefusedError(`Connection request refused: ${err.reason ?? err.status}`, err, kind);
     }
     throw err;
   }
@@ -89,7 +92,7 @@ async function viaPolicy<T>(fn: () => Promise<T>): Promise<T> {
 // A grant's access from shareConnection/updateConnectionGrant args. Policy
 // checks the permissions against the connection's shareable functions.
 function grantAccess(args: any) {
-  if (!args.permissions?.length) throw new Error("Choose at least one function.");
+  if (!args.permissions?.length) throw new InvalidInputError("Choose at least one function.");
   return {
     permissions: args.permissions.map(({ lang, fn }) => ({ lang, fn })),
     expiresAt: args.expiresAt ?? null,
@@ -640,7 +643,7 @@ const resolvers = {
       if (ctx.freePlan) return [];
       const auth = await resolveAuth(ctx);
       await claimPendingShares(auth.token);
-      const [owned, shared] = await viaPolicy(() => Promise.all([
+      const [owned, shared] = await viaPolicy("read", () => Promise.all([
         listConnections(auth.token),
         listSharedConnections(auth.token),
       ]));
@@ -660,23 +663,23 @@ const resolvers = {
       if (ctx.freePlan) return [];
       const auth = await resolveAuth(ctx);
       await claimPendingShares(auth.token);
-      return await viaPolicy(() => listCurrentConnections({ auth }));
+      return await viaPolicy("read", () => listCurrentConnections({ auth }));
     },
     connectionGrants: async (_, args, ctx) => {
       if (ctx.freePlan) return [];
       const auth = await resolveAuth(ctx);
-      const grants = await viaPolicy(() => listConnectionGrants(auth.token, args.connectionId));
+      const grants = await viaPolicy("read", () => listConnectionGrants(auth.token, args.connectionId));
       return grants.map(g => ({ ...g, permissions: g.permissions ?? [], recipient: g.recipientLabel }));
     },
     shareableFunctions: async (_, args, ctx) => {
       if (ctx.freePlan) return [];
       const auth = await resolveAuth(ctx);
-      return await viaPolicy(() => listShareableFunctions(auth.token, args.connectionId));
+      return await viaPolicy("read", () => listShareableFunctions(auth.token, args.connectionId));
     },
     connectionFunctions: async (_, args, ctx) => {
       if (ctx.freePlan) return [];
       const auth = await resolveAuth(ctx);
-      return await viaPolicy(() => listConnectionFunctions(auth.token, args.connectionId));
+      return await viaPolicy("read", () => listConnectionFunctions(auth.token, args.connectionId));
     },
     data: async (_, args, ctx) => {
       const { id } = args;
@@ -773,7 +776,7 @@ const resolvers = {
       const auth = await resolveAuth(ctx);
       const item = await getItem({ auth, id });
       if (!item || !item.taskId) {
-        throw new Error("Item not found or has no associated task");
+        throw new NotFoundError("Item not found or has no associated task");
       }
       const data = await getData({ authToken: auth.token, id: item.taskId });
       return JSON.stringify(data);
@@ -866,43 +869,41 @@ const resolvers = {
       return await updateItem({ auth, id, name, taskId, mark, help, isPublic, client, upstreamLangs, source, label });
     },
     setCurrentConnection: async (_, args, ctx) => {
-      if (ctx.freePlan) throw new Error("Connections require a full account.");
+      requireFullAccount(ctx, "connections");
       const auth = await resolveAuth(ctx);
-      return await viaPolicy(() => setCurrentConnection({ auth, lang: args.lang, connectionId: args.connectionId ?? null }));
+      return await viaPolicy("write", () => setCurrentConnection({ auth, lang: args.lang, connectionId: args.connectionId ?? null }));
     },
     retryItemWrite: async (_, args, ctx) => {
-      if (ctx.freePlan) throw new Error("Connections require a full account.");
+      requireFullAccount(ctx, "connections");
       const auth = await resolveAuth(ctx);
-      return await viaPolicy(() => retryItemWrite({ auth, id: args.id }));
+      return await viaPolicy("write", () => retryItemWrite({ auth, id: args.id }));
     },
     reconcileItemWrite: async (_, args, ctx) => {
-      if (ctx.freePlan) throw new Error("Connections require a full account.");
+      requireFullAccount(ctx, "connections");
       const auth = await resolveAuth(ctx);
       try {
         return await reconcileItemWrite({ auth, id: args.id });
       } catch (err) {
         // A refusal says why in plain language, not as a reason code.
-        if (err instanceof PolicyError) throw new Error(describeReconcileRefusal(err.reason));
+        if (err instanceof PolicyError) throw new ConnectionRefusedError(describeReconcileRefusal(err.reason), err, "read");
         throw err;
       }
     },
     recompileItem: async (_, args, ctx) => {
       const auth = await resolveAuth(ctx);
-      return await viaPolicy(() => recompileItem({ auth, id: args.id }));
+      return await viaPolicy("write", () => recompileItem({ auth, id: args.id }));
     },
     republishItem: async (_, args, ctx) => {
-      if (ctx.freePlan) throw new Error("Connections require a full account.");
+      requireFullAccount(ctx, "connections");
       const auth = await resolveAuth(ctx);
-      return await viaPolicy(() => republishItem({ auth, id: args.id }));
+      return await viaPolicy("write", () => republishItem({ auth, id: args.id }));
     },
     shareItem: async (_, args, ctx) => {
-      if (ctx.freePlan) {
-        throw new Error("Sharing requires a full account.");
-      }
+      requireFullAccount(ctx, "sharing");
       const { token } = ctx;
       const { itemId } = args;
       // An exact account ID: there is no account search (AT-02).
-      if (!isAccountId(args.targetUserId)) throw new Error("An account ID is 40 hexadecimal characters, with or without 0x.");
+      if (!isAccountId(args.targetUserId)) throw new InvalidInputError("An account ID is 40 hexadecimal characters, with or without 0x.");
       const targetUserId = normalizeAccountId(args.targetUserId);
       if (isSystemAccount(targetUserId)) return { success: false, message: "Target user not found", newItemId: null };
       const { uid, idToken } = await authenticate(token);
@@ -916,11 +917,11 @@ const resolvers = {
       let enteredInner = false;
       try {
         if (ctx.freePlan) {
-          throw new Error("Claim requires a real account, not a free-plan session.");
+          throw new ForbiddenError("Claim requires a real account, not a free-plan session.");
         }
         const { token } = ctx;
         if (!token) {
-          throw new Error("Authentication required.");
+          throw new AuthenticationError("Authentication required.");
         }
         const { uid, idToken } = await authenticate(token);
 
@@ -928,7 +929,7 @@ const resolvers = {
         try {
           payload = await verifyClaimToken(args.token);
         } catch (err: any) {
-          throw new Error(`Invalid or expired claim link: ${err?.message || "verification failed"}`);
+          throw new ForbiddenError(`Invalid or expired claim link: ${err?.message || "verification failed"}`);
         }
         sessionNamespace = payload.sessionNamespace;
 
@@ -952,8 +953,8 @@ const resolvers = {
       }
     },
     claimSurveyResponses: async (_, args, ctx) => {
-      if (ctx.freePlan) throw new Error("Claim requires a real account, not a free-plan session.");
-      if (!ctx.token) throw new Error("Authentication required.");
+      if (ctx.freePlan) throw new ForbiddenError("Claim requires a real account, not a free-plan session.");
+      if (!ctx.token) throw new AuthenticationError("Authentication required.");
       const { uid, idToken } = await authenticate(ctx.token);
       // The local gates first: a disabled action needs no other credential.
       const client = continuationClientFromEnv();
@@ -967,10 +968,10 @@ const resolvers = {
       });
     },
     transferSurveyResponse: async (_, args, ctx) => {
-      if (ctx.freePlan) throw new Error("Transfers require a full account.");
-      if (!ctx.token) throw new Error("Authentication required.");
+      if (ctx.freePlan) throw new ForbiddenError("Transfers require a full account.");
+      if (!ctx.token) throw new AuthenticationError("Authentication required.");
       // An exact account ID: there is no account search (AT-02).
-      if (!isAccountId(args.recipientId)) throw new Error("An account ID is 40 hexadecimal characters, with or without 0x.");
+      if (!isAccountId(args.recipientId)) throw new InvalidInputError("An account ID is 40 hexadecimal characters, with or without 0x.");
       const recipientUid = normalizeAccountId(args.recipientId);
       if (isSystemAccount(recipientUid)) return { status: "refused", reason: "recipient-unsupported" };
       const { uid, idToken } = await authenticate(ctx.token);
@@ -985,39 +986,39 @@ const resolvers = {
       });
     },
     createConnection: async (_, args, ctx) => {
-      if (ctx.freePlan) throw new Error("Connections require a full account.");
+      requireFullAccount(ctx, "connections");
       const auth = await resolveAuth(ctx);
-      return await viaPolicy(() => createConnection(auth.token, {
+      return await viaPolicy("write", () => createConnection(auth.token, {
         backend: args.backend, label: args.label, key: args.key, secret: args.secret,
       }));
     },
     rotateConnection: async (_, args, ctx) => {
-      if (ctx.freePlan) throw new Error("Connections require a full account.");
+      requireFullAccount(ctx, "connections");
       const auth = await resolveAuth(ctx);
-      await viaPolicy(() => rotateConnection(auth.token, args.connectionId, { key: args.key, secret: args.secret }));
+      await viaPolicy("write", () => rotateConnection(auth.token, args.connectionId, { key: args.key, secret: args.secret }));
       return true;
     },
     disableConnection: async (_, args, ctx) => {
-      if (ctx.freePlan) throw new Error("Connections require a full account.");
+      requireFullAccount(ctx, "connections");
       const auth = await resolveAuth(ctx);
-      await viaPolicy(() => disableConnection(auth.token, args.connectionId));
+      await viaPolicy("write", () => disableConnection(auth.token, args.connectionId));
       return true;
     },
     shareConnection: async (_, args, ctx) => {
-      if (ctx.freePlan) throw new Error("Connections require a full account.");
+      requireFullAccount(ctx, "connections");
       const byEmail = typeof args.email === "string" && args.email.trim() !== "";
       const byAccount = typeof args.accountId === "string" && args.accountId.trim() !== "";
-      if (byEmail === byAccount) throw new Error("Enter an email address or an account ID.");
-      if (byEmail && !isEmail(args.email)) throw new Error("Enter a valid email address.");
-      if (byAccount && !isAccountId(args.accountId)) throw new Error("An account ID is 40 hexadecimal characters, with or without 0x.");
+      if (byEmail === byAccount) throw new InvalidInputError("Enter an email address or an account ID.");
+      if (byEmail && !isEmail(args.email)) throw new InvalidInputError("Enter a valid email address.");
+      if (byAccount && !isAccountId(args.accountId)) throw new InvalidInputError("An account ID is 40 hexadecimal characters, with or without 0x.");
       const access = grantAccess(args);
       const auth = await resolveAuth(ctx);
       if (byAccount) {
         const recipientUid = normalizeAccountId(args.accountId);
-        if (recipientUid === auth.uid) throw new Error("You already own this connection.");
-        if (isSystemAccount(recipientUid) || !(await accountExists(recipientUid))) throw new Error("No account has that ID.");
+        if (recipientUid === auth.uid) throw new InvalidInputError("You already own this connection.");
+        if (isSystemAccount(recipientUid) || !(await accountExists(recipientUid))) throw new NotFoundError("No account has that ID.");
         const recipientLabel = (await profileName(recipientUid)) || accountLabel(recipientUid);
-        await viaPolicy(() => shareConnection(auth.token, args.connectionId, {
+        await viaPolicy("write", () => shareConnection(auth.token, args.connectionId, {
           recipientUid,
           recipientLabel,
           ...access,
@@ -1026,39 +1027,39 @@ const resolvers = {
       }
       // Always pending, whether or not an account has this email (AT-02).
       const pending = emailShare(args.email, await verifiedEmailHashes(auth.token));
-      await viaPolicy(() => shareConnection(auth.token, args.connectionId, { ...pending, ...access }));
+      await viaPolicy("write", () => shareConnection(auth.token, args.connectionId, { ...pending, ...access }));
       return true;
     },
     updateConnectionGrant: async (_, args, ctx) => {
-      if (ctx.freePlan) throw new Error("Connections require a full account.");
+      requireFullAccount(ctx, "connections");
       const access = grantAccess(args);
       const auth = await resolveAuth(ctx);
-      await viaPolicy(() => updateConnectionGrant(auth.token, args.connectionId, args.grantId, access));
+      await viaPolicy("write", () => updateConnectionGrant(auth.token, args.connectionId, args.grantId, access));
       return true;
     },
     revokeConnectionGrant: async (_, args, ctx) => {
-      if (ctx.freePlan) throw new Error("Connections require a full account.");
+      requireFullAccount(ctx, "connections");
       const auth = await resolveAuth(ctx);
-      await viaPolicy(() => revokeConnectionGrant(auth.token, args.connectionId, args.grantId));
+      await viaPolicy("write", () => revokeConnectionGrant(auth.token, args.connectionId, args.grantId));
       return true;
     },
     setOwnerPermissions: async (_, args, ctx) => {
-      if (ctx.freePlan) throw new Error("Connections require a full account.");
+      requireFullAccount(ctx, "connections");
       const auth = await resolveAuth(ctx);
       const permissions = Array.isArray(args.permissions) ? args.permissions.map(({ lang, fn }) => ({ lang, fn })) : null;
-      await viaPolicy(() => setOwnerPermissions(auth.token, args.connectionId, permissions));
+      await viaPolicy("write", () => setOwnerPermissions(auth.token, args.connectionId, permissions));
       return true;
     },
     leaveSharedConnection: async (_, args, ctx) => {
-      if (ctx.freePlan) throw new Error("Connections require a full account.");
+      requireFullAccount(ctx, "connections");
       const auth = await resolveAuth(ctx);
-      await viaPolicy(() => leaveSharedConnection(auth.token, args.connectionId));
+      await viaPolicy("write", () => leaveSharedConnection(auth.token, args.connectionId));
       return true;
     },
     deleteConnection: async (_, args, ctx) => {
-      if (ctx.freePlan) throw new Error("Connections require a full account.");
+      requireFullAccount(ctx, "connections");
       const auth = await resolveAuth(ctx);
-      await viaPolicy(() => deleteConnection(auth.token, args.connectionId));
+      await viaPolicy("write", () => deleteConnection(auth.token, args.connectionId));
       return true;
     },
   },

@@ -6,7 +6,7 @@
 // public fields beside it (lib/public-error.ts errorExtensions). graphql-js
 // copies an error's own extensions into the response, so a GraphQL caller
 // gets them where it got none before; nothing else about the error changes.
-import { errorExtensions } from "./lib/public-error.js";
+import { NO_RECOVERY, categoryForStatus, categoryOf, errorExtensions, isReason, recoveryOf, type Recovery } from "./lib/public-error.js";
 
 export class ForbiddenError extends Error {
   readonly code = "forbidden";
@@ -51,5 +51,74 @@ export class ConflictError extends Error {
     this.reason = reason;
     // The item's state changes back (a generation finishes): read it again.
     this.extensions = { ...errorExtensions({ code: "conflict", category: "conflict", recovery: { action: "read-existing", operation: null } }), conflictReason: reason };
+  }
+}
+
+// Error handling, follow-up app#146: the console's own early rejections, with
+// the same extensions as the errors above. Their messages are the ones the
+// console has always shown.
+
+// A request whose arguments can't be used as given (a malformed account ID,
+// no function chosen). Resending it unchanged fails the same way.
+export class InvalidInputError extends Error {
+  readonly code = "invalid_input";
+  readonly extensions = errorExtensions({ code: "invalid_input", category: "malformed" });
+  constructor(message: string) {
+    super(message);
+    this.name = "InvalidInputError";
+  }
+}
+
+// A request with no credentials where one is required: sign in, then retry.
+export class AuthenticationError extends Error {
+  readonly code = "unauthenticated";
+  readonly extensions = errorExtensions({ code: "unauthenticated", category: "authentication", recovery: { action: "reauthenticate", operation: null } });
+  constructor(message: string) {
+    super(message);
+    this.name = "AuthenticationError";
+  }
+}
+
+// Policy refused or couldn't answer a connection request. The message is the
+// console's; the reason, category and recovery are Policy's when it sent them
+// (2b). Without a recovery from Policy, what the caller may do follows from
+// what may have happened and what the request was (review of app#161):
+// - never sent: the same request may be sent again;
+// - refused (4xx): nothing was done; sign in again after a 401, wait and
+//   retry after a 429, otherwise it's final;
+// - unknown (a 5xx, an unreadable answer): a read may be retried, but a write
+//   may have been made, and repeating it could make it twice (creating a
+//   connection takes no idempotency key), so look at the current state first.
+// A category alone never grants a retry.
+export type ConnectionRequestKind = "read" | "write";
+export class ConnectionRefusedError extends Error {
+  readonly code = "connection_refused";
+  readonly reason: string | null;
+  readonly extensions: Record<string, unknown>;
+  constructor(message: string, refusal: { status: number; reason?: string | null; category?: unknown; recovery?: unknown; outcome?: "not-sent" | "refused" | "unknown" }, kind: ConnectionRequestKind) {
+    super(message);
+    this.name = "ConnectionRefusedError";
+    const category = categoryOf(refusal.category) ?? categoryForStatus(refusal.status);
+    const outcome = refusal.outcome ?? "unknown";
+    const retry: Recovery = { action: "retry-same-key", operation: null };
+    const fallback: Recovery =
+      outcome === "not-sent" ? retry
+        : outcome === "refused" ? (refusal.status === 401 ? { action: "reauthenticate", operation: null } : refusal.status === 429 ? retry : NO_RECOVERY)
+          : kind === "read" ? retry : { action: "read-existing", operation: null };
+    this.reason = isReason(refusal.reason) ? refusal.reason : null;
+    this.extensions = errorExtensions({ code: "connection_refused", reason: this.reason, category, recovery: recoveryOf(refusal.recovery) ?? fallback });
+  }
+}
+
+// A service this request needs didn't answer, or isn't set up here. Retry is
+// offered only where trying again can help (`retry`); a missing setup is
+// final until the server is configured.
+export class UnavailableError extends Error {
+  readonly code = "unavailable";
+  readonly extensions: Record<string, unknown>;
+  constructor(message: string, { retry }: { retry: boolean }) {
+    super(message);
+    this.name = "UnavailableError";
+    this.extensions = errorExtensions({ code: "unavailable", category: "unavailable", recovery: retry ? { action: "retry-same-key", operation: null } : NO_RECOVERY });
   }
 }
