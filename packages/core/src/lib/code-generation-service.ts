@@ -893,6 +893,19 @@ async function verifyCode(code, authToken, lang, rid = null, isPublic = false) {
     // reason and recovery (an HTTP 401 token-expired says reauthenticate),
     // and no answer at all is an outage. Neither is the program's to repair.
     const answered = await getDataForVerification({ authToken, id });
+    // Headers but no complete body: the answer was lost on the way, as a
+    // lost compile answer is (compile-response-lost, retryable), whatever its
+    // status said.
+    if (answered.bodyLost) {
+      return {
+        status: "error",
+        error: { message: "The language service's answer was cut off.", statusCode: answered.status },
+        errors: [],
+        data: null,
+        responseLost: true,
+        origin: "request",
+      };
+    }
     const compileResponse = answered.status === 200 && answered.body && typeof answered.body === "object" ? answered.body.data : null;
     if (!compileResponse || typeof compileResponse !== "object") {
       const error = answered.body?.error && typeof answered.body.error === "object" ? answered.body.error : {};

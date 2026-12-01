@@ -98,6 +98,16 @@ test("an HTTP 401 token-expired is recorded as itself: reauthenticate, not a ret
     { code: "token-expired", retryable: false, recovery: { action: "reauthenticate", operation: null }, message: "the token has expired" });
 });
 
+// Review of #151 (round 2): a connection that ends mid-body is a lost answer,
+// retryable, never a permanent failure.
+test("a 200 whose body is cut off mid-stream: no repair, and it fails retryably as a lost answer", async () => {
+  const { calls, item } = await run(() => ({ status: 200, body: null, cutAfter: '{"status":"success","data":{"data":null,"err' }));
+  assert.equal(calls, clean);
+  assert.equal(item.generationStatus, "failed");
+  assert.deepEqual({ code: item.generationFailure?.code, retryable: item.generationFailure?.retryable, recovery: item.generationFailure?.recovery },
+    { code: "compile-response-lost", retryable: true, recovery: { action: "none", operation: null } });
+});
+
 // Review of #151 (4): the failure is the one that stopped repair, not the
 // first structured diagnostic.
 test("mixed diagnostics record the blocking one, not a source error before it", async () => {

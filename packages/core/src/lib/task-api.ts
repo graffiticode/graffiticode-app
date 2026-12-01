@@ -157,17 +157,23 @@ export async function recompileTask({ authToken, id }: { authToken: string; id: 
 // A compile as code generation's verification reads it (error handling 3e):
 // the HTTP status and the body, whatever the status, so a refusal keeps its
 // status, reason and recovery instead of reading as no answer (getData
-// returns nothing for any non-200). `body` is null when there was no answer
-// or it wasn't JSON.
-export async function getDataForVerification({ authToken, id }: { authToken: string; id: string }): Promise<{ status: number; body: any }> {
+// returns nothing for any non-200). `body` is null when there was no answer.
+// `bodyLost`: the headers arrived but the body didn't (the connection ended
+// mid-body, or what arrived wasn't the JSON the api always sends): the answer
+// was lost, never taken as an empty one (review of #151).
+export async function getDataForVerification({ authToken, id }: { authToken: string; id: string }): Promise<{ status: number; body: any; bodyLost?: true }> {
+  let res: Response;
   try {
-    const res = await fetch(`${getBaseUrlForApi()}/data?id=${encodeURIComponent(id)}&access_token=${encodeURIComponent(authToken)}`);
-    let body: any = null;
-    try { body = await res.json(); } catch { body = null; }
-    return { status: res.status, body };
+    res = await fetch(`${getBaseUrlForApi()}/data?id=${encodeURIComponent(id)}&access_token=${encodeURIComponent(authToken)}`);
   } catch (x) {
     console.log("getDataForVerification()", "ERROR", (x as Error)?.message ?? x);
     return { status: 0, body: null };
+  }
+  try {
+    return { status: res.status, body: await res.json() };
+  } catch (x) {
+    console.log("getDataForVerification()", "body lost", res.status, (x as Error)?.message ?? x);
+    return { status: res.status, body: null, bodyLost: true };
   }
 }
 
