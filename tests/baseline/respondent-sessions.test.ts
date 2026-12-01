@@ -203,17 +203,19 @@ test("the commit decides from what its transaction reads: a session established 
   assert.deepEqual(sessionsOf(q.code), ["item-Q"]);
 });
 
-test("Copy, Share and claim of a respondent-bound item are refused; nothing is created", async () => {
+test("Copy without its source item, and claim, of a respondent-bound item are refused; Share makes a fresh copy", async () => {
   await seed("alice", "item-C", { src: PROGRAM, foldWith: "item-C", respondentSession: "item-C" });
   await h.db.doc("users/bob").set({ name: "bob" });
-  // The Copy menu: a new item from the same task.
+  // A new item from the same task, not naming its source item (the Copy menu names it:
+  // respondent-copy-wiring.test.ts).
   const { taskId } = await seed("alice", "item-C2", { src: PROGRAM, foldWith: "item-C2", respondentSession: "item-C2" });
   await assert.rejects(core.createItem({ auth: alice, lang: "0182", taskId, help: "[]" }), /copied, shared or claimed/);
-  // Share.
+  // Share: a fresh copy for bob, never the source's session or answers.
   const shared = await core.shareItem({ auth: alice, itemId: "item-C", targetUserId: "bob" });
-  assert.equal(shared.success, false);
-  assert.match(shared.message, /copied, shared or claimed/);
-  assert.equal((await h.db.collection("users/bob/items").get()).size, 0);
+  assert.equal(shared.success, true, shared.message);
+  const copy = (await h.db.doc(`users/bob/items/${shared.newItemId}`).get()).data();
+  assert.equal(copy.respondentSession, shared.newItemId);
+  assert.deepEqual(sessionsOf(copy.code), [shared.newItemId]);
   // Claim: a workspace holding a survey is refused whole, before anything is copied, so the
   // existing claim page shows the refusal rather than "Nothing to claim".
   const trial = { uid: TRIAL_UID, token: userToken(TRIAL_UID) };

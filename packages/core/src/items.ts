@@ -21,7 +21,8 @@ import type { AuthArg } from "./types.js";
 import { defaultVersionSource, normalizeVersionSource, recordVersion } from "./versions.js";
 import type { VersionSource } from "./versions.js";
 import { itemConnectionFields, writeThroughCurrentConnection } from "./writes.js";
-import { ConflictError, requireFullAccount } from "./errors.js";
+import { ConflictError, NotFoundError, requireFullAccount } from "./errors.js";
+import { copyRespondentItem, shareRespondentItem } from "./respondent-copy.js";
 import { randomUUID } from "crypto";
 import { assertNoActiveGeneration, effectiveProtocol } from "./generation-protocol.js";
 import { connectionIntent, processEffectsFor, recordConnectionWrite } from "./effects.js";
@@ -68,6 +69,34 @@ export function newItemDoc({ auth, id, lang, name, mark, help, isPublic, client,
   return item;
 }
 
+// The Copy menu's copy of `sourceItemId`, if that item is a survey response: a fresh copy
+// (respondent-copy.ts), or a refusal. Null only once the item is established to be ordinary, which
+// is then copied as before. Decided from the caller's own item: its label, and its canonical
+// task. A source that isn't available (missing, hidden, not the caller's to see) is refused, never
+// taken as ordinary. A copy must carry the task the menu saw (`taskId`); none, or another, is
+// refused, as is a survey response with no program.
+async function copyIfSurveyResponse({ auth, sourceItemId, taskId, name }: { auth: AuthArg; sourceItemId: string; taskId?: string; name?: string }) {
+  const source = (await db().doc(`users/${auth.uid}/items/${sourceItemId}`).get()).data();
+  if (!source || isHiddenDestination(source) || !isItemVisibleToFreePlan(source, auth, { byId: true })) throw new NotFoundError("Item not found");
+  let survey: boolean;
+  if (typeof source.taskId === "string" && source.taskId) {
+    try {
+      await assertCopyAllowed({ label: source.lang, taskId: source.taskId, auth });
+      survey = false;
+    } catch (err) {
+      if (!(err instanceof RespondentSessionRefused) || err.reason !== "respondent-session-copy-unsupported") throw err;
+      survey = true;
+    }
+  } else {
+    survey = isRespondentBound(source.lang);
+  }
+  if (!survey) return null;
+  const copied = await copyRespondentItem({ auth, itemId: sourceItemId, name, expectedTaskId: typeof taskId === "string" && taskId ? taskId : null });
+  const created = await getItem({ auth, id: copied.id });
+  if (!created) throw new NotFoundError("Item not found");
+  return created;
+}
+
 export async function createItem({
   auth,
   lang,
@@ -80,11 +109,15 @@ export async function createItem({
   upstreamLangs,
   source,
   label,
+  sourceItemId,
 }: {
   auth: AuthArg;
   lang: string;
   name?: string;
   taskId?: string;
+  // The caller's item being copied, when this is the Copy menu: a survey response's copy is a
+  // fresh one made from that item (respondent-copy.ts), never a copy of its program.
+  sourceItemId?: string;
   mark?: number;
   help?: string;
   isPublic?: boolean;
@@ -110,6 +143,13 @@ export async function createItem({
     // program written before the item existed can't: a supplied task (the Copy menu) is a
     // copy, and copies aren't supported yet (respondent-session.ts). Decided by the task's own
     // language, not only the label it is given.
+    // The Copy menu names the item it copies. A survey response's copy (RESPONDENT_SESSIONS on)
+    // is a fresh one made from that item, decided from the item itself before anything else can
+    // run (a template is never made in its place), and requires the task the menu saw.
+    if (typeof sourceItemId === "string" && sourceItemId && respondentSessionsEnabled()) {
+      const copied = await copyIfSurveyResponse({ auth, sourceItemId, taskId, name });
+      if (copied) return copied;
+    }
     const suppliedTask = Boolean(taskId);
     if (suppliedTask) await assertCopyAllowed({ label: lang, taskId, auth });
 
@@ -245,6 +285,9 @@ export async function createItem({
     // first attempt's outcome as "wall" rather than "error".
     const wrapped = new Error(`Failed to create item: ${error.message}`);
     (wrapped as Error & { cause?: unknown }).cause = error;
+    // A survey response's refusal keeps its reason (extensions.conflictReason), so the Copy menu
+    // can tell it apart from a failure and show it.
+    if (error instanceof RespondentSessionRefused) (wrapped as Error & { extensions?: unknown }).extensions = error.extensions;
     throw wrapped;
   }
 }
@@ -1038,13 +1081,21 @@ export async function shareItem({ auth, itemId, targetUserId }) {
     }
 
     const itemData = itemDoc.data();
-    // Sharing a respondent-bound item makes a new respondent, which needs a fresh response:
-    // not supported yet (respondent-session.ts). Nothing is created.
+    // Sharing a respondent-bound item makes a new respondent, which needs a fresh response.
     try {
       await assertCopyAllowed({ label: itemData.lang, taskId: itemData.taskId, code: itemData.code, auth });
     } catch (err) {
       if (!(err instanceof RespondentSessionRefused)) throw err;
-      return { success: false, message: err.message, newItemId: null };
+      if (err.reason !== "respondent-session-copy-unsupported") return { success: false, message: err.message, newItemId: null };
+      // A survey response (RESPONDENT_SESSIONS on): the recipient gets a fresh copy with its own
+      // session and no answers (respondent-copy.ts), or a refusal saying why; nothing else.
+      try {
+        const shared = await shareRespondentItem({ auth, itemId, targetUserId });
+        return { success: true, message: `Item shared successfully with ${targetUserId}`, newItemId: shared.id };
+      } catch (refused) {
+        if (refused instanceof RespondentSessionRefused || refused instanceof NotFoundError) return { success: false, message: refused.message, newItemId: null };
+        throw refused;
+      }
     }
 
     // Create a new item in the target user's collection with "(from <uid>)" suffix
