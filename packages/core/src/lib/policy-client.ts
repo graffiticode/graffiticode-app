@@ -13,6 +13,8 @@ import { GoogleAuth } from "google-auth-library";
 
 const POLICY_AUDIENCE = "urn:graffiticode:policy";
 
+export type PolicyOutcome = "not-sent" | "refused" | "unknown";
+
 export class PolicyError extends Error {
   status: number;
   reason?: string;
@@ -20,12 +22,19 @@ export class PolicyError extends Error {
   // 2b), unchecked here: ConnectionRefusedError keeps only valid ones.
   category?: unknown;
   recovery?: unknown;
-  constructor(message: string, status: number, reason?: string, fields: { category?: unknown; recovery?: unknown } = {}) {
+  // What may have happened (review of app#161): "not-sent", the request never
+  // left (no Policy configured, no identity token); "refused", Policy (or the
+  // front end before it) answered 4xx, so nothing was done; "unknown", a 5xx,
+  // an unreadable answer or a 2xx that isn't a success, so a write may have
+  // been made. Unknown unless shown otherwise.
+  outcome: PolicyOutcome;
+  constructor(message: string, status: number, reason?: string, fields: { category?: unknown; recovery?: unknown; outcome?: PolicyOutcome } = {}) {
     super(message);
     this.status = status;
     this.reason = reason;
     this.category = fields.category;
     this.recovery = fields.recovery;
+    this.outcome = fields.outcome ?? "unknown";
   }
 }
 
@@ -84,7 +93,7 @@ async function idToken(audience: string): Promise<string> {
   const headers = await client.getRequestHeaders();
   const value = headers.Authorization ?? headers.authorization;
   if (typeof value !== "string") {
-    throw new PolicyError("no service identity token", 503);
+    throw new PolicyError("no service identity token", 503, undefined, { outcome: "not-sent" });
   }
   return value.replace(/^Bearer\s+/, "");
 }
@@ -96,7 +105,7 @@ export function policyEnabled(): boolean {
 async function call(method: string, path: string, userToken: string, body?: unknown) {
   const policyUrl = process.env.POLICY_URL;
   if (!policyUrl) {
-    throw new PolicyError("connections are unavailable", 503, "unavailable");
+    throw new PolicyError("connections are unavailable", 503, "unavailable", { outcome: "not-sent" });
   }
   const [invoker, caller] = await Promise.all([idToken(policyUrl), idToken(POLICY_AUDIENCE)]);
   const res = await fetch(`${policyUrl}${path}`, {
@@ -118,7 +127,11 @@ async function call(method: string, path: string, userToken: string, body?: unkn
   if (!res.ok || json?.status !== "success") {
     // Only the reason travels back; policy never returns secrets or tokens in
     // an error, and this never logs a request body.
-    throw new PolicyError(`policy ${path} failed (${res.status})`, res.status, json?.error?.reason, { category: json?.error?.category, recovery: json?.error?.recovery });
+    throw new PolicyError(`policy ${path} failed (${res.status})`, res.status, json?.error?.reason, {
+      category: json?.error?.category,
+      recovery: json?.error?.recovery,
+      outcome: res.status >= 400 && res.status < 500 ? "refused" : "unknown",
+    });
   }
   return json.data;
 }

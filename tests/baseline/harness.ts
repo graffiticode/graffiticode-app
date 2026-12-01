@@ -138,6 +138,10 @@ function fakeBackend(calls: Calls, state: BackendState) {
     }
     if (state.policy && url.pathname.startsWith("/v1/")) {
       const answer = state.policy({ method: String(req.method), path: url.pathname, body });
+      if (answer && typeof answer.raw === "string") {
+        res.writeHead(answer.status, { "content-type": "application/json" });
+        return res.end(answer.raw);
+      }
       if (answer) return sendJson(res, answer.status, answer.body);
     }
     if (req.method === "POST" && url.pathname === "/v1/receipts/reconcile") {
@@ -215,7 +219,8 @@ export type LlmResponder = (req: { system?: string; messages: any[]; model: stri
 // isn't JSON).
 export type AccountLookupResponder = (accountId: string) => { status: number; body: unknown };
 const defaultAccountLookup: AccountLookupResponder = () => ({ status: 200, body: { status: "success", data: { exists: false } } });
-export type PolicyResponder = (req: { method: string; path: string; body: any }) => { status: number; body: unknown } | undefined;
+// `raw`: send this text as the whole body, as it is (an answer that isn't JSON).
+export type PolicyResponder = (req: { method: string; path: string; body: any }) => { status: number; body?: unknown; raw?: string } | undefined;
 export type DataResponder = (req: { id: string }) => { status: number; body: unknown; cutAfter?: string; raw?: string };
 
 function sseOf(text: string) {

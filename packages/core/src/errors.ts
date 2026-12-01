@@ -81,22 +81,32 @@ export class AuthenticationError extends Error {
 
 // Policy refused or couldn't answer a connection request. The message is the
 // console's; the reason, category and recovery are Policy's when it sent them
-// (2b), else from its status: an outage may be retried, an expired session
-// needs a new sign-in, anything else is final.
+// (2b). Without a recovery from Policy, what the caller may do follows from
+// what may have happened and what the request was (review of app#161):
+// - never sent: the same request may be sent again;
+// - refused (4xx): nothing was done; sign in again after a 401, wait and
+//   retry after a 429, otherwise it's final;
+// - unknown (a 5xx, an unreadable answer): a read may be retried, but a write
+//   may have been made, and repeating it could make it twice (creating a
+//   connection takes no idempotency key), so look at the current state first.
+// A category alone never grants a retry.
+export type ConnectionRequestKind = "read" | "write";
 export class ConnectionRefusedError extends Error {
   readonly code = "connection_refused";
   readonly reason: string | null;
   readonly extensions: Record<string, unknown>;
-  constructor(message: string, refusal: { status: number; reason?: string | null; category?: unknown; recovery?: unknown }) {
+  constructor(message: string, refusal: { status: number; reason?: string | null; category?: unknown; recovery?: unknown; outcome?: "not-sent" | "refused" | "unknown" }, kind: ConnectionRequestKind) {
     super(message);
     this.name = "ConnectionRefusedError";
     const category = categoryOf(refusal.category) ?? categoryForStatus(refusal.status);
-    const recovery = recoveryOf(refusal.recovery)
-      ?? (category === "unavailable" ? { action: "retry-same-key", operation: null }
-        : category === "authentication" ? { action: "reauthenticate", operation: null }
-          : NO_RECOVERY);
+    const outcome = refusal.outcome ?? "unknown";
+    const retry: Recovery = { action: "retry-same-key", operation: null };
+    const fallback: Recovery =
+      outcome === "not-sent" ? retry
+        : outcome === "refused" ? (refusal.status === 401 ? { action: "reauthenticate", operation: null } : refusal.status === 429 ? retry : NO_RECOVERY)
+          : kind === "read" ? retry : { action: "read-existing", operation: null };
     this.reason = isReason(refusal.reason) ? refusal.reason : null;
-    this.extensions = errorExtensions({ code: "connection_refused", reason: this.reason, category, recovery: recovery as Recovery });
+    this.extensions = errorExtensions({ code: "connection_refused", reason: this.reason, category, recovery: recoveryOf(refusal.recovery) ?? fallback });
   }
 }
 

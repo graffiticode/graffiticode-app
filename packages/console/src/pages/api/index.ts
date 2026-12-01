@@ -1,5 +1,5 @@
 import { makeExecutableSchema } from "@graphql-tools/schema";
-import { AuthenticationError, ConnectionRefusedError, ForbiddenError, InvalidInputError, NotFoundError, requireFullAccount } from "@graffiticode-app/core/errors";
+import { AuthenticationError, ConnectionRefusedError, type ConnectionRequestKind, ForbiddenError, InvalidInputError, NotFoundError, requireFullAccount } from "@graffiticode-app/core/errors";
 import { describeReconcileRefusal, reconcileTarget } from "@graffiticode-app/core/lib/write-errors";
 import { generateCodeForRequest } from "@graffiticode-app/core/lib/code-generation/generate-for-request";
 import {
@@ -76,12 +76,14 @@ import { continuationClientFromEnv } from "@graffiticode-app/core/continuation-c
 import { withInstallation } from "../../lib/with-installation";
 
 // Policy errors surface as their reason only ("not-owner", "unavailable", …).
-async function viaPolicy<T>(fn: () => Promise<T>): Promise<T> {
+// `kind` says whether the request may change anything: a write whose outcome
+// is unknown is never offered a retry on its status alone (ConnectionRefusedError).
+async function viaPolicy<T>(kind: ConnectionRequestKind, fn: () => Promise<T>): Promise<T> {
   try {
     return await fn();
   } catch (err) {
     if (err instanceof PolicyError) {
-      throw new ConnectionRefusedError(`Connection request refused: ${err.reason ?? err.status}`, err);
+      throw new ConnectionRefusedError(`Connection request refused: ${err.reason ?? err.status}`, err, kind);
     }
     throw err;
   }
@@ -632,7 +634,7 @@ const resolvers = {
       if (ctx.freePlan) return [];
       const auth = await resolveAuth(ctx);
       await claimPendingShares(auth.token);
-      const [owned, shared] = await viaPolicy(() => Promise.all([
+      const [owned, shared] = await viaPolicy("read", () => Promise.all([
         listConnections(auth.token),
         listSharedConnections(auth.token),
       ]));
@@ -652,23 +654,23 @@ const resolvers = {
       if (ctx.freePlan) return [];
       const auth = await resolveAuth(ctx);
       await claimPendingShares(auth.token);
-      return await viaPolicy(() => listCurrentConnections({ auth }));
+      return await viaPolicy("read", () => listCurrentConnections({ auth }));
     },
     connectionGrants: async (_, args, ctx) => {
       if (ctx.freePlan) return [];
       const auth = await resolveAuth(ctx);
-      const grants = await viaPolicy(() => listConnectionGrants(auth.token, args.connectionId));
+      const grants = await viaPolicy("read", () => listConnectionGrants(auth.token, args.connectionId));
       return grants.map(g => ({ ...g, permissions: g.permissions ?? [], recipient: g.recipientLabel }));
     },
     shareableFunctions: async (_, args, ctx) => {
       if (ctx.freePlan) return [];
       const auth = await resolveAuth(ctx);
-      return await viaPolicy(() => listShareableFunctions(auth.token, args.connectionId));
+      return await viaPolicy("read", () => listShareableFunctions(auth.token, args.connectionId));
     },
     connectionFunctions: async (_, args, ctx) => {
       if (ctx.freePlan) return [];
       const auth = await resolveAuth(ctx);
-      return await viaPolicy(() => listConnectionFunctions(auth.token, args.connectionId));
+      return await viaPolicy("read", () => listConnectionFunctions(auth.token, args.connectionId));
     },
     data: async (_, args, ctx) => {
       const { id } = args;
@@ -860,12 +862,12 @@ const resolvers = {
     setCurrentConnection: async (_, args, ctx) => {
       requireFullAccount(ctx, "connections");
       const auth = await resolveAuth(ctx);
-      return await viaPolicy(() => setCurrentConnection({ auth, lang: args.lang, connectionId: args.connectionId ?? null }));
+      return await viaPolicy("write", () => setCurrentConnection({ auth, lang: args.lang, connectionId: args.connectionId ?? null }));
     },
     retryItemWrite: async (_, args, ctx) => {
       requireFullAccount(ctx, "connections");
       const auth = await resolveAuth(ctx);
-      return await viaPolicy(() => retryItemWrite({ auth, id: args.id }));
+      return await viaPolicy("write", () => retryItemWrite({ auth, id: args.id }));
     },
     reconcileItemWrite: async (_, args, ctx) => {
       requireFullAccount(ctx, "connections");
@@ -874,18 +876,18 @@ const resolvers = {
         return await reconcileItemWrite({ auth, id: args.id });
       } catch (err) {
         // A refusal says why in plain language, not as a reason code.
-        if (err instanceof PolicyError) throw new ConnectionRefusedError(describeReconcileRefusal(err.reason), err);
+        if (err instanceof PolicyError) throw new ConnectionRefusedError(describeReconcileRefusal(err.reason), err, "read");
         throw err;
       }
     },
     recompileItem: async (_, args, ctx) => {
       const auth = await resolveAuth(ctx);
-      return await viaPolicy(() => recompileItem({ auth, id: args.id }));
+      return await viaPolicy("write", () => recompileItem({ auth, id: args.id }));
     },
     republishItem: async (_, args, ctx) => {
       requireFullAccount(ctx, "connections");
       const auth = await resolveAuth(ctx);
-      return await viaPolicy(() => republishItem({ auth, id: args.id }));
+      return await viaPolicy("write", () => republishItem({ auth, id: args.id }));
     },
     shareItem: async (_, args, ctx) => {
       requireFullAccount(ctx, "sharing");
@@ -977,20 +979,20 @@ const resolvers = {
     createConnection: async (_, args, ctx) => {
       requireFullAccount(ctx, "connections");
       const auth = await resolveAuth(ctx);
-      return await viaPolicy(() => createConnection(auth.token, {
+      return await viaPolicy("write", () => createConnection(auth.token, {
         backend: args.backend, label: args.label, key: args.key, secret: args.secret,
       }));
     },
     rotateConnection: async (_, args, ctx) => {
       requireFullAccount(ctx, "connections");
       const auth = await resolveAuth(ctx);
-      await viaPolicy(() => rotateConnection(auth.token, args.connectionId, { key: args.key, secret: args.secret }));
+      await viaPolicy("write", () => rotateConnection(auth.token, args.connectionId, { key: args.key, secret: args.secret }));
       return true;
     },
     disableConnection: async (_, args, ctx) => {
       requireFullAccount(ctx, "connections");
       const auth = await resolveAuth(ctx);
-      await viaPolicy(() => disableConnection(auth.token, args.connectionId));
+      await viaPolicy("write", () => disableConnection(auth.token, args.connectionId));
       return true;
     },
     shareConnection: async (_, args, ctx) => {
@@ -1007,7 +1009,7 @@ const resolvers = {
         if (recipientUid === auth.uid) throw new InvalidInputError("You already own this connection.");
         if (isSystemAccount(recipientUid) || !(await accountExists(recipientUid))) throw new NotFoundError("No account has that ID.");
         const recipientLabel = (await profileName(recipientUid)) || accountLabel(recipientUid);
-        await viaPolicy(() => shareConnection(auth.token, args.connectionId, {
+        await viaPolicy("write", () => shareConnection(auth.token, args.connectionId, {
           recipientUid,
           recipientLabel,
           ...access,
@@ -1016,39 +1018,39 @@ const resolvers = {
       }
       // Always pending, whether or not an account has this email (AT-02).
       const pending = emailShare(args.email, await verifiedEmailHashes(auth.token));
-      await viaPolicy(() => shareConnection(auth.token, args.connectionId, { ...pending, ...access }));
+      await viaPolicy("write", () => shareConnection(auth.token, args.connectionId, { ...pending, ...access }));
       return true;
     },
     updateConnectionGrant: async (_, args, ctx) => {
       requireFullAccount(ctx, "connections");
       const access = grantAccess(args);
       const auth = await resolveAuth(ctx);
-      await viaPolicy(() => updateConnectionGrant(auth.token, args.connectionId, args.grantId, access));
+      await viaPolicy("write", () => updateConnectionGrant(auth.token, args.connectionId, args.grantId, access));
       return true;
     },
     revokeConnectionGrant: async (_, args, ctx) => {
       requireFullAccount(ctx, "connections");
       const auth = await resolveAuth(ctx);
-      await viaPolicy(() => revokeConnectionGrant(auth.token, args.connectionId, args.grantId));
+      await viaPolicy("write", () => revokeConnectionGrant(auth.token, args.connectionId, args.grantId));
       return true;
     },
     setOwnerPermissions: async (_, args, ctx) => {
       requireFullAccount(ctx, "connections");
       const auth = await resolveAuth(ctx);
       const permissions = Array.isArray(args.permissions) ? args.permissions.map(({ lang, fn }) => ({ lang, fn })) : null;
-      await viaPolicy(() => setOwnerPermissions(auth.token, args.connectionId, permissions));
+      await viaPolicy("write", () => setOwnerPermissions(auth.token, args.connectionId, permissions));
       return true;
     },
     leaveSharedConnection: async (_, args, ctx) => {
       requireFullAccount(ctx, "connections");
       const auth = await resolveAuth(ctx);
-      await viaPolicy(() => leaveSharedConnection(auth.token, args.connectionId));
+      await viaPolicy("write", () => leaveSharedConnection(auth.token, args.connectionId));
       return true;
     },
     deleteConnection: async (_, args, ctx) => {
       requireFullAccount(ctx, "connections");
       const auth = await resolveAuth(ctx);
-      await viaPolicy(() => deleteConnection(auth.token, args.connectionId));
+      await viaPolicy("write", () => deleteConnection(auth.token, args.connectionId));
       return true;
     },
   },

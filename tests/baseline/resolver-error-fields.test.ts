@@ -103,18 +103,61 @@ test("a Policy refusal keeps its message and carries Policy's reason, category a
   });
 });
 
-test("a Policy outage with no fields is unavailable and may be retried; fields of the wrong shape are dropped", async () => {
+// Review of #161: without a recovery from Policy, what may be done again
+// follows from what may have happened and whether the request writes.
+const READ_GRANTS = `query($c:String!){ connectionGrants(connectionId:$c){ grantId } }`;
+const CHECK = { action: "read-existing", operation: null };
+const RETRY = { action: "retry-same-key", operation: null };
+
+test("an unreadable successful answer to a write: the outcome is unknown, so check before repeating, never retry", async () => {
+  let created = 0;
+  h.setPolicy(({ method, path }) => {
+    if (method === "POST" && path === "/v1/connections") { created++; return { status: 200, raw: "<html>ok</html>" }; }
+    return undefined;
+  });
+  const r = await refusal(CREATE_CONNECTION, {}, alice);
+  assert.equal(r.message, "Connection request refused: 200");
+  assert.deepEqual(r.extensions, fields("connection_refused", "unavailable", CHECK));
+  assert.equal(created, 1, "Policy received the write once");
+});
+
+test("a 5xx without recovery: a write may have been made (check first); a read may be retried", async () => {
   h.setPolicy(() => ({ status: 503, body: { status: "error", error: { message: "down" } } }));
   assert.deepEqual(await refusal(CREATE_CONNECTION, {}, alice), {
     message: "Connection request refused: 503",
-    extensions: fields("connection_refused", "unavailable", { action: "retry-same-key", operation: null }),
+    extensions: fields("connection_refused", "unavailable", CHECK),
   });
+  h.setPolicy(() => ({ status: 500, raw: "Internal Server Error" }));
+  assert.deepEqual((await refusal(CREATE_CONNECTION, {}, alice)).extensions, fields("connection_refused", "unavailable", CHECK));
+  assert.deepEqual((await refusal(READ_GRANTS, { c: "conn-1" }, alice)).extensions, fields("connection_refused", "unavailable", RETRY));
+  h.setPolicy(() => ({ status: 200, raw: "not json" }));
+  assert.deepEqual((await refusal(READ_GRANTS, { c: "conn-1" }, alice)).extensions, fields("connection_refused", "unavailable", RETRY));
+});
+
+test("a request that was never sent may be sent again, even a write", async () => {
+  h.disablePolicy();
+  assert.deepEqual(await refusal(CREATE_CONNECTION, {}, alice), {
+    message: "Connection request refused: unavailable",
+    extensions: fields("connection_refused", "unavailable", RETRY, "unavailable"),
+  });
+});
+
+test("a 4xx refusal did nothing: final, sign in again after a 401, retry after a 429; fields of the wrong shape are dropped", async () => {
+  h.setPolicy(() => ({ status: 403, body: { status: "error", error: { message: "no" } } }));
+  assert.deepEqual((await refusal(CREATE_CONNECTION, {}, alice)).extensions, fields("connection_refused", "permission"));
+  h.setPolicy(() => ({ status: 429, body: { status: "error", error: { message: "slow down" } } }));
+  assert.deepEqual((await refusal(CREATE_CONNECTION, {}, alice)).extensions, fields("connection_refused", "unavailable", RETRY));
   h.setPolicy(() => ({ status: 401, body: { status: "error", error: { reason: "Not A Reason!", category: "nonsense", recovery: { action: "explode" } } } }));
   assert.deepEqual(await refusal(CREATE_CONNECTION, {}, alice), {
     // The message is what it always was (it names whatever Policy sent); only the extensions check the fields.
     message: "Connection request refused: Not A Reason!",
     extensions: fields("connection_refused", "authentication", { action: "reauthenticate", operation: null }),
   });
+});
+
+test("Policy's own recovery, when it sends a valid one, decides even for a write", async () => {
+  h.setPolicy(() => ({ status: 503, body: { status: "error", error: { reason: "policy-unavailable", category: "unavailable", version: 1, recovery: RETRY } } }));
+  assert.deepEqual((await refusal(CREATE_CONNECTION, {}, alice)).extensions, fields("connection_refused", "unavailable", RETRY, "policy-unavailable"));
 });
 
 test("a refused reconciliation keeps its plain-language message and carries the refusal's fields", async () => {
