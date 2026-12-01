@@ -38,6 +38,16 @@ export type ContinuationOutcome =
 export type DriverHooks = { after?: (step: string, opId: string) => void | Promise<void> };
 
 const MAX_STEPS = 16;
+
+// Refusals of the CALLER, not of the operation: this service's identity or role, or the
+// respondent's credentials. They say nothing about whether the continuation can proceed, so
+// at any step they stop the run with the operation left as it is, resumable with valid
+// credentials; they never cancel it.
+export const CREDENTIAL_REFUSALS = new Set([
+  "respondent-credential-missing", "respondent-credential-invalid", "respondent-unattested", "workspace-unattested",
+  "claim-workspace-unattested", "claim-needs-user", "continuation-caller-invalid", "continuation-caller-not-allowed",
+  "continuation-role-not-allowed",
+]);
 const PERMANENT_CANCEL_REASONS = { C1: "allocation-refused", C2: "prepare-refused", C3: "finalize-refused" } as const;
 
 const refusedOutcome = (opId: string, namespace: string | null, reason: string): ContinuationOutcome => ({ outcome: "refused", opId, namespace, reason });
@@ -71,6 +81,7 @@ async function advance({ client, view: first, allocation, hooks, now }: {
     // Only the api's own permanent refusal (it answered, with a reason) decides anything here:
     // a local failure, such as an answer that couldn't be validated, may hide a committed step.
     if (!(err instanceof ContinuationCallError) || err.temporary || err.status === null) throw err;
+    if (CREDENTIAL_REFUSALS.has(err.reason)) throw err;
     if (err.reason === "operation-terminal") return refresh();
     if (cancelReason === null) throw err;
     refused ??= err.reason;
@@ -198,6 +209,17 @@ export async function principalsFor(action: Action, respondent: VerifiedResponde
   return { refused: "continuation-request-invalid" };
 }
 
+// What a continuation's request is built from: the source's session, the revision the api
+// expects, its content revision (the registered version) and the task C1's evidence is read
+// from. A session that isn't established is null (the continuation is refused before C0).
+export type FrozenSource = { session: string | null; expectedRevision: number | null; sourceVersion: number; taskId: string | null };
+
+export const frozenSourceOf = (itemId: string, x: any): FrozenSource => {
+  const session = typeof x?.[RESPONDENT_SESSION_FIELD] === "string" && x[RESPONDENT_SESSION_FIELD] ? x[RESPONDENT_SESSION_FIELD] : null;
+  const expectedRevision = session === null ? null : itemId === session && !x.continuedFrom ? 0 : (Number.isSafeInteger(x.continuedFrom?.revision) ? x.continuedFrom.revision : null);
+  return { session, expectedRevision, sourceVersion: sourceVersionOf(x) ?? -1, taskId: typeof x?.taskId === "string" && x.taskId ? x.taskId : null };
+};
+
 // Continue the response held in the source item under another owner.
 export async function runContinuation({
   client,
@@ -209,7 +231,11 @@ export async function runContinuation({
   readTask,
   hooks = {},
   now = Date.now,
+  frozen,
 }: {
+  // The source's input as recorded earlier (continuation-claims.ts): used instead of reading the
+  // source now, so every retry makes the same request.
+  frozen?: FrozenSource;
   client: ContinuationClient;
   opId: string;
   // Where the source item lives (users/<uid>/items/<itemId>).
@@ -233,16 +259,26 @@ export async function runContinuation({
   // The source item is the source principal's.
   if (sourcePrincipal.uid !== source?.uid || typeof source.itemId !== "string" || !source.itemId) return refusedOutcome(opId, null, "not-respondent");
 
-  // The request, from the source as it now reads. A replay rebuilds the same request, so the
-  // digest is the same, unless the source changed since (a mismatch: nothing is done).
-  const x = (await db().doc(`users/${source.uid}/items/${source.itemId}`).get()).data();
-  if (!x) return refusedOutcome(opId, null, "unknown-item");
-  const S = x[RESPONDENT_SESSION_FIELD];
+  // The request: from the input recorded for it (`frozen`, a parent claim's registration), or
+  // from the source as it now reads. Either way a replay rebuilds the same request, so the
+  // digest is the same; with a live read, a source that changed since is a mismatch (nothing
+  // is done), and with frozen input C1 refuses the changed source and the operation is
+  // cancelled cleanly.
+  let input: FrozenSource;
+  if (frozen) {
+    input = frozen;
+  } else {
+    const x = (await db().doc(`users/${source.uid}/items/${source.itemId}`).get()).data();
+    if (!x) return refusedOutcome(opId, null, "unknown-item");
+    input = frozenSourceOf(source.itemId, x);
+  }
+  const S = input.session;
   if (typeof S !== "string" || !S) return refusedOutcome(opId, null, "not-session-source");
-  const expectedRevision = source.itemId === S && !x.continuedFrom ? 0 : x.continuedFrom?.revision;
-  if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) return refusedOutcome(opId, null, "not-session-source");
-  const sourceVersion = sourceVersionOf(x);
-  if (sourceVersion === null) return refusedOutcome(opId, null, "source-version-unavailable");
+  const expectedRevision = input.expectedRevision;
+  if (!Number.isSafeInteger(expectedRevision) || (expectedRevision as number) < 0) return refusedOutcome(opId, null, "not-session-source");
+  const sourceVersion = input.sourceVersion;
+  if (!Number.isSafeInteger(sourceVersion) || sourceVersion < 0) return refusedOutcome(opId, null, "source-version-unavailable");
+  if (typeof input.taskId !== "string" || !input.taskId) return refusedOutcome(opId, null, "no-program");
 
   let view: OperationView;
   try {
@@ -251,7 +287,7 @@ export async function runContinuation({
       session: S,
       source: source.itemId,
       sourceVersion,
-      expectedRevision,
+      expectedRevision: expectedRevision as number,
       proof,
       ...(proof.kind === "transfer" ? { recipient: destPrincipal } : {}),
     }, respondent);
@@ -266,7 +302,7 @@ export async function runContinuation({
   let evidence: TaskHead | null = null;
   if (view.state === "registered" && !(await readConsoleOp(view.namespace as any, opId))) {
     try {
-      evidence = typeof x.taskId === "string" && x.taskId ? await readTask(x.taskId) : null;
+      evidence = await readTask(input.taskId);
     } catch (err: any) {
       throw new ContinuationCallError("continuation-evidence-unavailable", { temporary: true, message: String(err?.message ?? err) });
     }

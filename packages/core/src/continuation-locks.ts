@@ -38,6 +38,14 @@ export type ItemLock = { state: ItemLockState; opId: string; namespace: Namespac
 
 export const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 
+// Canonical JSON (sorted keys, undefined fields left out), as the api's digests use.
+export const canonicalJson = (value: unknown): string =>
+  value === null || typeof value !== "object"
+    ? JSON.stringify(value)
+    : Array.isArray(value)
+      ? `[${value.map(canonicalJson).join(",")}]`
+      : `{${Object.keys(value as object).filter(k => (value as any)[k] !== undefined).sort().map(k => `${JSON.stringify(k)}:${canonicalJson((value as any)[k])}`).join(",")}}`;
+
 export const isNamespace = (value: unknown): value is Namespace => NAMESPACES.includes(value as Namespace);
 
 const prefixOf = (namespace: Namespace) => (namespace === "canary" ? "canary-" : "");
