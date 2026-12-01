@@ -1,10 +1,12 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { EditorView, gutter, GutterMarker } from "@codemirror/view";
 import { Decoration, ViewPlugin } from "@codemirror/view";
 import { StateField, StateEffect, RangeSet } from "@codemirror/state";
 import useCodeMirror from "../utils/cm/use-codemirror";
 import { debounce } from "lodash";
 import useGraffiticodeAuth from '@graffiticode/auth-react';
+import { diagnosticsOf, isBlocking, isPositioned, type RequestFailure } from "@graffiticode-app/core/lib/compile-problems";
+import { ProblemBanner } from "./ProblemBanner";
 
 const getCode = view => {
   if (view === undefined) {
@@ -205,7 +207,7 @@ const errorTooltipPlugin = ViewPlugin.fromClass(class {
 });
 
 // Create a decoration for an error
-const createErrorMark = (from, to, message) => {
+const createErrorMark = (from, to, message, warning = false) => {
   // Ensure message is a string and escape any quotes
   const safeMessage = typeof message === 'string'
     ? message.replace(/"/g, '&quot;')
@@ -213,7 +215,8 @@ const createErrorMark = (from, to, message) => {
 
   return Decoration.mark({
     attributes: {
-      class: "cm-error-highlight",
+      // A warning (error handling 3d) is marked, but not as an error.
+      class: warning ? "cm-error-highlight cm-warning-highlight" : "cm-error-highlight",
       'data-error': safeMessage // Use data attribute for custom popup
     },
     inclusiveStart: true,
@@ -224,9 +227,23 @@ const createErrorMark = (from, to, message) => {
 export const CodePanel = ({
   code,
   setCode,
-  compiledData
+  compiledData,
+  requestFailure = null,
+  onRetry,
+}: {
+  code: any;
+  setCode: (code: any) => void;
+  compiledData: any;
+  requestFailure?: RequestFailure | null;
+  onRetry?: () => void;
 }) => {
   const [ view, setView ] = useState<any>(null);
+
+  // Error handling 3d: every diagnostic keeps its fields; one with a position
+  // is marked in the code, one without goes in the banner (it used to be
+  // dropped, so a lost or refused compile showed nothing at all).
+  const diagnostics = useMemo(() => diagnosticsOf(compiledData?.errors || compiledData?.error), [compiledData]);
+  const unplaced = useMemo(() => diagnostics.filter(d => !isPositioned(d)), [diagnostics]);
 
   const extensions = [
     customCompletionDisplay({ setCode }),
@@ -260,9 +277,9 @@ export const CodePanel = ({
     if (!view) return;
 
     try {
-      // Check if we have valid error data - support both "errors" and "error" arrays
-      const errors = compiledData?.errors || compiledData?.error || [];
-      if (Array.isArray(errors) && errors.length > 0) {
+      // The diagnostics with a position; the others are in the banner.
+      const errors = diagnostics.filter(isPositioned);
+      if (errors.length > 0) {
 
         // Create decoration sets for errors and gutter markers
         let errorDecorations = [];
@@ -273,9 +290,7 @@ export const CodePanel = ({
 
         // First, sort errors by line to group them
         const sortedErrors = [...errors].filter(Boolean).sort((a, b) => {
-          const fromA = parseInt(a.from, 10) || 0;
-          const fromB = parseInt(b.from, 10) || 0;
-          return fromA - fromB;
+          return a.from - b.from;
         });
 
         // Group errors by line
@@ -284,12 +299,9 @@ export const CodePanel = ({
         sortedErrors.forEach((error, idx) => {
           if (!error) return;
 
-          // Use the from/to properties directly from the error object
-          let from = parseInt(error.from, 10);
-          if (isNaN(from) || from < 0) return; // Skip errors without valid positions
-
-          let to = parseInt(error.to, 10);
-          to = isNaN(to) || to < 0 ? from + 1 : to;
+          // Positions are already checked (diagnosticsOf: -1 when absent).
+          let from = error.from;
+          let to = error.to < 0 ? from + 1 : error.to;
 
           // Ensure the range is valid - to must be greater than from
           if (to <= from) {
@@ -301,11 +313,9 @@ export const CodePanel = ({
           if (from >= docLength) from = Math.max(0, docLength - 1);
           if (to > docLength) to = docLength;
 
-          // Format the error message
-          const errorMessage = typeof error.message === 'string' ? error.message :
-                             (error.message ? JSON.stringify(error.message) : "Unknown error");
+          const errorMessage = error.message;
           // 1. Create a decoration for this error (inline highlighting)
-          errorDecorations.push(createErrorMark(from, to, errorMessage));
+          errorDecorations.push(createErrorMark(from, to, errorMessage, !isBlocking(error)));
 
           // 2. Group errors by line for gutter markers
           const line = view.state.doc.lineAt(from);
@@ -360,7 +370,7 @@ export const CodePanel = ({
         ]
       });
     }
-  }, [compiledData, view]);
+  }, [diagnostics, view]);
 
   return (
     <>
@@ -413,6 +423,13 @@ export const CodePanel = ({
           pointer-events: none;
         }
         /* Position tooltip above for errors at the bottom of the editor */
+        .cm-warning-highlight {
+          background-color: rgba(245, 158, 11, 0.2);
+          text-decoration: wavy underline #d97706;
+        }
+        .cm-warning-highlight:hover::after {
+          background-color: #b45309;
+        }
         .cm-error-highlight.tooltip-top:hover::after {
           bottom: calc(100% + 5px);
           top: auto;
@@ -430,11 +447,14 @@ export const CodePanel = ({
           filter: none;
         }
       `}</style>
-      <div
-        id="editor"
-        ref={ref}
-        style={{ height: '100%' }}
-      />
+      <div style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
+        <ProblemBanner diagnostics={unplaced} requestFailure={requestFailure} showingEarlierData={Boolean(requestFailure)} onRetry={onRetry} />
+        <div
+          id="editor"
+          ref={ref}
+          style={{ flex: 1, minHeight: 0 }}
+        />
+      </div>
     </>
   );
 };

@@ -149,10 +149,82 @@ for (const [label, compiled] of [["failed compile with no data", ENVELOPE], ["fa
   });
 }
 
-test("a dialect whose directive reads no compiled blocks still gets a spec, as before", async () => {
-  const { deps, calls } = mocked(WITH_DATA);
-  deps.getLanguageSpecDirective = (async () => "Describe the content.") as any;
-  const out = await generateSpec({ auth: {}, taskId: "t1" }, deps);
-  assert.equal(calls.model, 1);
-  assert.equal(out.spec, "an unrestricted recipe");
+// Error handling 3d: blocking diagnostics stop a spec for every dialect; warnings, incomplete
+// designs and (where the dialect permits it) null data don't.
+test("a dialect whose directive reads no compiled blocks is refused a spec of a failed compile", async () => {
+  for (const body of [ENVELOPE, WITH_DATA]) {
+    const { deps, calls } = mocked(body);
+    deps.getLanguageSpecDirective = (async () => "Describe the content.") as any;
+    await assert.rejects(generateSpec({ auth: {}, taskId: "t1" }, deps), (err: any) => err instanceof SpecCompileFailedError && err.code === "SPEC_COMPILE_FAILED");
+    assert.equal(calls.model, 0);
+  }
 });
+
+test("a dialect whose directive reads no compiled blocks still gets a spec without data: successful null, or a failed request", async () => {
+  for (const body of [{ data: null }, null]) {
+    const { deps, calls } = mocked(body);
+    deps.getLanguageSpecDirective = (async () => "Describe the content.") as any;
+    const out = await generateSpec({ auth: {}, taskId: "t1" }, deps);
+    assert.equal(calls.model, 1);
+    assert.equal(out.spec, "an unrestricted recipe");
+  }
+});
+
+test("warnings don't block, for either kind of dialect, and their data reaches the model", async () => {
+  const warned = { data: { complete: true, warnings: [], group_defaults: false }, errors: [{ message: "this layout is deprecated", from: 0, to: 4, severity: "warning" }, { message: "a note", severity: "info" }] };
+  for (const directive of [DIRECTIVE, "Describe the content."]) {
+    const { deps, calls } = mocked(warned);
+    deps.getLanguageSpecDirective = (async () => directive) as any;
+    let user = "";
+    deps.callClaudeForSpec = (async (args: any) => { calls.model++; user = args.user; return { content: "recipe" }; }) as any;
+    await generateSpec({ auth: {}, taskId: "t1" }, deps);
+    assert.equal(calls.model, 1, directive);
+    if (directive === DIRECTIVE) assert.ok(user.includes("group_defaults"));
+  }
+  // A warning beside a blocking diagnostic: the blocking one decides, and only it is reported.
+  const mixed = { data: null, errors: [warned.errors[0], { message: "Undefined reference 'foo'.", from: 0, to: 3 }] };
+  assert.deepEqual(compiledFailure(normalizeDataResponse(mixed)), [mixed.errors[1]]);
+});
+
+test("an incomplete design is not a failed compile: its holes reach the model", async () => {
+  const incomplete = { data: { complete: false, warnings: [{ message: "no item reference yet", hole: true }] } };
+  for (const directive of [DIRECTIVE, "Describe the content."]) {
+    const { deps, calls } = mocked(incomplete);
+    deps.getLanguageSpecDirective = (async () => directive) as any;
+    let user = "";
+    deps.callClaudeForSpec = (async (args: any) => { calls.model++; user = args.user; return { content: "recipe" }; }) as any;
+    await generateSpec({ auth: {}, taskId: "t1" }, deps);
+    assert.equal(calls.model, 1);
+    assert.ok(user.includes("<COMPILED_HOLES>") && user.includes("no item reference yet"));
+  }
+});
+
+// Review of #153: an entry cached under the old rules (version 3: a spec for a program that
+// didn't compile, in a dialect whose directive reads no compiled blocks) is a miss, so the gate
+// runs and nothing is served or re-cached. An entry under the current version is still a hit.
+test("a spec cached before the compile gate isn't served for a failed program", async () => {
+  const { SPEC_CACHE_VERSION, specModelFor } = await import("../src/lib/spec-generation-service.js");
+  assert.equal(SPEC_CACHE_VERSION, 4);
+  const cachedAt = (version: number) => ({ text: "a spec of a program that doesn't compile", taskId: "t1", lang: "0177", model: specModelFor("0177"), version, coverage: { checked: 0, missing: [] } });
+  const run = async (version: number) => {
+    const { deps, calls } = mocked(ENVELOPE);
+    deps.getLanguageSpecDirective = (async () => "Describe the content.") as any;
+    let cached = 0;
+    const out = getSpec({ auth: {}, id: "item-1" }, {
+      ...GET_SPEC_DEPS,
+      getItem: (async () => ({ taskId: "t1", spec: cachedAt(version) })) as any,
+      generateSpec: ((args: any) => generateSpec(args, deps)) as any,
+      cacheSpec: (async () => { cached++; }) as any,
+    });
+    return { out, calls, cachedWrites: () => cached };
+  };
+  const old = await run(3);
+  await assert.rejects(old.out, (err: any) => err instanceof SpecCompileFailedError);
+  assert.equal(old.calls.model, 0);
+  assert.equal(old.cachedWrites(), 0);
+  // A current entry is still served from the cache, without compiling.
+  const current = await run(SPEC_CACHE_VERSION);
+  assert.equal((await current.out).spec, "a spec of a program that doesn't compile");
+  assert.equal(current.calls.model, 0);
+});
+

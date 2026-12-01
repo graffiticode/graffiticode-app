@@ -68,7 +68,7 @@ import {
 import { FreePlanError, getFreePlanCredentials } from "@graffiticode-app/core/lib/free-plan-context";
 import { admitRequest, authenticate, resolveAuth } from "@graffiticode-app/core/auth";
 import { startGeneration } from "@graffiticode-app/core/generation";
-import { readItemData } from "@graffiticode-app/core/tasks";
+import { readItemDataOrFail } from "@graffiticode-app/core/tasks";
 import { RespondentSessionRefused, assertProgramSession, respondentSessionForRequest } from "@graffiticode-app/core/respondent-session";
 import { withInstallation } from "../../lib/with-installation";
 
@@ -636,7 +636,9 @@ const resolvers = {
     data: async (_, args, ctx) => {
       const { id } = args;
       const auth = await resolveAuth(ctx);
-      const data = await readItemData({ auth, id, connectionId: args.connectionId ?? null });
+      // Error handling 3d: a failed request is a GraphQL error with the public
+      // fields, never data: null (which is a successful, empty answer).
+      const data = await readItemDataOrFail({ auth, id, connectionId: args.connectionId ?? null });
       return JSON.stringify(data);
     },
     compiles: async (_, args, ctx) => {
