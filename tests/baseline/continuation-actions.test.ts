@@ -163,12 +163,13 @@ test("claim: action ids are scoped to the caller, so another user's same id is t
   assert.equal(ok(await claim(CAROL, { token: await claimLink("ws-b") })).claimSurveyResponses.reason, "claim-mismatch");
 });
 
-test("the ordinary claim is unchanged: a workspace holding a survey response is still refused whole by it", async () => {
+test("the ordinary claim keeps a survey response's session itself (docs/respondent-sessions-transition.md)", async () => {
   await trialItem("item-a");
   await trialItem("item-p", { lang: "0175" });
-  const ordinary = await h.gql(`mutation($t:String!){ claimFreePlanSession(token:$t){ transferred } }`, { t: await claimLink() }, as(BOB));
-  assert.match(errorOf(ordinary).message, /copied, shared or claimed/);
-  assert.equal((await itemsOf(BOB)).length, 0);
+  const out = ok(await h.gql(`mutation($t:String!){ claimFreePlanSession(token:$t){ transferred sessions { sourceId disposition } } }`, { t: await claimLink() }, as(BOB))).claimFreePlanSession;
+  assert.equal(out.transferred, 2);
+  assert.deepEqual(out.sessions, [{ sourceId: "item-a", disposition: "session-kept" }]);
+  assert.deepEqual((await itemsOf(BOB)).filter((i: any) => i.lang === "0182").map((i: any) => i.respondentSession), ["item-a"]);
 });
 
 // --- transfer -----------------------------------------------------------------------

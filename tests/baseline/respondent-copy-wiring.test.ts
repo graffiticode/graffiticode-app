@@ -96,7 +96,7 @@ test("Copy menu, flag on: refused when the source isn't named, has moved on, or 
   const count = async () => (await itemsOf("alice")).length;
   const n = await count();
   // No source item (an older client, or another caller with only a task): refused as before.
-  assert.match(errorOf(await copyMenu({ lang: "0182", taskId })).message, /copied, shared or claimed/);
+  assert.match(errorOf(await copyMenu({ lang: "0182", taskId })).message, /didn't name the item/);
   // The item moved on since the menu showed it.
   const other = h.addTask({ lang: "0182", code: await fold(ANSWERED, "item-earlier") });
   assert.match(errorOf(await copyMenu({ lang: "0182", taskId: other, sourceItemId: "item-a" })).message, /changed since it was shown/);

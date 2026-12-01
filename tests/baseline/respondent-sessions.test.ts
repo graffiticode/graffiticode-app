@@ -203,21 +203,22 @@ test("the commit decides from what its transaction reads: a session established 
   assert.deepEqual(sessionsOf(q.code), ["item-Q"]);
 });
 
-test("Copy without its source item, and claim, of a respondent-bound item are refused; Share makes a fresh copy", async () => {
+test("Copy without its source item is refused; Share makes a fresh copy; a claim with uncertain evidence is refused whole", async () => {
   await seed("alice", "item-C", { src: PROGRAM, foldWith: "item-C", respondentSession: "item-C" });
   await h.db.doc("users/bob").set({ name: "bob" });
   // A new item from the same task, not naming its source item (the Copy menu names it:
   // respondent-copy-wiring.test.ts).
   const { taskId } = await seed("alice", "item-C2", { src: PROGRAM, foldWith: "item-C2", respondentSession: "item-C2" });
-  await assert.rejects(core.createItem({ auth: alice, lang: "0182", taskId, help: "[]" }), /copied, shared or claimed/);
+  await assert.rejects(core.createItem({ auth: alice, lang: "0182", taskId, help: "[]" }), /didn't name the item/);
   // Share: a fresh copy for bob, never the source's session or answers.
   const shared = await core.shareItem({ auth: alice, itemId: "item-C", targetUserId: "bob" });
   assert.equal(shared.success, true, shared.message);
   const copy = (await h.db.doc(`users/bob/items/${shared.newItemId}`).get()).data();
   assert.equal(copy.respondentSession, shared.newItemId);
   assert.deepEqual(sessionsOf(copy.code), [shared.newItemId]);
-  // Claim: a workspace holding a survey is refused whole, before anything is copied, so the
-  // existing claim page shows the refusal rather than "Nothing to claim".
+  // Claim: survey responses keep a demonstrated session (claim-sessions.test.ts), but an item
+  // whose label and task disagree is uncertain evidence, so the whole claim is refused before
+  // anything is copied, and the claim page shows the refusal rather than "Nothing to claim".
   const trial = { uid: TRIAL_UID, token: userToken(TRIAL_UID) };
   const live = { freePlan: true, sessionNamespace: "ws-a", expiresAt: Date.now() + 3_600_000 };
   await h.db.doc(`users/${TRIAL_UID}/items/trial-other`).set({ id: "trial-other", name: "x", lang: "0175", mark: 1, help: "[]", client: "mcp", created: 1, updated: 1, ...live });
@@ -226,14 +227,14 @@ test("Copy without its source item, and claim, of a respondent-bound item are re
   await seed(TRIAL_UID, "trial-disguised", { src: PROGRAM, foldWith: "trial-disguised", extra: { ...live, lang: "0175" } });
   const before = (await h.db.collection(`users/${TRIAL_UID}/items`).get()).docs.map((d: any) => d.data());
   for (const ns of ["ws-a"]) {
-    await assert.rejects(core.claimFreePlanSession({ auth: alice, trialAuth: trial, sessionNamespace: ns, sessionUuid: "u-1" }), /copied, shared or claimed/);
+    await assert.rejects(core.claimFreePlanSession({ auth: alice, trialAuth: trial, sessionNamespace: ns, sessionUuid: "u-1" }), /language and its program's disagree/);
   }
   assert.equal((await h.db.collection("users/alice/items").get()).docs.filter((d: any) => !["item-C", "item-C2"].includes(d.id)).length, 0);
   assert.deepEqual((await h.db.collection(`users/${TRIAL_UID}/items`).get()).docs.map((d: any) => d.data()), before);
   // Through GraphQL, as the claim page calls it: an error, with the reason's message.
   const { mintClaimToken } = await import("@graffiticode-app/core/lib/claim-token");
   const claimToken = await mintClaimToken({ sessionNamespace: "ws-a", sessionUuid: "u-1" });
-  assert.match(errorOf(await h.gql(`mutation($t:String!){ claimFreePlanSession(token:$t){ transferred } }`, { t: claimToken }, ALICE)).message, /copied, shared or claimed/);
+  assert.match(errorOf(await h.gql(`mutation($t:String!){ claimFreePlanSession(token:$t){ transferred } }`, { t: claimToken }, ALICE)).message, /language and its program's disagree/);
 });
 
 test("flag off: L0182 behaves as today, and a copy never carries the source's session", async () => {
@@ -370,7 +371,7 @@ test("a computed attribute can't supply another session past the check", async (
 test("the task's own language decides: an L0182 task labelled L0175 is neither copied nor saved", async () => {
   const { taskId } = await seed("alice", "item-L", { src: PROGRAM, foldWith: "item-L", respondentSession: "item-L" });
   // Copy, labelled as another language.
-  await assert.rejects(core.createItem({ auth: alice, lang: "0175", taskId, help: "[]" }), /copied, shared or claimed/);
+  await assert.rejects(core.createItem({ auth: alice, lang: "0175", taskId, help: "[]" }), /didn't name the item/);
   // Saved onto an L0175 item.
   const l175 = h.addTask({ lang: "0175", code: { root: 1, "1": { tag: "STR", elts: ["x"] } } });
   await h.db.doc("users/alice/items/item-P").set({ id: "item-P", name: "p", lang: "0175", mark: 1, help: "[]", client: "console", created: 1, updated: 1, taskId: l175 });

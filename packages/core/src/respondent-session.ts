@@ -32,7 +32,8 @@
 // may take a session from a computation (`get 1 [session-id "a" {sessionId: "b"}]` names b).
 //
 // Off (the default), nothing here changes behaviour, except that copies never carry
-// `respondentSession` (it is the source's, and a copy is a new respondent).
+// `respondentSession`. On, Copy and Share are fresh responses (a new respondent), and a claim
+// keeps a demonstrated session (claims.ts claimPlan; docs/respondent-sessions-transition.md).
 
 import { findLanguageById } from "./lib/languages.js";
 import { getApiTask } from "./lib/api.js";
@@ -63,7 +64,7 @@ export class RespondentSessionRefused extends ConflictError {
 
 const MESSAGES: Record<string, string> = {
   "respondent-session-historical-copy":
-    "This survey response carries another item's session, so it can't be revised here. It needs to be continued explicitly or started as a new response; it is unchanged.",
+    "This survey response carries another item's session, so it can't be revised here; it is unchanged. To answer again, start a new response.",
   "respondent-session-sessionless":
     "This survey response has no session, so it can't be revised without changing which version it answers. It is unchanged.",
   "respondent-session-unresolved":
@@ -77,7 +78,7 @@ const MESSAGES: Record<string, string> = {
   "respondent-session-language-mismatch":
     "This item's language and its program's disagree about whether it is a survey response. Nothing was saved.",
   "respondent-session-copy-unsupported":
-    "Survey responses can't be copied, shared or claimed yet: a copy is a new respondent and needs a fresh response. Nothing was copied.",
+    "A survey response is copied as a fresh response made from its item, and this copy didn't name the item. Nothing was copied.",
   "respondent-session-changed":
     "This survey response changed while the revision was prepared. Read it again, then retry.",
   "respondent-copy-unsupported":
@@ -299,16 +300,17 @@ export const commitGuard = ({ item, itemId, label, canonical, code, expected, ev
   return plan.initialize ? { [RESPONDENT_SESSION_FIELD]: plan.session } : {};
 };
 
-// A copy (share, claim) never carries the source's session: it is a new respondent.
+// A copy never carries the source's session: Copy and Share are a new respondent, and a claim
+// sets a session only once it is demonstrated (claims.ts claimPlan).
 export const withoutRespondentSession = <T extends Record<string, any>>(doc: T): T => {
   const copy = { ...doc };
   delete copy[RESPONDENT_SESSION_FIELD];
   return copy;
 };
 
-// Copy, Share and claim of a respondent-bound item aren't supported yet (they need a fresh
-// reconstruction or a rebinding): refused, so none can bypass the session rules. Decided from
-// the label and the canonical task: a program that can't be read is refused too.
+// A copy of a respondent-bound item's program as-is (Copy or Share without the fresh-copy path):
+// refused, so none can bypass the session rules; the fresh copy (respondent-copy.ts) is the way.
+// Decided from the label and the canonical task: a program that can't be read is refused too.
 export const assertCopyAllowed = async ({ label, taskId, code, auth }: { label: unknown; taskId?: unknown; code?: unknown; auth: any }) => {
   if (!respondentSessionsEnabled()) return;
   if (isRespondentBound(label)) throw refusal("respondent-session-copy-unsupported");

@@ -7,7 +7,9 @@ import { adoptSiblingWorkspace } from "./lib/workspace-adoption.js";
 import { mintSessionToken, isSessionTokenConfigured } from "./lib/free-plan-session-token.js";
 import { mintClaimToken } from "./lib/claim-token.js";
 import { db } from "./db.js";
-import { assertCopyAllowed, withoutRespondentSession } from "./respondent-session.js";
+import {
+  RESPONDENT_SESSION_FIELD, isRespondentBound, refusal, respondentSessionsEnabled, surveySessions, taskHead, withoutRespondentSession,
+} from "./respondent-session.js";
 import type { AuthArg } from "./types.js";
 
 /**
@@ -197,6 +199,58 @@ export function logClaimEvent(fields: {
   }
 }
 
+// How the claim copies one item, with RESPONDENT_SESSIONS on (docs/respondent-sessions-transition.md).
+// Decided from the item's CANONICAL task (the api's head of item.taskId, read with the trial
+// account's authority), never its cached code or its label alone:
+//   - ordinary: neither the task nor the label is a survey response. Copied as before.
+//   - a survey response whose session is demonstrated keeps it ("session-kept"): its stored
+//     session is the one session its program carries, or, with none stored, its program carries
+//     its own id once (as a revision would establish it), or it has no program yet (its own id).
+//   - any other survey response is copied WITHOUT a session and reported, so no new identity is
+//     drawn for it and revisions of the copy stay refused, as they are for the source:
+//     "historical-copy" (its program carries another item's session), "sessionless" (none),
+//     "unresolved" (not one supported survey, or several sessions), "not-session-source" (its
+//     stored session isn't the one its program carries).
+// Uncertain evidence refuses the whole claim (RespondentSessionRefused), before anything is copied:
+//   - the task can't be read                          respondent-session-program-unavailable
+//   - the label and the task disagree about a survey  respondent-session-language-mismatch
+//   - a cached program with no task to prove it        respondent-session-unverified
+export type ClaimDisposition = "session-kept" | "historical-copy" | "sessionless" | "unresolved" | "not-session-source";
+export type ClaimPlan =
+  | { kind: "ordinary" }
+  | { kind: "survey"; session: string | null; disposition: ClaimDisposition; code: unknown };
+// A survey response the claim copied, and what became of its session.
+export type ClaimSessionReport = { id: string; sourceId: string; disposition: ClaimDisposition };
+
+export async function claimPlan(sourceId: string, data: any, trialAuth: AuthArg): Promise<ClaimPlan> {
+  const labelBound = isRespondentBound(data?.lang);
+  const stored = data?.[RESPONDENT_SESSION_FIELD];
+  const hasStored = stored !== undefined && stored !== null;
+  if (typeof data?.taskId !== "string" || !data.taskId) {
+    if (data?.code !== undefined && data?.code !== null) throw refusal("respondent-session-unverified");
+    if (!labelBound) return { kind: "ordinary" };
+    // No program yet: nothing answered; its session is its own (or the one it already holds).
+    if (hasStored && (typeof stored !== "string" || !stored)) return { kind: "survey", session: null, disposition: "not-session-source", code: null };
+    return { kind: "survey", session: hasStored ? stored : sourceId, disposition: "session-kept", code: null };
+  }
+  let head;
+  try {
+    head = await taskHead(data.taskId, trialAuth);
+  } catch {
+    throw refusal("respondent-session-program-unavailable");
+  }
+  const taskBound = isRespondentBound(head.lang);
+  if (taskBound !== labelBound) throw refusal("respondent-session-language-mismatch");
+  if (!taskBound) return { kind: "ordinary" };
+  const without = (disposition: ClaimDisposition): ClaimPlan => ({ kind: "survey", session: null, disposition, code: head.code });
+  const carried = surveySessions(head.code);
+  if (carried === null || carried.length > 1) return without("unresolved");
+  if (carried.length === 0) return without("sessionless");
+  const [S] = carried;
+  if (hasStored) return stored === S ? { kind: "survey", session: S, disposition: "session-kept", code: head.code } : without("not-session-source");
+  return S === sourceId ? { kind: "survey", session: S, disposition: "session-kept", code: head.code } : without("historical-copy");
+}
+
 export async function claimFreePlanSession({
   auth,
   trialAuth,
@@ -223,14 +277,19 @@ export async function claimFreePlanSession({
     .where("sessionNamespace", "==", sessionNamespace)
     .get();
 
-  // A workspace holding a respondent-bound item can't be claimed yet (respondent-session.ts):
-  // the whole claim is refused before anything is copied, decided by each item's canonical
-  // task, so nothing is left half-claimed.
-  for (const doc of snapshot.docs) {
-    const data = doc.data();
-    if (typeof data.expiresAt === "number" && data.expiresAt <= now) continue;
-    await assertCopyAllowed({ label: data.lang, taskId: data.taskId, code: data.code, auth: trialAuth });
+  // With RESPONDENT_SESSIONS on, every item is classified from its canonical task before
+  // anything is copied (claimPlan): a survey response keeps its demonstrated session, or is
+  // copied without one and reported; uncertain evidence refuses the whole claim, with nothing
+  // copied. With it off, every item is copied as before, never carrying a session.
+  const plans = new Map<string, ClaimPlan>();
+  if (respondentSessionsEnabled()) {
+    for (const doc of snapshot.docs) {
+      const data = doc.data();
+      if (typeof data.expiresAt === "number" && data.expiresAt <= now) continue;
+      plans.set(doc.id, await claimPlan(doc.id, data, trialAuth));
+    }
   }
+  const sessions: ClaimSessionReport[] = [];
 
   let transferred = 0;
   const items: { id: string; lang: string; created: number }[] = [];
@@ -243,8 +302,12 @@ export async function claimFreePlanSession({
     // the doc is authoritative (api.graffiticode.org owns the canonical task),
     // so prefer fetching code fresh through trial auth over trusting the
     // Firestore-stored copy, which can drift if updateItem misses a write.
+    const plan = plans.get(doc.id);
     let code: any = data.code ?? null;
-    if (data.taskId) {
+    if (plan?.kind === "survey") {
+      // The program its classification read: the copy carries exactly what was checked.
+      code = plan.code;
+    } else if (data.taskId) {
       try {
         const apiTask = await getApiTask({ id: data.taskId, auth: trialAuth });
         const taskData = apiTask?.[0] || apiTask;
@@ -292,10 +355,14 @@ export async function claimFreePlanSession({
     } else {
       delete claimedItem.code;
     }
+    // A survey response keeps its demonstrated session: the copy is the same respondent's
+    // response under a new holder (holding it doesn't make the holder its author).
+    if (plan?.kind === "survey" && plan.session !== null) claimedItem[RESPONDENT_SESSION_FIELD] = plan.session;
 
     await targetRef.set(claimedItem);
     transferred += 1;
     claimedPairs.push({ from: doc.id, to: newId });
+    if (plan?.kind === "survey") sessions.push({ id: newId, sourceId: doc.id, disposition: plan.disposition });
     items.push({ id: newId, lang: String(data.lang || ""), created: timestamp });
   }
 
@@ -305,6 +372,7 @@ export async function claimFreePlanSession({
     transferred,
     sessionNamespace,
     items: items.map(({ id, lang }) => ({ id, lang })),
+    sessions,
   };
   } catch (err: any) {
     logClaimEvent({ outcome: "error", session: sessionNamespace, claimId, err: String(err?.message ?? err) });
