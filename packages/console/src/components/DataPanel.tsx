@@ -1,6 +1,8 @@
 import React, { useState, useEffect, forwardRef } from 'react';
 import useSWR from 'swr';
 import { getData } from '../utils/swr/fetchers';
+import { requestFailureOf, type RequestFailure } from "@graffiticode-app/core/lib/compile-problems";
+import { ProblemBanner } from "./ProblemBanner";
 import { Form } from "@graffiticode/l0012";
 
 const isNullOrEmptyObject = (obj) => !obj || Object.keys(obj).length === 0;
@@ -9,13 +11,22 @@ export const DataPanel = forwardRef(function DataPanel({
   id,
   user,
   onDataChange,
+  onRequestFailure,
 }: any, ref: any) {
   const [ data, setData ] = useState({});
 
-  const { data: fetchedData, isLoading } = useSWR(
+  const { data: fetchedData, error, isLoading, mutate } = useSWR(
     user && id ? [`getData-${id}`, { user, id }] : null,
     ([_, params]) => getData(params)
   );
+
+  // Error handling 3d: a failed request is said explicitly, even while the
+  // data loaded before it stays on screen; the editor shows it too.
+  const requestFailure: RequestFailure | null = error ? requestFailureOf(error) : null;
+  const retry = React.useCallback(() => { mutate(); }, [mutate]);
+  useEffect(() => {
+    onRequestFailure?.(requestFailure, retry);
+  }, [error]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (fetchedData) {
@@ -32,16 +43,20 @@ export const DataPanel = forwardRef(function DataPanel({
     );
   }
 
+  const banner = <ProblemBanner requestFailure={requestFailure} showingEarlierData={!isNullOrEmptyObject(data)} onRetry={retry} />;
   return (
     isNullOrEmptyObject(data) &&
-      <div className="h-full bg-white" /> ||
-      <div ref={ref} className="h-full bg-white p-4">
-        <Form
-          state={{
-            apply: () => {},
-            data
-          }}
-        />
+      <div className="h-full bg-white">{banner}</div> ||
+      <div className="h-full bg-white">
+        {banner}
+        <div ref={ref} className="p-4">
+          <Form
+            state={{
+              apply: () => {},
+              data
+            }}
+          />
+        </div>
       </div>
   );
 })

@@ -10,6 +10,7 @@ import useGraffiticodeAuth from '@graffiticode/auth-react';
 import { createState } from "../lib/state";
 import { Tabs } from "./Tabs";
 import { isNonNullNonEmptyObject, summarizeSrcDiff } from "../utils";
+import { diagnosticsOf, hasBlocking, type Diagnostic, type RequestFailure } from "@graffiticode-app/core/lib/compile-problems";
 import useLocalStorage from '../hooks/use-local-storage';
 
 function classNames(...classes) {
@@ -75,7 +76,14 @@ export default function Editor({
   const [ mark, setMark ] = useState(initMark);
   const [ isPublic, setIsPublic ] = useState(false);
   const [ isUserEdit, setIsUserEdit ] = useState(false);
-  const [ compileErrors, setCompileErrors ] = useState<Array<{message: string, from: number, to: number}> | null>(null);
+  // Error handling 3d: each diagnostic with every field the api sent (code,
+  // reason, category, severity, recovery), not only message and position.
+  const [ compileErrors, setCompileErrors ] = useState<Diagnostic[] | null>(null);
+  // The data request itself failing (not the compile), with DataPanel's retry.
+  const [ requestFailure, setRequestFailure ] = useState<{ failure: RequestFailure; retry: () => void } | null>(null);
+  const handleRequestFailure = React.useCallback((failure: RequestFailure | null, retry: () => void) => {
+    setRequestFailure(failure ? { failure, retry } : null);
+  }, []);
   const [ tab, setTab ] = useLocalStorage("graffiticode:editor:tab", "Help");
   const { user } = useGraffiticodeAuth();
   const [ isPostingTask, setIsPostingTask ] = useState(false);
@@ -285,7 +293,7 @@ export default function Editor({
               // The compiled record DataPanel fetched for this taskId. The chat
               // needs it for dialects whose values live outside the program, and
               // it is already in hand — the Data tab renders the same object.
-              compiledData={compileErrors ? null : data}
+              compiledData={hasBlocking(compileErrors) ? null : data}
             />
           </div>
           <div style={{ display: tab === "Data" ? undefined : "none" }}>
@@ -293,14 +301,11 @@ export default function Editor({
               ref={dataPanelRef}
               id={taskId}
               user={user}
+              onRequestFailure={handleRequestFailure}
               onDataChange={(fetchedData) => {
-                const errors = fetchedData?.errors;
-                if (Array.isArray(errors) && errors.length > 0) {
-                  setCompileErrors(errors.map(e => ({
-                    message: typeof e === 'string' ? e : (e.message || JSON.stringify(e)),
-                    from: e.from ?? -1,
-                    to: e.to ?? -1,
-                  })));
+                const errors = diagnosticsOf(fetchedData?.errors);
+                if (errors.length > 0) {
+                  setCompileErrors(errors);
                 } else if (fetchedData?.usageLimitReached) {
                   setCompileErrors([{
                     message: 'Item limit reached. Add a payment method, raise your spend cap, or upgrade your plan on the Billing page to continue.',
@@ -329,6 +334,8 @@ export default function Editor({
                 }
               }}
               compiledData={compileErrors ? { errors: compileErrors } : data}
+              requestFailure={requestFailure?.failure ?? null}
+              onRetry={requestFailure?.retry}
             />
           )}
         </div>

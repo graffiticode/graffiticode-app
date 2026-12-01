@@ -38,6 +38,9 @@ const ALLOWED: Record<string, { hosts?: string; nextPublic?: string }> = {
 // take hosts only from coreConfig() (which a browser configures from
 // /api/config) and carry no built-in installation values.
 const CORE_FOR_BROWSER = new Set([
+  // Error handling 3d: diagnostics and failed requests for the editor; imports
+  // only lib/public-error.ts, no installation state, environment or host.
+  'core/src/lib/compile-problems.ts',
   'core/src/config.ts',
   'core/src/lib/api.ts',
   'core/src/lib/connectable.ts',

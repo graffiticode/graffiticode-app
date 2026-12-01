@@ -16,6 +16,7 @@ import { modeTierFor } from "./model-priority.js";
 import { modelForProvider } from "./llm-models.js";
 import { recordTokenUsage } from "./token-usage-service.js";
 import { anthropicAuthHeaders, anthropicCredentialsConfigured } from "./anthropic-auth.js";
+import { isBlocking } from "./compile-problems.js";
 
 // Translation is faithfulness-critical and constrained (annotated src + instructions + the
 // completeness contract fully determine the output), and get_spec sits in the hot path — so a
@@ -299,12 +300,16 @@ export class SpecCompileFailedError extends Error {
 
 /**
  * The diagnostics of a failed compile, or null when it succeeded. Takes getApiData's normalized
- * `{ data, errors }`: any envelope error fails it, whether or not `data` came back too — a result
- * carrying errors is not one a recipe may be written from — and so does an answer with no data.
+ * `{ data, errors }`: any BLOCKING envelope diagnostic fails it, whether or not `data` came back
+ * too — a result carrying them is not one a spec may be written from. A warning or a note
+ * (`severity`) doesn't block, and neither does an incomplete design (`complete: false` in the
+ * data: its holes reach the prompt, withCompiledData). An answer with no data fails it only when
+ * the dialect needs compiled data (`needsData`): for any other, successful null data is valid.
  */
-export function compiledFailure(result: { data: any; errors: any[] }): any[] | null {
-  if (result.errors.length > 0) return result.errors;
-  if (result.data === null || result.data === undefined) return ["the compile returned no data"];
+export function compiledFailure(result: { data: any; errors: any[] }, needsData = true): any[] | null {
+  const blocking = result.errors.filter((d) => isBlocking(d));
+  if (blocking.length > 0) return blocking;
+  if (needsData && (result.data === null || result.data === undefined)) return ["the compile returned no data"];
   return null;
 }
 
@@ -348,15 +353,19 @@ export async function generateSpec(
   ]);
 
   // getApiData returns null when the request fails, and the envelope's errors beside its data.
-  // For a dialect whose directive reads compiled blocks, either would silently produce a recipe
-  // missing them (an UNRESTRICTED picker, for L0177), which the caller would then cache.
-  if (directiveNeedsCompiledData(specDirective)) {
-    if (result === null || result === undefined) throw new SpecDataUnavailableError(lang, taskId);
-    const failed = compiledFailure(result);
+  // Error handling 3d: a compile with a blocking diagnostic stops the spec for EVERY dialect —
+  // a spec of a program that doesn't compile describes something that doesn't exist, and the
+  // caller would cache it. Warnings and incomplete designs keep their behaviour (compiledFailure).
+  // A dialect whose directive reads compiled blocks also needs the data itself: a failed request,
+  // or no data, would silently produce a recipe missing them (an UNRESTRICTED picker, for L0177).
+  // Any other dialect reads the data as enrichment, so it proceeds without it.
+  const needsData = directiveNeedsCompiledData(specDirective);
+  if (result === null || result === undefined) {
+    if (needsData) throw new SpecDataUnavailableError(lang, taskId);
+  } else {
+    const failed = compiledFailure(result, needsData);
     if (failed) throw new SpecCompileFailedError(lang, taskId, failed);
   }
-  // Every other dialect reads the data as enrichment, exactly as before the envelope's errors
-  // were kept: whatever data came back, errors or not.
   const compiled = result?.data ?? null;
 
   const annSrc = unparse(task.code, lexicon || {}, { hints });
