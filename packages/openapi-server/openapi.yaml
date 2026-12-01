@@ -255,6 +255,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
         "410": { $ref: "#/components/responses/Gone" }
         "503": { $ref: "#/components/responses/DataRequestFailed" }
     patch:
@@ -733,6 +734,9 @@ components:
         detail: { type: string }
         instance: { type: string }
         code: { type: string, description: "Stable machine-readable reason." }
+        reason:
+          type: string
+          description: The upstream service's registered reason, when it sent one (for example `not-granted`).
         category:
           type: string
           enum: [authentication, permission, malformed, conflict, unavailable]

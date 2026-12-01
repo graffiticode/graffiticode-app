@@ -7,6 +7,7 @@
 // importer keep working unchanged.
 import bent from "bent";
 import { categoryForStatus, categoryOf, errorExtensions, isReason, recoveryOf, type FailureCategory, type Recovery } from "./public-error.js";
+import { diagnosticOrigin } from "./code-generation/repair-gate.js";
 import { parser } from "@graffiticode/parser";
 import {
   getBaseUrlForApi,
@@ -234,17 +235,21 @@ export function dataTimeoutError(seconds: number): DataRequestError {
 // envelope's `refused` / `responseLost` flags, error handling 1c): a request
 // failure, not the program's own diagnostics (code generation's repair gate
 // reads the same flags first, 3e). null for anything else, diagnostics
-// included. Its first diagnostic's reason, category and recovery when they
-// are valid; otherwise a lost answer may be read again and a refusal is final.
+// included. Its reason, category and recovery come only from a diagnostic
+// the repair gate calls a request's (diagnosticOrigin), never from the
+// program's own: a source diagnostic would say edit-source for a failure no
+// edit can fix (review of #162). Without one, a lost answer may be read again
+// and a refusal is final.
 export function compileRequestFailureOf(data: unknown): DataRequestError | null {
   if (!data || typeof data !== "object") return null;
   const envelope = data as { refused?: unknown; responseLost?: unknown; errors?: unknown };
   const lost = envelope.responseLost === true;
   if (!lost && envelope.refused !== true) return null;
-  const first: any = Array.isArray(envelope.errors) && envelope.errors[0] && typeof envelope.errors[0] === "object" ? envelope.errors[0] : {};
-  const category: FailureCategory = categoryOf(first.category) ?? (lost ? "unavailable" : "permission");
-  const recovery = recoveryOf(first.recovery) ?? (lost ? DATA_RETRY : { action: "none", operation: null } as Recovery);
-  const reason = isReason(first.reason) ? first.reason : isReason(first.code) ? first.code : null;
+  const diagnostics = Array.isArray(envelope.errors) ? envelope.errors.filter((d): d is Record<string, unknown> => !!d && typeof d === "object") : [];
+  const request: any = diagnostics.find(d => diagnosticOrigin(d) === "request") ?? {};
+  const category: FailureCategory = categoryOf(request.category) ?? (lost ? "unavailable" : "permission");
+  const recovery = recoveryOf(request.recovery) ?? (lost ? DATA_RETRY : { action: "none", operation: null } as Recovery);
+  const reason = isReason(request.reason) ? request.reason : isReason(request.code) ? request.code : null;
   const message = lost ? "The item's compile didn't answer, so its data isn't available." : "The item's compile was refused, so its data isn't available.";
   return new DataRequestError({ message, status: 200, reason, category, recovery });
 }

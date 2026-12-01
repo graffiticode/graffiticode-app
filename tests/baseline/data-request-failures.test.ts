@@ -168,3 +168,111 @@ test("REST: a failed data read is a documented problem on both routes, never emp
   assert.equal(empty.status, 200);
   assert.equal(await conforms(empty, "get_item_data"), null);
 });
+
+// Review of #162 (1): the GraphQL backend's own request to the console can
+// fail before any GraphQL answer. A proxy in front of the real console fails
+// only the data query, as `mode` says; everything else reaches the console.
+const SENTINEL = "SNTL162-console-body";
+async function withConsoleFailing(mode: "drop" | "unreadable" | "503" | "401" | "free-plan", fn: () => Promise<void>) {
+  const http = await import("node:http");
+  const upstream = `${h.consoleOrigin}/api`;
+  const server = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    const body = Buffer.concat(chunks).toString();
+    if (body.includes("GetData")) {
+      if (mode === "drop") return req.socket.destroy();
+      if (mode === "unreadable") { res.writeHead(200, { "content-type": "application/json" }); return res.end(`<html>${SENTINEL}</html>`); }
+      if (mode === "free-plan") { res.writeHead(429, { "content-type": "application/json" }); return res.end(JSON.stringify({ error: "free_plan_rate_limited", message: "Slow down.", retry_after_seconds: 3 })); }
+      res.writeHead(mode === "503" ? 503 : 401, { "content-type": "text/plain" });
+      return res.end(`${SENTINEL} upstream detail`);
+    }
+    const headers: Record<string, string> = {};
+    for (const [k, v] of Object.entries(req.headers)) if (typeof v === "string" && k !== "host" && k !== "content-length") headers[k] = v;
+    const r = await fetch(upstream, { method: req.method, headers, body: req.method === "POST" ? body : undefined });
+    res.writeHead(r.status, { "content-type": r.headers.get("content-type") ?? "application/json" });
+    res.end(await r.text());
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const previous = process.env.GRAFFITICODE_CONSOLE_URL;
+  process.env.GRAFFITICODE_CONSOLE_URL = `http://127.0.0.1:${(server.address() as any).port}`;
+  try {
+    await fn();
+  } finally {
+    process.env.GRAFFITICODE_CONSOLE_URL = previous;
+    await new Promise(resolve => server.close(resolve));
+  }
+}
+
+// update_item on the GraphQL backend: its error, whether anything started,
+// and everything logged meanwhile.
+async function updateViaConsole(mode: Parameters<typeof withConsoleFailing>[0]) {
+  delete process.env.GRAFFITICODE_BACKEND;
+  api.__resetCatalogForTest();
+  const id = await readyItem();
+  const [jobs, models] = [h.jobPayloads.length, h.llmRequests.length];
+  const logged: string[] = [];
+  const originals = { log: console.log, error: console.error, warn: console.warn };
+  for (const k of ["log", "error", "warn"] as const) console[k] = (...a: unknown[]) => { logged.push(a.map(String).join(" ")); };
+  let error: any = null;
+  try {
+    await withConsoleFailing(mode, async () => {
+      error = await tools.handleToolCall(ctx, "update_item", { item_id: id, modification: "Make it shorter." }).then(() => null, (e: any) => e);
+    });
+  } finally {
+    Object.assign(console, originals);
+  }
+  return { error, started: h.jobPayloads.length > jobs, modelCalled: h.llmRequests.length > models, logged };
+}
+
+test("the GraphQL backend's own failures reaching the console are structured, safe and stop the update (#162)", async () => {
+  for (const [mode, publicError, message] of [
+    ["drop", failed("unavailable", RETRY), /didn't answer/],
+    ["unreadable", failed("unavailable", RETRY), /cut off/],
+    ["503", failed("unavailable", RETRY), /refused the request \(503\)/],
+    ["401", failed("authentication", { action: "reauthenticate", operation: null }), /refused the request \(401\)/],
+  ] as const) {
+    const r = await updateViaConsole(mode);
+    assert.ok(r.error instanceof structured.StructuredToolError, `${mode}: ${r.error?.name}: ${r.error?.message}`);
+    assert.deepEqual(r.error.publicError, publicError, mode);
+    assert.match(r.error.message, message, mode);
+    assert.ok(!r.error.message.includes(SENTINEL), `${mode}: the console's body is not in the message`);
+    assert.ok(!r.logged.some(l => l.includes(SENTINEL)), `${mode}: nor in any log line`);
+    assert.deepEqual([r.started, r.modelCalled], [false, false], `${mode}: nothing started`);
+  }
+});
+
+test("a typed free-plan refusal from the console is kept as it was (#162)", async () => {
+  const r = await updateViaConsole("free-plan");
+  assert.equal(r.error?.name, "FreePlanLimitError", String(r.error?.message));
+  assert.deepEqual([r.started, r.modelCalled], [false, false]);
+});
+
+// Review of #162 (2): a lost or refused compile's fields come only from a
+// request's diagnostic, never from the program's own (edit-source).
+test("a lost compile led by a source diagnostic is still an outage, not an edit (#162)", async () => {
+  const source = { message: "Syntax error", from: 1, to: 2, code: "syntax-error", reason: "syntax-error", category: "malformed", recovery: { action: "edit-source", operation: null } };
+  await stops(() => ({ status: 200, body: { status: "success", data: { errors: [source, { message: "lost", from: -1, to: -1 }], responseLost: true } } }),
+    failed("unavailable", RETRY), /compile didn't answer/);
+  await stops(() => ({ status: 200, body: { status: "success", data: { errors: [source, { message: "denied", from: -1, to: -1, code: "not-granted", category: "permission", recovery: { action: "change-connection", operation: null } }], refused: true } } }),
+    failed("permission", { action: "change-connection", operation: null }, "not-granted"), /compile was refused/);
+  await stops(() => ({ status: 200, body: { status: "success", data: { errors: [source], refused: true } } }),
+    failed("permission", { action: "none", operation: null }), /compile was refused/);
+});
+
+// Review of #162 (3): REST keeps the api's validated reason, on both routes,
+// as MCP does (the refused-request test above, on both backends).
+test("REST keeps the api's reason on both data routes (#162)", async () => {
+  const id = await readyItem();
+  h.setData(() => ({ status: 403, body: { status: "error", error: { message: "no", reason: "not-granted", category: "permission", recovery: { action: "change-connection", operation: null } } } }));
+  for (const [path, op] of [[`/items/${id}/data`, "get_item_data"], [`/items/${id}?include=data`, "get_item"]] as const) {
+    const res = await call(path);
+    assert.equal(res.status, 403, path);
+    const problem = await conforms(res, op);
+    assert.deepEqual([problem.code, problem.reason, problem.category, problem.recovery],
+      ["data_request_failed", "not-granted", "permission", { action: "change-connection", operation: null }], path);
+  }
+  h.setData(() => ({ status: 403, body: { status: "error", error: { message: "no", reason: "Not A Reason!", category: "permission" } } }));
+  const invalid = await conforms(await call(`/items/${id}/data`), "get_item_data");
+  assert.equal(invalid.reason, undefined, "an invalid reason is dropped");
+});
