@@ -36,8 +36,8 @@
 // leave it pending, resumable. An operation the api already holds under the opId is reconciled
 // first, by exact-digest replay; only a NEW operation waits (pending, nothing registered at the
 // api) while another operation is continuing the source. The recipient's existence is checked
-// in registration's transaction and again in C1's, where authority moves to them; a refusal
-// there finishes only this request's operation.
+// in registration's transaction and again in C1's, which allocates the destination (authority
+// publishes at C4); a refusal there finishes only this request's operation.
 
 import { db } from "./db.js";
 import { RESPONDENT_SESSION_FIELD, isRespondentBound, respondentSessionsEnabled, surveySessions, type TaskHead } from "./respondent-session.js";
@@ -151,7 +151,7 @@ async function register({ actionId, bindings, readTask, now }: {
         const current = (await tx.get(ref)).data() as TransferRegistration | undefined;
         if (current) return sameBindings(current, actionId, digest, bindings) ? current : { mismatch: true as const };
         const [item, recipient] = await Promise.all([tx.get(itemRef), tx.get(recipientRef)]);
-        // The recipient still exists as authority is bound to them (C1 checks again).
+        // The recipient still exists as the request is bound to them (C1 checks again).
         if (!recipient.exists) return { refused: "recipient-unknown" };
         if (!sameSource(read, item.data())) throw new SourceChanged();
         const registration: TransferRegistration = {
