@@ -492,10 +492,18 @@ const typeDefs = `
     lang: String!
   }
 
+  # An item the claim left in the workspace: a survey response, continued by its own action.
+  type ClaimSkippedItem {
+    sourceId: String!
+    lang: String!
+    reason: String!
+  }
+
   type ClaimResult {
     transferred: Int!
     sessionNamespace: String!
     items: [ClaimedItem!]!
+    skipped: [ClaimSkippedItem!]!
   }
 
   type Mutation {

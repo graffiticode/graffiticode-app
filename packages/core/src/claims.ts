@@ -7,7 +7,7 @@ import { adoptSiblingWorkspace } from "./lib/workspace-adoption.js";
 import { mintSessionToken, isSessionTokenConfigured } from "./lib/free-plan-session-token.js";
 import { mintClaimToken } from "./lib/claim-token.js";
 import { db } from "./db.js";
-import { assertCopyAllowed, withoutRespondentSession } from "./respondent-session.js";
+import { isRespondentBound, refusal, respondentSessionsEnabled, taskHead, withoutRespondentSession } from "./respondent-session.js";
 import type { AuthArg } from "./types.js";
 
 /**
@@ -178,6 +178,8 @@ export function logClaimEvent(fields: {
   err?: string;
   claimId?: string;
   items?: { from: string; to: string }[];
+  // Survey responses left in the workspace (a count: never their content).
+  skipped?: number;
 }) {
   try {
     console.log(JSON.stringify({
@@ -187,6 +189,7 @@ export function logClaimEvent(fields: {
       session: fields.session,
       claim_id: fields.claimId,
       transferred: fields.transferred,
+      skipped: fields.skipped || undefined,
       items: fields.items?.slice(0, CLAIM_ITEMS_LOGGED_MAX),
       items_truncated:
         fields.items && fields.items.length > CLAIM_ITEMS_LOGGED_MAX ? fields.items.length : undefined,
@@ -195,6 +198,34 @@ export function logClaimEvent(fields: {
   } catch {
     // ignore
   }
+}
+
+// An item the ordinary claim left in the workspace, and why: a survey response (L0182), which is
+// continued by its own action rather than copied.
+export type ClaimSkippedItem = { sourceId: string; lang: string; reason: "survey-response" };
+
+// How the ordinary claim treats an item, from its canonical task (the api's head of item.taskId,
+// read with the trial account's authority). Uncertain is refused (RespondentSessionRefused),
+// before anything is copied:
+//   - the task can't be read                         respondent-session-program-unavailable
+//   - the label and the task disagree about a survey  respondent-session-language-mismatch
+//   - a cached program with no task to prove it       respondent-session-unverified
+// With no program at all, the label decides.
+export async function claimClassification(data: any, trialAuth: AuthArg): Promise<"ordinary" | "survey-response"> {
+  const labelBound = isRespondentBound(data?.lang);
+  if (typeof data?.taskId === "string" && data.taskId) {
+    let lang: unknown;
+    try {
+      ({ lang } = await taskHead(data.taskId, trialAuth));
+    } catch {
+      throw refusal("respondent-session-program-unavailable");
+    }
+    const taskBound = isRespondentBound(lang);
+    if (taskBound !== labelBound) throw refusal("respondent-session-language-mismatch");
+    return taskBound ? "survey-response" : "ordinary";
+  }
+  if (data?.code !== undefined && data?.code !== null) throw refusal("respondent-session-unverified");
+  return labelBound ? "survey-response" : "ordinary";
 }
 
 export async function claimFreePlanSession({
@@ -223,13 +254,22 @@ export async function claimFreePlanSession({
     .where("sessionNamespace", "==", sessionNamespace)
     .get();
 
-  // A workspace holding a respondent-bound item can't be claimed yet (respondent-session.ts):
-  // the whole claim is refused before anything is copied, decided by each item's canonical
-  // task, so nothing is left half-claimed.
-  for (const doc of snapshot.docs) {
-    const data = doc.data();
-    if (typeof data.expiresAt === "number" && data.expiresAt <= now) continue;
-    await assertCopyAllowed({ label: data.lang, taskId: data.taskId, code: data.code, auth: trialAuth });
+  // With RESPONDENT_SESSIONS on, every item is classified from its canonical task BEFORE anything
+  // is copied (claimClassification). Survey responses are skipped and reported: they are
+  // continued by their own action (continuation-actions.ts), never copied, and their sources are
+  // left untouched. An item whose classification is uncertain refuses the whole claim, with
+  // nothing copied. With it off, every item is copied, as before.
+  const skipped: ClaimSkippedItem[] = [];
+  const skip = new Set<string>();
+  if (respondentSessionsEnabled()) {
+    for (const doc of snapshot.docs) {
+      const data = doc.data();
+      if (typeof data.expiresAt === "number" && data.expiresAt <= now) continue;
+      if ((await claimClassification(data, trialAuth)) === "survey-response") {
+        skip.add(doc.id);
+        skipped.push({ sourceId: doc.id, lang: String(data.lang || ""), reason: "survey-response" });
+      }
+    }
   }
 
   let transferred = 0;
@@ -238,6 +278,7 @@ export async function claimFreePlanSession({
   for (const doc of snapshot.docs) {
     const data = doc.data();
     if (typeof data.expiresAt === "number" && data.expiresAt <= now) continue;
+    if (skip.has(doc.id)) continue;
 
     // The lazy repost in getItem/getItems needs an accurate AST. The taskId on
     // the doc is authoritative (api.graffiticode.org owns the canonical task),
@@ -300,11 +341,12 @@ export async function claimFreePlanSession({
   }
 
   items.sort((a, b) => b.created - a.created);
-  logClaimEvent({ outcome: "ok", transferred, session: sessionNamespace, claimId, items: claimedPairs });
+  logClaimEvent({ outcome: "ok", transferred, session: sessionNamespace, claimId, items: claimedPairs, skipped: skipped.length });
   return {
     transferred,
     sessionNamespace,
     items: items.map(({ id, lang }) => ({ id, lang })),
+    skipped,
   };
   } catch (err: any) {
     logClaimEvent({ outcome: "error", session: sessionNamespace, claimId, err: String(err?.message ?? err) });

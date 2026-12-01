@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import ClaimSkippedNote from '../components/ClaimSkippedNote';
 import { useRouter } from 'next/router';
 import { useAuth } from 'reactfire';
 import { signOut } from 'firebase/auth';
@@ -57,7 +58,8 @@ export default function Claim() {
   const [host, setHost] = useState<ClientHost>('unknown');
   // Set once the copy succeeds — this is the success screen's gate, and it holds the
   // item we hand the "Open item" button.
-  const [claimed, setClaimed] = useState<{ count: number; target: string } | null>(null);
+  const [claimed, setClaimed] = useState<{ count: number; target: string; skipped: number } | null>(null);
+  const [claimSkipped, setClaimSkipped] = useState(0);
   const [apiKey, setApiKey] = useState<{ id: string; token: string } | null>(null);
   const [creatingKey, setCreatingKey] = useState(false);
   const [keyError, setKeyError] = useState<string | null>(null);
@@ -159,6 +161,7 @@ export default function Claim() {
     setClaiming(true);
     setClaimError(null);
     setClaimEmpty(false);
+    setClaimSkipped(0);
     try {
       const idToken = await user.getToken();
       const resp = await fetch('/api', {
@@ -173,6 +176,7 @@ export default function Claim() {
               transferred
               sessionNamespace
               items { id lang }
+              skipped { sourceId lang reason }
             }
           }`,
           variables: { token },
@@ -184,8 +188,11 @@ export default function Claim() {
       }
       const result = json.data?.claimFreePlanSession;
       const items: { id: string; lang: string }[] = Array.isArray(result?.items) ? result.items : [];
+      // Survey responses the claim left in the workspace (continued separately, never copied).
+      const skippedCount = Array.isArray(result?.skipped) ? result.skipped.length : 0;
       if (items.length === 0) {
         sessionStorage.removeItem(CLAIM_TOKEN_KEY);
+        setClaimSkipped(skippedCount);
         setClaimEmpty(true);
         return;
       }
@@ -205,7 +212,7 @@ export default function Claim() {
         : `/items/${items[0].id}`;
       // The consent page reads this to keep reconnecting the agent sign-in only.
       markClaimed();
-      setClaimed({ count: items.length, target });
+      setClaimed({ count: items.length, target, skipped: skippedCount });
     } catch (err: any) {
       // Leave the token in place so "Try again" can retry.
       setClaimError(err?.message || 'Failed to claim items');
@@ -307,6 +314,7 @@ export default function Claim() {
             <p className="text-sm text-gray-600 mb-6 text-center">
               They&rsquo;re in your account now.
             </p>
+            <ClaimSkippedNote count={claimed.skipped} className="mb-6 text-center" />
 
             <div className="border-t border-gray-200 pt-5 mb-6">
               <ConnectAgentInstructions
@@ -369,10 +377,14 @@ export default function Claim() {
 
           {!claiming && !claimError && claimEmpty && (
             <>
-              <h1 className="text-xl font-semibold text-gray-900 mb-2">Nothing to claim</h1>
-              <p className="text-sm text-gray-600 text-center max-w-sm mb-4">
-                This trial session has expired or never contained any items.
-              </p>
+              <h1 className="text-xl font-semibold text-gray-900 mb-2">{claimSkipped > 0 ? 'No items copied' : 'Nothing to claim'}</h1>
+              {claimSkipped > 0 ? (
+                <ClaimSkippedNote count={claimSkipped} className="text-center max-w-sm mb-4" />
+              ) : (
+                <p className="text-sm text-gray-600 text-center max-w-sm mb-4">
+                  This trial session has expired or never contained any items.
+                </p>
+              )}
               <button
                 type="button"
                 className="rounded-none border border-gray-300 bg-white px-4 py-2 text-sm text-gray-700 hover:bg-gray-50"

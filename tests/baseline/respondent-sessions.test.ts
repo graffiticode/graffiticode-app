@@ -203,7 +203,7 @@ test("the commit decides from what its transaction reads: a session established 
   assert.deepEqual(sessionsOf(q.code), ["item-Q"]);
 });
 
-test("Copy without its source item, and claim, of a respondent-bound item are refused; Share makes a fresh copy", async () => {
+test("Copy without its source item is refused; Share makes a fresh copy; a claim with an uncertain item is refused whole", async () => {
   await seed("alice", "item-C", { src: PROGRAM, foldWith: "item-C", respondentSession: "item-C" });
   await h.db.doc("users/bob").set({ name: "bob" });
   // A new item from the same task, not naming its source item (the Copy menu names it:
@@ -216,8 +216,9 @@ test("Copy without its source item, and claim, of a respondent-bound item are re
   const copy = (await h.db.doc(`users/bob/items/${shared.newItemId}`).get()).data();
   assert.equal(copy.respondentSession, shared.newItemId);
   assert.deepEqual(sessionsOf(copy.code), [shared.newItemId]);
-  // Claim: a workspace holding a survey is refused whole, before anything is copied, so the
-  // existing claim page shows the refusal rather than "Nothing to claim".
+  // Claim: survey responses are skipped and reported (claim-skip-surveys.test.ts), but an item
+  // whose label and task disagree is uncertain, so the whole claim is refused before anything is
+  // copied, and the claim page shows the refusal rather than "Nothing to claim".
   const trial = { uid: TRIAL_UID, token: userToken(TRIAL_UID) };
   const live = { freePlan: true, sessionNamespace: "ws-a", expiresAt: Date.now() + 3_600_000 };
   await h.db.doc(`users/${TRIAL_UID}/items/trial-other`).set({ id: "trial-other", name: "x", lang: "0175", mark: 1, help: "[]", client: "mcp", created: 1, updated: 1, ...live });
@@ -226,14 +227,14 @@ test("Copy without its source item, and claim, of a respondent-bound item are re
   await seed(TRIAL_UID, "trial-disguised", { src: PROGRAM, foldWith: "trial-disguised", extra: { ...live, lang: "0175" } });
   const before = (await h.db.collection(`users/${TRIAL_UID}/items`).get()).docs.map((d: any) => d.data());
   for (const ns of ["ws-a"]) {
-    await assert.rejects(core.claimFreePlanSession({ auth: alice, trialAuth: trial, sessionNamespace: ns, sessionUuid: "u-1" }), /copied, shared or claimed/);
+    await assert.rejects(core.claimFreePlanSession({ auth: alice, trialAuth: trial, sessionNamespace: ns, sessionUuid: "u-1" }), /language and its program's disagree/);
   }
   assert.equal((await h.db.collection("users/alice/items").get()).docs.filter((d: any) => !["item-C", "item-C2"].includes(d.id)).length, 0);
   assert.deepEqual((await h.db.collection(`users/${TRIAL_UID}/items`).get()).docs.map((d: any) => d.data()), before);
   // Through GraphQL, as the claim page calls it: an error, with the reason's message.
   const { mintClaimToken } = await import("@graffiticode-app/core/lib/claim-token");
   const claimToken = await mintClaimToken({ sessionNamespace: "ws-a", sessionUuid: "u-1" });
-  assert.match(errorOf(await h.gql(`mutation($t:String!){ claimFreePlanSession(token:$t){ transferred } }`, { t: claimToken }, ALICE)).message, /copied, shared or claimed/);
+  assert.match(errorOf(await h.gql(`mutation($t:String!){ claimFreePlanSession(token:$t){ transferred } }`, { t: claimToken }, ALICE)).message, /language and its program's disagree/);
 });
 
 test("flag off: L0182 behaves as today, and a copy never carries the source's session", async () => {
