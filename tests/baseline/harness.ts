@@ -163,6 +163,10 @@ function fakeBackend(calls: Calls, state: BackendState) {
     if (req.method === "GET" && url.pathname === "/data") {
       const id = url.searchParams.get("id");
       const r = state.data({ id: String(id) });
+      if (typeof r.raw === "string") {
+        res.writeHead(r.status, { "content-type": "application/json" });
+        return res.end(r.raw);
+      }
       if (typeof r.cutAfter === "string") {
         // The headers and the partial body reach the client first; then the
         // connection ends mid-body.
@@ -196,7 +200,9 @@ export type LlmResponder = (req: { system?: string; messages: any[]; model: stri
 // answer for a task id. By default a clean compile.
 // `cutAfter`: send the status and only this much of the body, then end the
 // connection (a body interrupted mid-stream).
-export type DataResponder = (req: { id: string }) => { status: number; body: unknown; cutAfter?: string };
+// `raw`: send this text as the whole body, as it is (a complete answer that
+// isn't JSON).
+export type DataResponder = (req: { id: string }) => { status: number; body: unknown; cutAfter?: string; raw?: string };
 
 function sseOf(text: string) {
   const lines = [

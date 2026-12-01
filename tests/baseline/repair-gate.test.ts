@@ -108,6 +108,32 @@ test("a 200 whose body is cut off mid-stream: no repair, and it fails retryably 
     { code: "compile-response-lost", retryable: true, recovery: { action: "none", operation: null } });
 });
 
+// Review of #151 (round 3): the response's content never reaches the logs,
+// whatever is wrong with it.
+test("a malformed or cut-off answer's content never reaches the logs", async () => {
+  // Short enough to survive V8's quoting, which keeps a bad body's first ten characters.
+  const SENTINEL = "SNTL151";
+  const seen: string[] = [];
+  const methods = ["log", "info", "warn", "error", "debug"] as const;
+  const saved = methods.map(m => console[m]);
+  methods.forEach((m, i) => { console[m] = (...args: unknown[]) => { seen.push(args.map(a => { try { return typeof a === "string" ? a : a instanceof Error ? `${a.message} ${a.stack}` : JSON.stringify(a); } catch { return String(a); } }).join(" ")); saved[i].apply(console, args); }; });
+  try {
+    // A complete body that isn't JSON (the parser's message quotes it), and one cut off mid-stream.
+    const malformed = await run(() => ({ status: 200, body: null, raw: `${SENTINEL} is not JSON` }));
+    const cut = await run(() => ({ status: 200, body: null, cutAfter: `{"status":"success","data":{"secret":"${SENTINEL}` }));
+    for (const { calls, item } of [malformed, cut]) {
+      assert.equal(calls, clean);
+      assert.equal(item.generationFailure?.code, "compile-response-lost");
+      assert.equal(item.generationFailure?.retryable, true);
+      assert.ok(!JSON.stringify(item).includes(SENTINEL), "the sentinel reached the item");
+    }
+  } finally {
+    methods.forEach((m, i) => { console[m] = saved[i]; });
+  }
+  assert.ok(seen.some(line => line.includes("body lost")), "the marker was logged");
+  assert.deepEqual(seen.filter(line => line.includes(SENTINEL)), []);
+});
+
 // Review of #151 (4): the failure is the one that stopped repair, not the
 // first structured diagnostic.
 test("mixed diagnostics record the blocking one, not a source error before it", async () => {

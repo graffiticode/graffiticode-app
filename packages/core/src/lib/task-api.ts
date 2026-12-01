@@ -154,6 +154,13 @@ export async function recompileTask({ authToken, id }: { authToken: string; id: 
   return await get(`/data?id=${encodeURIComponent(id)}&refresh=1`) as any;
 }
 
+// A network error's code (ECONNREFUSED, UND_ERR_SOCKET, ...), never its
+// message, or "unknown".
+const networkCodeOf = (x: unknown): string => {
+  const code = (x as { cause?: { code?: unknown }; code?: unknown })?.cause?.code ?? (x as { code?: unknown })?.code;
+  return typeof code === "string" && /^[A-Z0-9_]{1,40}$/.test(code) ? code : "unknown";
+};
+
 // A compile as code generation's verification reads it (error handling 3e):
 // the HTTP status and the body, whatever the status, so a refusal keeps its
 // status, reason and recovery instead of reading as no answer (getData
@@ -162,17 +169,20 @@ export async function recompileTask({ authToken, id }: { authToken: string; id: 
 // mid-body, or what arrived wasn't the JSON the api always sends): the answer
 // was lost, never taken as an empty one (review of #151).
 export async function getDataForVerification({ authToken, id }: { authToken: string; id: string }): Promise<{ status: number; body: any; bodyLost?: true }> {
+  // Logs carry fixed markers, the status and a network error code only: an
+  // exception's message can quote the response (a JSON parse error does) or
+  // the request URL, which holds the access token (review of #151).
   let res: Response;
   try {
     res = await fetch(`${getBaseUrlForApi()}/data?id=${encodeURIComponent(id)}&access_token=${encodeURIComponent(authToken)}`);
   } catch (x) {
-    console.log("getDataForVerification()", "ERROR", (x as Error)?.message ?? x);
+    console.log("getDataForVerification()", "no answer", networkCodeOf(x));
     return { status: 0, body: null };
   }
   try {
     return { status: res.status, body: await res.json() };
-  } catch (x) {
-    console.log("getDataForVerification()", "body lost", res.status, (x as Error)?.message ?? x);
+  } catch {
+    console.log("getDataForVerification()", "body lost", res.status);
     return { status: res.status, body: null, bodyLost: true };
   }
 }
