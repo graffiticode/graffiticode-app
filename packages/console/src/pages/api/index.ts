@@ -492,10 +492,19 @@ const typeDefs = `
     lang: String!
   }
 
+  # A survey response the claim copied (RESPONDENT_SESSIONS on): "session-kept", or why the
+  # copy carries no session ("historical-copy", "sessionless", "unresolved", "not-session-source").
+  type ClaimSessionItem {
+    id: String!
+    sourceId: String!
+    disposition: String!
+  }
+
   type ClaimResult {
     transferred: Int!
     sessionNamespace: String!
     items: [ClaimedItem!]!
+    sessions: [ClaimSessionItem!]!
   }
 
   type Mutation {
