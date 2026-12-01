@@ -80,6 +80,10 @@ const MESSAGES: Record<string, string> = {
     "Survey responses can't be copied, shared or claimed yet: a copy is a new respondent and needs a fresh response. Nothing was copied.",
   "respondent-session-changed":
     "This survey response changed while the revision was prepared. Read it again, then retry.",
+  "respondent-copy-unsupported":
+    "This survey response's program isn't one survey in the supported form, so a fresh copy can't be made from it. Nothing was copied.",
+  "respondent-copy-not-applicable":
+    "Fresh copies are only for survey responses; this item is copied as before. Nothing was copied here.",
   "respondent-session-continuing":
     "This survey response is being continued under another owner, or already was, so it can't be changed here. Nothing was saved.",
 };
@@ -112,7 +116,12 @@ const DEPTH_LIMIT = 64;
 // The sessions of a supported survey program: the literal `session-id` values in its one
 // survey's attribute list, in order. null for anything else, which a session can't be read
 // from (several surveys, a computed or non-literal argument anywhere, an unknown word).
-export const surveySessions = (code: unknown): string[] | null => {
+export const surveySessions = (code: unknown): string[] | null => surveyForm(code)?.sessions ?? null;
+
+// The supported survey's parts (proposal §4.1): its one `id` literal, its `session-id` literals
+// in order, and whether it holds a response. null for anything else.
+export type SurveyForm = { id: string; sessions: string[]; responses: number };
+export const surveyForm = (code: unknown): SurveyForm | null => {
   const pool = poolOf(code);
   if (!pool || !Object.hasOwn(pool, "root")) return null;
   const node = (id: unknown): any => {
@@ -168,25 +177,28 @@ export const surveySessions = (code: unknown): string[] | null => {
   const attrs = node(survey.elts[0]);
   if (attrs?.tag !== "LIST") return null;
   const sessions: string[] = [];
-  let ids = 0;
+  const ids: string[] = [];
+  let responses = 0;
   for (const e of attrs.elts) {
     const a = node(e);
     if (!a || a.elts.length !== 1) return null;
     const arg = node(a.elts[0]);
     if (a.tag === "ID") {
-      if (str(arg) === null) return null;
-      ids += 1;
+      const id = str(arg);
+      if (id === null) return null;
+      ids.push(id);
     } else if (a.tag === "SESSION_ID") {
       const s = str(arg);
       if (s === null) return null;
       sessions.push(s);
     } else if (a.tag === "RESPONSE") {
       if (arg?.tag !== "LIST" || !responseValue(a.elts[0])) return null;
+      responses += 1;
     } else {
       return null;
     }
   }
-  return ids === 1 ? sessions : null;
+  return ids.length === 1 ? { id: ids[0], sessions, responses } : null;
 };
 
 // ---------------------------------------------------------------------------
