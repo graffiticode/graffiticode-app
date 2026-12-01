@@ -3,7 +3,7 @@
 // harness. Not wired to Copy or Share; called directly.
 import { test, before, after, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { start, userToken, type Harness } from "./harness";
+import { start, userToken, TRIAL_UID, type Harness } from "./harness";
 
 let h: Harness;
 let core: any;
@@ -180,4 +180,66 @@ test("off with the flag off; a hidden or missing source is not found", async () 
   await assert.rejects(core.copyRespondentItem({ auth: alice, itemId: "item-dest" }), /not found/i);
   await assert.rejects(core.copyRespondentItem({ auth: alice, itemId: "item-none" }), /not found/i);
   assert.equal((await itemsOf("alice")).length, 2);
+});
+
+// Review regressions (cab43557).
+test("Copy keeps ordinary Copy's allowance: a refused account gets no item and no task; a copy is counted once", async () => {
+  await seed("item-g", { code: await fold(ANSWERED(), "item-g") });
+  // A successful copy is billed as createItem bills a copied item.
+  const out = await core.copyRespondentItem({ auth: alice, itemId: "item-g" });
+  assert.equal((await itemDoc("alice", out.id)).billed, true);
+  assert.equal((await h.db.doc("usage/alice").get()).data().currentMonthTotal, 1);
+  // At the free tier's cap (its usage records say so too, so the self-heal agrees): refused.
+  await h.db.collection("usage").add({ userId: "alice", type: "item_created", units: 24, createdAt: new Date() });
+  await h.db.doc("usage/alice").update({ currentMonthTotal: 25 });
+  const items = (await itemsOf("alice")).length;
+  const posts = taskPosts();
+  await assert.rejects(core.copyRespondentItem({ auth: alice, itemId: "item-g" }), /limit|includes/i);
+  assert.equal((await itemsOf("alice")).length, items);
+  assert.equal(taskPosts(), posts);
+});
+
+test("Share never goes to the shared trial account: nothing is created there", async () => {
+  await seed("item-t", { code: await fold(ANSWERED(), "item-t") });
+  await h.db.doc(`users/${TRIAL_UID}`).set({ uid: TRIAL_UID }, { merge: true });
+  const before = (await h.db.collection(`users/${TRIAL_UID}/items`).get()).size;
+  await assert.rejects(core.shareRespondentItem({ auth: alice, itemId: "item-t", targetUserId: TRIAL_UID }), /not found/i);
+  assert.equal((await h.db.collection(`users/${TRIAL_UID}/items`).get()).size, before);
+  assert.equal((await h.db.doc("users/alice").get()).data().sharedItems, undefined);
+});
+
+test("Share tracking reads no inherited property, and keeps earlier records", async () => {
+  await h.db.doc("users/dave").set({ uid: "dave" });
+  await h.db.doc("users/alice").set({ sharedItems: { other: { sharedWith: ["dave"], sharedAt: { dave: 1 } } } }, { merge: true });
+  for (const id of ["constructor", "toString", "hasOwnProperty"]) {
+    await seed(id, { code: await fold(ANSWERED(), id) });
+    await core.shareRespondentItem({ auth: alice, itemId: id, targetUserId: "carol" });
+    await core.shareRespondentItem({ auth: alice, itemId: id, targetUserId: "dave" });
+    await core.shareRespondentItem({ auth: alice, itemId: id, targetUserId: "carol" });
+    const rec = (await h.db.doc("users/alice").get()).data().sharedItems[id];
+    assert.deepEqual(rec.sharedWith, ["carol", "dave"], id);
+    assert.deepEqual(Object.keys(rec.sharedAt).sort(), ["carol", "dave"], id);
+  }
+  assert.deepEqual((await h.db.doc("users/alice").get()).data().sharedItems.other, { sharedWith: ["dave"], sharedAt: { dave: 1 } });
+  assert.equal((await itemsOf("carol")).length, 6);
+  assert.equal((await itemsOf("dave")).length, 3);
+});
+
+test("Share commits the recipient's item and the sender's record together", async () => {
+  await seed("item-at", { code: await fold(ANSWERED(), "item-at") });
+  // The recipient vanishes after validation, before the commit: neither write lands.
+  const db = h.db;
+  const realRun = db.runTransaction.bind(db);
+  let removed = false;
+  (db as any).runTransaction = async (fn: any) => {
+    if (!removed) { removed = true; await db.doc("users/carol").delete(); }
+    return realRun(fn);
+  };
+  try {
+    await assert.rejects(core.shareRespondentItem({ auth: alice, itemId: "item-at", targetUserId: "carol" }), /not found/i);
+  } finally {
+    (db as any).runTransaction = realRun;
+  }
+  assert.equal((await itemsOf("carol")).length, 0);
+  assert.equal((await h.db.doc("users/alice").get()).data().sharedItems, undefined);
 });

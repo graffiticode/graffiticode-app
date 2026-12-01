@@ -22,12 +22,21 @@
 //   recipient on their first read, as a share is today), `help` empty, no spec, no version
 //   history, no transcript or cached recipe, `respondentSession` its own id. The source is only
 //   read, never written.
+// - Copy keeps ordinary Copy's allowance and accounting: the caller's creation gate
+//   (assertItemCreateAllowed) runs before anything is posted or created, and the new item is
+//   counted once (recordBillableItem), as createItem counts a copied item.
+// - Share goes only to a full account: never to a system account (the shared trial or eval
+//   account), whose items need a workspace this path can't name. The recipient's item and the
+//   sender's share record are committed in one transaction, and the record is written by field
+//   path, never read through an inherited property.
 
+import admin from "firebase-admin";
 import { db } from "./db.js";
 import { NotFoundError, requireFullAccount } from "./errors.js";
 import { findLanguageById } from "./lib/languages.js";
 import { parseCode, postTask } from "./lib/task-api.js";
-import { isItemVisibleToFreePlan } from "./access.js";
+import { assertItemCreateAllowed, isItemVisibleToFreePlan } from "./access.js";
+import { recordBillableItem } from "./billing.js";
 import { newItemDoc } from "./items.js";
 import {
   RESPONDENT_SESSION_FIELD, RespondentSessionRefused, isRespondentBound, refusal, respondentSessionsEnabled, surveyForm, taskHead,
@@ -103,9 +112,10 @@ const freshItem = ({ owner, id, source, name, code, taskId, now }: {
   copiedFrom: { item: source.id ?? null },
 });
 
-// Copy: a fresh copy in the caller's own items.
+// Copy: a fresh copy in the caller's own items, gated and counted as ordinary Copy is.
 export async function copyRespondentItem({ auth, itemId, name }: { auth: AuthArg; itemId: string; name?: string }) {
   const source = await readSource(auth, itemId);
+  await assertItemCreateAllowed(auth, source.lang);
   const ref = db().collection(`users/${auth.uid}/items`).doc();
   const { lang, code } = await reconstructFreshCopy({ auth, taskId: source.taskId, label: source.lang, newItemId: ref.id });
   let posted;
@@ -115,29 +125,37 @@ export async function copyRespondentItem({ auth, itemId, name }: { auth: AuthArg
     throw refusal("respondent-session-program-unavailable");
   }
   if (!posted?.id) throw refusal("respondent-session-program-unavailable");
-  await ref.create(freshItem({ owner: auth, id: ref.id, source: { ...source, id: itemId }, name, code, taskId: posted.id, now: Date.now() }));
+  const item: Record<string, any> = freshItem({ owner: auth, id: ref.id, source: { ...source, id: itemId }, name, code, taskId: posted.id, now: Date.now() });
+  await ref.create(item);
+  await recordBillableItem({ auth, itemId: ref.id, taskId: posted.id, lang: source.lang, client: item.client });
   return { id: ref.id, taskId: posted.id as string };
 }
 
+// The accounts no person signs in as (writes.ts): the shared trial account and the eval account.
+const systemUids = () => [process.env.FREE_PLAN_UID, process.env.EVAL_UID].filter((u): u is string => Boolean(u));
+
 // Share: a fresh copy in the recipient's items (its task is posted under the recipient when they
-// first read it, as a shared item's is). The sender's share record is kept as Share keeps it.
+// first read it, as a shared item's is). The recipient's item and the sender's share record are
+// committed together.
 export async function shareRespondentItem({ auth, itemId, targetUserId }: { auth: AuthArg; itemId: string; targetUserId: string }) {
   requireFullAccount(auth, "sharing");
   const source = await readSource(auth, itemId);
-  if (typeof targetUserId !== "string" || !targetUserId || !(await db().doc(`users/${targetUserId}`).get()).exists) {
+  if (typeof targetUserId !== "string" || !targetUserId || systemUids().includes(targetUserId)) {
     throw new NotFoundError("Target user not found");
   }
+  const targetRef = db().doc(`users/${targetUserId}`);
+  if (!(await targetRef.get()).exists) throw new NotFoundError("Target user not found");
   const ref = db().collection(`users/${targetUserId}/items`).doc();
   const { code } = await reconstructFreshCopy({ auth, taskId: source.taskId, label: source.lang, newItemId: ref.id });
   const now = Date.now();
-  await ref.create({ ...freshItem({ owner: { uid: targetUserId } as AuthArg, id: ref.id, source: { ...source, id: itemId }, code, taskId: null, now }), sharedFrom: auth.uid });
-  const senderRef = db().doc(`users/${auth.uid}`);
+  const item = { ...freshItem({ owner: { uid: targetUserId } as AuthArg, id: ref.id, source: { ...source, id: itemId }, code, taskId: null, now }), sharedFrom: auth.uid };
   await db().runTransaction(async (tx) => {
-    const shared = (await tx.get(senderRef)).data()?.sharedItems ?? {};
-    const entry = shared[itemId] ?? { sharedWith: [], sharedAt: {} };
-    if (!entry.sharedWith.includes(targetUserId)) entry.sharedWith.push(targetUserId);
-    entry.sharedAt[targetUserId] = now;
-    tx.set(senderRef, { sharedItems: { ...shared, [itemId]: entry } }, { merge: true });
+    if (!(await tx.get(targetRef)).exists) throw new NotFoundError("Target user not found");
+    tx.create(ref, item);
+    // By field path: the item and recipient ids are keys, never looked up on an object.
+    tx.set(db().doc(`users/${auth.uid}`), {
+      sharedItems: { [itemId]: { sharedWith: admin.firestore.FieldValue.arrayUnion(targetUserId), sharedAt: { [targetUserId]: now } } },
+    }, { merge: true });
   });
   return { id: ref.id };
 }
