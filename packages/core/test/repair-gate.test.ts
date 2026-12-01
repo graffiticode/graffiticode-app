@@ -52,3 +52,15 @@ test("a stopped repair records the api's reason and recovery, never edit-source 
   assert.equal(repairStopFailure({ errors: [{ message: "bad output", kind: "schema" }] }, "compiler-output").code, "compiler-output-invalid");
   assert.equal(repairStopFailure({ status: "error", error: { message: "down", statusCode: 503 } }, "request").retryable, true);
 });
+
+// Review of #151 (5): every branch of generateCodeForRequest that returns a
+// generation's errors spreads its failure through failureOf (the atomic one
+// and the composition fallback both do).
+test("failureOf carries a structured failure, and nothing else", async () => {
+  const { failureOf } = await import("../src/lib/code-generation/generate-for-request.js");
+  const failure = { code: "token-expired", retryable: false, message: "Sign in again.", recovery: { action: "reauthenticate", operation: null } };
+  assert.deepEqual(failureOf({ errors: [{ message: "x" }], failure }), { failure });
+  assert.deepEqual(failureOf({ errors: [{ message: "x" }] }), {});
+  assert.deepEqual(failureOf({ failure: "not one" }), {});
+  assert.deepEqual(failureOf(null), {});
+});

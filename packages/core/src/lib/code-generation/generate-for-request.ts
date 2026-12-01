@@ -57,6 +57,14 @@ import { getFirestore } from "../../utils/db/index.js";
 import { parseCode, postTask } from "../task-api.js";
 import { RespondentSessionRefused, assertProgramSession, governs } from "../../respondent-session.js";
 
+// A generation result's structured failure (error handling 3e: a repair
+// stopped by a failure not the program's), to spread into an errors return.
+// Every branch that returns a generation's errors uses it, so none drops it.
+export const failureOf = (result: unknown): { failure?: Record<string, unknown> } => {
+  const failure = result && typeof result === "object" ? (result as { failure?: unknown }).failure : undefined;
+  return failure && typeof failure === "object" ? { failure: failure as Record<string, unknown> } : {};
+};
+
 type AuthArg = {
   uid: string;
   token: string;
@@ -499,8 +507,7 @@ export async function generateCodeForRequest({
         if ('errors' in result && result.errors) {
           // Error handling 3e: a repair stopped by a failure not the program's
           // carries it, structured, for the job to record.
-          const failure = (result as any).failure ?? null;
-          return { src: null, taskId: null, language, description: null, changeSummary: null, model: null, provider: (result as any).provider ?? null, tier: (result as any).tier ?? null, usage: null, errors: mapUsageLimit(result.errors), upstreamLangs: [], rid, ...(failure ? { failure } : {}) };
+          return { src: null, taskId: null, language, description: null, changeSummary: null, model: null, provider: (result as any).provider ?? null, tier: (result as any).tier ?? null, usage: null, errors: mapUsageLimit(result.errors), upstreamLangs: [], rid, ...failureOf(result) };
         }
 
         const successResult = result as {
@@ -740,7 +747,8 @@ export async function generateCodeForRequest({
           // under a story about an upstream. mapUsageLimit for the same reason it wraps
           // every other generation error on this path.
           if (fallback?.errors) {
-            return { src: null, taskId: null, language, description: null, changeSummary: null, model, provider, tier, usage: null, errors: mapUsageLimit(fallback.errors), upstreamLangs: [], rid };
+            // As the atomic branch: a stopped repair's structured failure goes with it (3e).
+            return { src: null, taskId: null, language, description: null, changeSummary: null, model, provider, tier, usage: null, errors: mapUsageLimit(fallback.errors), upstreamLangs: [], rid, ...failureOf(fallback) };
           }
           const tReparse = Date.now();
           const reparsed = await parseCode({ lang: headLang, src: fallback.code, publicValues, accessToken: auth?.token });

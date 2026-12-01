@@ -71,6 +71,45 @@ for (const [name, data, failure] of cases) {
   });
 }
 
+// Review of #151 (1): the envelope's lost/refused flag decides before
+// success and before any origin mark.
+test("a lost answer with no errors is never a success: no repair, and it fails", async () => {
+  const { calls, item } = await run(envelope({ responseLost: true, errors: [] }));
+  assert.equal(calls, clean);
+  assert.equal(item.generationStatus, "failed");
+  assert.equal(item.generationFailure?.code, "compile-response-lost");
+  assert.equal(item.generationFailure?.retryable, true);
+});
+
+test("a lost answer marked as the source's is still not repaired", async () => {
+  const { calls, item } = await run(envelope({ responseLost: true, origin: "source", errors: [{ message: "Undefined reference 'foo'.", from: 0, to: 3 }] }));
+  assert.equal(calls, clean);
+  assert.equal(item.generationFailure?.code, "compile-response-lost");
+});
+
+// Review of #151 (3): an HTTP refusal keeps its status, reason and recovery.
+test("an HTTP 401 token-expired is recorded as itself: reauthenticate, not a retryable outage", async () => {
+  const { calls, item } = await run(() => ({
+    status: 401,
+    body: { status: "error", error: { code: 401, message: "the token has expired", reason: "token-expired", category: "authentication", version: 1, recovery: { action: "reauthenticate", operation: null } } },
+  }));
+  assert.equal(calls, clean);
+  assert.deepEqual({ code: item.generationFailure?.code, retryable: item.generationFailure?.retryable, recovery: item.generationFailure?.recovery, message: item.generationFailure?.message },
+    { code: "token-expired", retryable: false, recovery: { action: "reauthenticate", operation: null }, message: "the token has expired" });
+});
+
+// Review of #151 (4): the failure is the one that stopped repair, not the
+// first structured diagnostic.
+test("mixed diagnostics record the blocking one, not a source error before it", async () => {
+  const { calls, item } = await run(envelope({ errors: [
+    { message: "Fix this line.", from: 0, to: 3, reason: "source-error", recovery: { action: "edit-source", operation: null } },
+    { message: "Sign in again.", from: -1, to: -1, reason: "token-expired", recovery: { action: "reauthenticate", operation: null } },
+  ] }));
+  assert.equal(calls, clean);
+  assert.deepEqual({ code: item.generationFailure?.code, recovery: item.generationFailure?.recovery, message: item.generationFailure?.message },
+    { code: "token-expired", recovery: { action: "reauthenticate", operation: null }, message: "Sign in again." });
+});
+
 test("a source error still reaches repair", async () => {
   const { calls } = await run(envelope({ errors: [{ message: "Undefined reference 'foo'.", from: 0, to: 3 }] }));
   assert.ok(calls > clean, `expected a repair call: ${calls} vs ${clean}`);

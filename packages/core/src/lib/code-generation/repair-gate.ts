@@ -50,13 +50,13 @@ export function diagnosticOrigin(d: any): VerificationOrigin {
   return "source";
 }
 
-// A failed verification's origin: the envelope's flags first, then every
-// diagnostic. "source" only when the request was answered and every
-// diagnostic is the program's. A result verifyCode already marked (a parse
-// error, a request that failed) keeps its mark.
+// A failed verification's origin: the envelope's lost/refused flags before
+// anything else, a mark included; then a mark verifyCode made (a parse error,
+// a request that failed); then every diagnostic. "source" only when the
+// request was answered and every diagnostic is the program's.
 export function verificationOrigin(vr: any): VerificationOrigin {
-  if (vr?.origin === "source" || vr?.origin === "request" || vr?.origin === "compiler-output") return vr.origin;
   if (unansweredOf(vr)) return "request";
+  if (vr?.origin === "source" || vr?.origin === "request" || vr?.origin === "compiler-output") return vr.origin;
   const diagnostics = diagnosticsOf(vr);
   if (diagnostics.length === 0) return vr?.error ? "request" : "source";
   const origins = diagnostics.map(diagnosticOrigin);
@@ -76,21 +76,27 @@ export const repairable = (vr: any): boolean => verificationOrigin(vr) === "sour
 export function repairStopFailure(vr: any, origin: VerificationOrigin): JobFailure & { recovery: Recovery } {
   const diagnostics = diagnosticsOf(vr);
   const unanswered = unansweredOf(vr);
+  // What stopped repair: a request's own error (a refused call: its status,
+  // reason and recovery), then the diagnostics that aren't the program's, in
+  // order. Never a source diagnostic beside them (review of #151): its code
+  // and recovery aren't why repair stopped.
+  const blocking = diagnostics.filter(d => diagnosticOrigin(d) !== "source");
+  const requestError = vr?.error && typeof vr.error === "object" ? vr.error : null;
   // A lost answer decides as it decided the gate: nothing a diagnostic in it
-  // says is the answer's. Otherwise a diagnostic's reason and recovery, but
-  // never edit-source: the program isn't what stopped this.
-  const found = unanswered === "lost" ? {} as ReturnType<typeof firstPublicFailure> : firstPublicFailure(diagnostics);
+  // says is the answer's. Never edit-source: the program isn't what stopped this.
+  const found = unanswered === "lost" ? {} as ReturnType<typeof firstPublicFailure> : firstPublicFailure([requestError, ...blocking]);
   if (found.recovery?.action === "edit-source") delete found.recovery;
-  const first = diagnostics[0];
-  const category = categoryOf(first?.category);
-  const statusCode = Number(vr?.error?.statusCode);
+  const first = blocking[0] ?? diagnostics[0];
+  const category = categoryOf(requestError?.category) ?? categoryOf(first?.category);
+  const statusCode = Number(requestError?.statusCode);
+  const codeOf = (d: any) => (typeof d?.code === "string" && /^[a-z0-9]+(?:[-:_][a-z0-9]+)*$/.test(d.code) ? d.code : null);
   const reason = found.reason
-    ?? (unanswered === "lost" ? "compile-response-lost" : typeof first?.code === "string" && /^[a-z0-9]+(?:[-:_][a-z0-9]+)*$/.test(first.code) ? first.code : null);
+    ?? (unanswered === "lost" ? "compile-response-lost" : codeOf(first));
   const recovery = found.recovery && found.recovery.action !== "retry-same-key" ? found.recovery : NO_RECOVERY;
   const retryable = unanswered === "lost"
     || category === "unavailable"
     || found.recovery?.action === "retry-same-key"
-    || statusCode === 503 || statusCode === 502;
-  const message = String(vr?.error?.message ?? first?.message ?? "The program couldn't be checked.").slice(0, 1000);
+    || statusCode === 503 || statusCode === 502 || statusCode === 0 || vr?.unavailable === true;
+  const message = String(blocking[0]?.message ?? requestError?.message ?? first?.message ?? "The program couldn't be checked.").slice(0, 1000);
   return { code: reason ?? (origin === "compiler-output" ? "compiler-output-invalid" : "verification-failed"), retryable, message, recovery };
 }

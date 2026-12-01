@@ -40,7 +40,8 @@ export async function parseCode(
     const lexicon = await getLanguageLexicon(lang, accessToken);
     if (!lexicon) {
       // lexicon.json couldn't be fetched — treat the language service as offline.
-      return { code: null, errors: [{ message: languageOfflineMessage(lang), from: -1, to: -1 }] };
+      // `unavailable`: not the program's error (error handling 3e: never repaired).
+      return { code: null, errors: [{ message: languageOfflineMessage(lang), from: -1, to: -1 }], unavailable: true as const };
     }
     const nodePool = await parser.parse(lang, src, lexicon, buildParseCallbacks({ publicValues }));
 
@@ -70,7 +71,7 @@ export async function parseCode(
     return { code: JSON.stringify(nodePool), errors: null };
   } catch (err) {
     if (isLanguageOfflineError(err)) {
-      return { code: null, errors: [{ message: languageOfflineMessage(lang), from: -1, to: -1 }] };
+      return { code: null, errors: [{ message: languageOfflineMessage(lang), from: -1, to: -1 }], unavailable: true as const };
     }
     return { code: null, errors: [{ message: err.message || "Parse error", from: -1, to: -1 }] };
   }
@@ -151,6 +152,23 @@ export async function recompileTask({ authToken, id }: { authToken: string; id: 
     authorization: authToken,
   });
   return await get(`/data?id=${encodeURIComponent(id)}&refresh=1`) as any;
+}
+
+// A compile as code generation's verification reads it (error handling 3e):
+// the HTTP status and the body, whatever the status, so a refusal keeps its
+// status, reason and recovery instead of reading as no answer (getData
+// returns nothing for any non-200). `body` is null when there was no answer
+// or it wasn't JSON.
+export async function getDataForVerification({ authToken, id }: { authToken: string; id: string }): Promise<{ status: number; body: any }> {
+  try {
+    const res = await fetch(`${getBaseUrlForApi()}/data?id=${encodeURIComponent(id)}&access_token=${encodeURIComponent(authToken)}`);
+    let body: any = null;
+    try { body = await res.json(); } catch { body = null; }
+    return { status: res.status, body };
+  } catch (x) {
+    console.log("getDataForVerification()", "ERROR", (x as Error)?.message ?? x);
+    return { status: 0, body: null };
+  }
 }
 
 // With a connection, this is a view of the caller's stored result for the

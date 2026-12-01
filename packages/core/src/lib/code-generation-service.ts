@@ -14,7 +14,7 @@ import { db } from "../db.js";
 import * as fs from "fs";
 import * as path from "path";
 import { postApiCompile, getLanguageAsset, getLanguageLexicon, isLangOverridden, languageOfflineMessage, isLanguageOfflineError } from "./api.js";
-import { postTask, getData, parseCode } from "./task-api.js";
+import { postTask, getDataForVerification, parseCode } from "./task-api.js";
 import admin from "firebase-admin";
 import { coreConfig } from "../config.js";
 import { ragLog, generateRequestId } from "./logger.js";
@@ -73,7 +73,7 @@ import { checkBurstLimit } from "./free-plan-throttle.js";
 import { recordSpend, assertFreePlanPromptLength } from "./free-plan-quota.js";
 import { estimateUsdCost } from "./model-pricing.js";
 import { recordTokenUsage, Stage } from "./token-usage-service.js";
-import { repairable, repairStopFailure, verificationOrigin } from "./code-generation/repair-gate.js";
+import { repairable, repairStopFailure, unansweredOf, verificationOrigin } from "./code-generation/repair-gate.js";
 
 // Sentinel itemId injected during code-generation verification. Side-effecting
 // dialects MUST treat a compile whose itemId (e.g. L0158's `lrn-id`) equals this
@@ -839,8 +839,10 @@ async function verifyCode(code, authToken, lang, rid = null, isPublic = false) {
         },
         errors: parseResult.errors,
         data: null,
-        // Error handling 3e: the program's own syntax error, which repair fixes.
-        origin: "source",
+        // Error handling 3e: the program's own syntax error, which repair
+        // fixes; a lexicon that couldn't be loaded (the language offline) is
+        // the request's, never repaired.
+        ...((parseResult as { unavailable?: boolean }).unavailable ? { origin: "request", unavailable: true } : { origin: "source" }),
       };
     }
 
@@ -887,14 +889,22 @@ async function verifyCode(code, authToken, lang, rid = null, isPublic = false) {
       };
     }
 
-    const compileResponse = await getData({ authToken, id });
-    // No answer at all: getData gives none for any refusal, outage or
-    // unreachable api (task-api.ts). Error handling 3e: a request failure,
-    // said plainly, never a program error to repair.
+    // Error handling 3e: the status and body, so a refusal keeps its status,
+    // reason and recovery (an HTTP 401 token-expired says reauthenticate),
+    // and no answer at all is an outage. Neither is the program's to repair.
+    const answered = await getDataForVerification({ authToken, id });
+    const compileResponse = answered.status === 200 && answered.body && typeof answered.body === "object" ? answered.body.data : null;
     if (!compileResponse || typeof compileResponse !== "object") {
+      const error = answered.body?.error && typeof answered.body.error === "object" ? answered.body.error : {};
       return {
         status: "error",
-        error: { message: "The language service didn't answer the check.", statusCode: 503 },
+        error: {
+          message: typeof error.message === "string" && error.message ? error.message : "The language service didn't answer the check.",
+          statusCode: answered.status || 503,
+          ...(typeof error.reason === "string" ? { reason: error.reason } : {}),
+          ...(typeof error.category === "string" ? { category: error.category } : {}),
+          ...(error.recovery ? { recovery: error.recovery } : {}),
+        },
         data: null,
         origin: "request",
       };
@@ -969,6 +979,9 @@ async function verifyCode(code, authToken, lang, rid = null, isPublic = false) {
 // code. Treat an empty errors array (or none) as success.
 function verificationSucceeded(vr: any): boolean {
   if (!vr) return false;
+  // Error handling 3e: a lost or refused answer is never a success, whatever
+  // its errors list says (a lost answer can carry `errors: []`).
+  if (unansweredOf(vr)) return false;
   if (vr.error) return false;
   if (vr.status === "error") return false;
   const e = vr.errors;
