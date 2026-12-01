@@ -14,7 +14,7 @@ import { db } from "../db.js";
 import * as fs from "fs";
 import * as path from "path";
 import { postApiCompile, getLanguageAsset, getLanguageLexicon, isLangOverridden, languageOfflineMessage, isLanguageOfflineError } from "./api.js";
-import { postTask, getData, parseCode } from "./task-api.js";
+import { postTask, getDataForVerification, parseCode } from "./task-api.js";
 import admin from "firebase-admin";
 import { coreConfig } from "../config.js";
 import { ragLog, generateRequestId } from "./logger.js";
@@ -73,6 +73,7 @@ import { checkBurstLimit } from "./free-plan-throttle.js";
 import { recordSpend, assertFreePlanPromptLength } from "./free-plan-quota.js";
 import { estimateUsdCost } from "./model-pricing.js";
 import { recordTokenUsage, Stage } from "./token-usage-service.js";
+import { repairable, repairStopFailure, unansweredOf, verificationOrigin } from "./code-generation/repair-gate.js";
 
 // Sentinel itemId injected during code-generation verification. Side-effecting
 // dialects MUST treat a compile whose itemId (e.g. L0158's `lrn-id`) equals this
@@ -838,6 +839,10 @@ async function verifyCode(code, authToken, lang, rid = null, isPublic = false) {
         },
         errors: parseResult.errors,
         data: null,
+        // Error handling 3e: the program's own syntax error, which repair
+        // fixes; a lexicon that couldn't be loaded (the language offline) is
+        // the request's, never repaired.
+        ...((parseResult as { unavailable?: boolean }).unavailable ? { origin: "request", unavailable: true } : { origin: "source" }),
       };
     }
 
@@ -861,6 +866,7 @@ async function verifyCode(code, authToken, lang, rid = null, isPublic = false) {
           status: "error",
           error: { message: languageOfflineMessage(lang), statusCode: postError.statusCode || 503 },
           data: null,
+          origin: "request",
         };
       }
       return {
@@ -870,6 +876,7 @@ async function verifyCode(code, authToken, lang, rid = null, isPublic = false) {
           statusCode: postError.statusCode || 500
         },
         data: null,
+        origin: "request",
       };
     }
 
@@ -878,10 +885,43 @@ async function verifyCode(code, authToken, lang, rid = null, isPublic = false) {
         status: "error",
         error: { message: "No task ID returned from postTask" },
         data: null,
+        origin: "request",
       };
     }
 
-    const compileResponse = await getData({ authToken, id });
+    // Error handling 3e: the status and body, so a refusal keeps its status,
+    // reason and recovery (an HTTP 401 token-expired says reauthenticate),
+    // and no answer at all is an outage. Neither is the program's to repair.
+    const answered = await getDataForVerification({ authToken, id });
+    // Headers but no complete body: the answer was lost on the way, as a
+    // lost compile answer is (compile-response-lost, retryable), whatever its
+    // status said.
+    if (answered.bodyLost) {
+      return {
+        status: "error",
+        error: { message: "The language service's answer was cut off.", statusCode: answered.status },
+        errors: [],
+        data: null,
+        responseLost: true,
+        origin: "request",
+      };
+    }
+    const compileResponse = answered.status === 200 && answered.body && typeof answered.body === "object" ? answered.body.data : null;
+    if (!compileResponse || typeof compileResponse !== "object") {
+      const error = answered.body?.error && typeof answered.body.error === "object" ? answered.body.error : {};
+      return {
+        status: "error",
+        error: {
+          message: typeof error.message === "string" && error.message ? error.message : "The language service didn't answer the check.",
+          statusCode: answered.status || 503,
+          ...(typeof error.reason === "string" ? { reason: error.reason } : {}),
+          ...(typeof error.category === "string" ? { category: error.category } : {}),
+          ...(error.recovery ? { recovery: error.recovery } : {}),
+        },
+        data: null,
+        origin: "request",
+      };
+    }
     // Check if the response indicates an error but doesn't have a standardized error format
     if (compileResponse.status === "error" && !compileResponse.error) {
       // Provide a standardized error object
@@ -920,6 +960,9 @@ async function verifyCode(code, authToken, lang, rid = null, isPublic = false) {
     }
 
     compileResponse.taskId = id;
+    // Error handling 3e: the envelope's lost/refused flags first, then each
+    // diagnostic (repair-gate.ts); only the program's own errors are repaired.
+    if (!verificationSucceeded(compileResponse)) compileResponse.origin = verificationOrigin(compileResponse);
     return compileResponse;
   } catch (error) {
     console.error("Error verifying Graffiticode:", error);
@@ -935,6 +978,8 @@ async function verifyCode(code, authToken, lang, rid = null, isPublic = false) {
       status: "error",
       error: { message: isLanguageOfflineError(error) ? languageOfflineMessage(lang) : error.message },
       data: null,
+      // No answer at all (getData gives none for any refusal or outage).
+      origin: "request",
     };
   }
 }
@@ -947,6 +992,9 @@ async function verifyCode(code, authToken, lang, rid = null, isPublic = false) {
 // code. Treat an empty errors array (or none) as success.
 function verificationSucceeded(vr: any): boolean {
   if (!vr) return false;
+  // Error handling 3e: a lost or refused answer is never a success, whatever
+  // its errors list says (a lost answer can carry `errors: []`).
+  if (unansweredOf(vr)) return false;
   if (vr.error) return false;
   if (vr.status === "error") return false;
   const e = vr.errors;
@@ -2021,6 +2069,8 @@ export async function generateCode({
     // The errors the previous attempt was asked to fix. A repair that produces
     // the identical error made no progress, and another turn won't either.
     let lastErrorSignature: string | null = null;
+    // Error handling 3e: why repair stopped without acting, when it did.
+    let repairStopped: ReturnType<typeof repairStopFailure> | null = null;
     // Repair spend, tracked alongside finalUsage rather than as a separate doc.
     // The Stage union declares "repair" and nothing writes it, so repair cost
     // has been indistinguishable from authoring cost in the per-item rollup. A
@@ -2094,6 +2144,19 @@ export async function generateCode({
             retryCount: fixAttempts,
             finalCode: generatedCode,
           });
+          break;
+        }
+
+        // Error handling 3e: only the program's own errors are repaired. A
+        // refused or lost request, an outage, a credential the api didn't
+        // accept, or a compiler's invalid output stops here, with no repair
+        // call, and the generation fails with that failure (repairStopped).
+        if (!verificationSucceeded(verificationResult) && !repairable(verificationResult)) {
+          const origin = verificationOrigin(verificationResult);
+          repairStopped = repairStopFailure(verificationResult, origin);
+          if (requestId) {
+            ragLog(requestId, "fix.skipped", { origin, reason: repairStopped.code, attempt: fixAttempts });
+          }
           break;
         }
 
@@ -2387,6 +2450,19 @@ export async function generateCode({
     // Complete analytics tracking — mark as failed if compilation had errors
     const compilationSucceeded = verificationResult ? verificationSucceeded(verificationResult) : unverifiedOk;
     await safeRAGAnalytics.completeRequest(requestId, compilationSucceeded);
+
+    // Error handling 3e: a verification that failed for a reason not the
+    // program's ends the generation with that failure, structured: its code,
+    // whether trying again can help, its message and recovery. The job records
+    // it (generation-jobs.ts), and the item reports it as generationFailure.
+    if (repairStopped) {
+      return {
+        errors: [{ message: repairStopped.message, code: repairStopped.code, from: -1, to: -1 }],
+        failure: repairStopped,
+        provider: providerUsed,
+        tier: tierToUse,
+      };
+    }
 
     // Return formatted response with the language name
     const result = {
