@@ -508,7 +508,7 @@ export const loadItemClientTags = async ({ user, lang }) => {
   return client.request(query, { lang }).then(data => data.itemClientTags || []);
 };
 
-export const createItem = async ({ user, lang, name, taskId, mark, help, isPublic, client: clientId, upstreamLangs }: { user: any; lang: string; name?: string; taskId?: string; mark?: number; help?: string; isPublic?: boolean; client?: string; upstreamLangs?: string[] }) => {
+export const createItem = async ({ user, lang, name, taskId, mark, help, isPublic, client: clientId, upstreamLangs, sourceItemId }: { user: any; lang: string; name?: string; taskId?: string; mark?: number; help?: string; isPublic?: boolean; client?: string; upstreamLangs?: string[]; sourceItemId?: string }) => {
   if (!user) {
     return null;
   }
@@ -519,8 +519,8 @@ export const createItem = async ({ user, lang, name, taskId, mark, help, isPubli
     }
   });
   const mutation = gql`
-    mutation createItem($lang: String!, $name: String, $taskId: String, $mark: Int, $help: String, $isPublic: Boolean, $client: String, $upstreamLangs: [String!]) {
-      createItem(lang: $lang, name: $name, taskId: $taskId, mark: $mark, help: $help, isPublic: $isPublic, client: $client, upstreamLangs: $upstreamLangs) {
+    mutation createItem($lang: String!, $name: String, $taskId: String, $mark: Int, $help: String, $isPublic: Boolean, $client: String, $upstreamLangs: [String!], $sourceItemId: String) {
+      createItem(lang: $lang, name: $name, taskId: $taskId, mark: $mark, help: $help, isPublic: $isPublic, client: $client, upstreamLangs: $upstreamLangs, sourceItemId: $sourceItemId) {
         id
         name
         taskId
@@ -537,7 +537,7 @@ export const createItem = async ({ user, lang, name, taskId, mark, help, isPubli
       }
     }
   `;
-  return client.request(mutation, { lang, name, taskId, mark, help, isPublic, client: clientId, upstreamLangs }).then(data => data.createItem);
+  return client.request(mutation, { lang, name, taskId, mark, help, isPublic, client: clientId, upstreamLangs, sourceItemId }).then(data => data.createItem);
 };
 
 export const updateItem = async ({ user, id, name, taskId, mark, help, isPublic, client: clientId, upstreamLangs, source, label }: { user: any; id: string; name?: string; taskId?: string; mark?: number; help?: string; isPublic?: boolean; client?: string; upstreamLangs?: string[]; source?: string; label?: string }) => {

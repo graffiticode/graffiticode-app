@@ -1,8 +1,8 @@
 // Fresh copies of a survey response for Copy and Share (docs/respondent-sessions-proposal.md
 // §4.1): a new respondent gets a NEW item with its own session, reconstructed from the canonical
 // program's validated survey form, never a copy of the folded program and never its answers.
-// Not wired: the console's Copy and Share still refuse a respondent-bound item while
-// RESPONDENT_SESSIONS is on (respondent-session.ts assertCopyAllowed), and copy as before when off.
+// Wired (items.ts): with RESPONDENT_SESSIONS on, the console's Copy (createItem with its source
+// item) and Share (shareItem) of a survey response come here; with it off they copy as before.
 //
 // - Evidence: the source item's CANONICAL task (the api's head of item.taskId), never its cached
 //   `code`. Unreadable: refused, nothing created (`respondent-session-program-unavailable`).
@@ -113,8 +113,13 @@ const freshItem = ({ owner, id, source, name, code, taskId, now }: {
 });
 
 // Copy: a fresh copy in the caller's own items, gated and counted as ordinary Copy is.
-export async function copyRespondentItem({ auth, itemId, name }: { auth: AuthArg; itemId: string; name?: string }) {
+export async function copyRespondentItem({ auth, itemId, name, expectedTaskId }: {
+  auth: AuthArg; itemId: string; name?: string;
+  // The task the Copy menu saw on the item: the copy is refused if the item has moved on since.
+  expectedTaskId?: string;
+}) {
   const source = await readSource(auth, itemId);
+  if (expectedTaskId !== undefined && source.taskId !== expectedTaskId) throw unsupported("the item changed since it was shown");
   await assertItemCreateAllowed(auth, source.lang);
   const ref = db().collection(`users/${auth.uid}/items`).doc();
   const { lang, code } = await reconstructFreshCopy({ auth, taskId: source.taskId, label: source.lang, newItemId: ref.id });

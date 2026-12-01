@@ -472,7 +472,7 @@ const typeDefs = `
     postTask(lang: String!, code: String!, ephemeral: Boolean, item: String): String!
     generateCode(prompt: String!, language: String!, options: CodeGenerationOptions, currentSrc: String, currentData: String, conversationSummary: ConversationSummaryInput, itemId: String): GeneratedCode!
     startCodeGeneration(itemId: String, siblingOf: String, lang: String!, name: String, client: String, clientKind: String, geoCountry: String, prompt: String!, modification: String!, currentSrc: String, currentData: String): GenerationJob!
-    createItem(lang: String!, name: String, taskId: String, mark: Int, help: String, isPublic: Boolean, client: String, upstreamLangs: [String!], source: String, label: String): Item!
+    createItem(lang: String!, name: String, taskId: String, mark: Int, help: String, isPublic: Boolean, client: String, upstreamLangs: [String!], source: String, label: String, sourceItemId: String): Item!
     updateItem(id: String!, name: String, taskId: String, mark: Int, help: String, isPublic: Boolean, client: String, upstreamLangs: [String!], source: String, label: String): Item!
     # Choose the connection a language's saves write through; null clears the
     # choice (a sole candidate is then used automatically).
@@ -811,9 +811,9 @@ const resolvers = {
       return resp;
     },
     createItem: async (_, args, ctx) => {
-      const { lang, name, taskId, mark, help, isPublic, client, upstreamLangs, source, label } = args;
+      const { lang, name, taskId, mark, help, isPublic, client, upstreamLangs, source, label, sourceItemId } = args;
       const auth = await resolveAuth(ctx);
-      return await createItem({ auth, lang, name, taskId, mark, help, isPublic, client, upstreamLangs, source, label });
+      return await createItem({ auth, lang, name, taskId, mark, help, isPublic, client, upstreamLangs, source, label, sourceItemId });
     },
     updateItem: async (_, args, ctx) => {
       const { id, name, taskId, mark, help, isPublic, client, upstreamLangs, source, label } = args;

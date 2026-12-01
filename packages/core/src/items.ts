@@ -21,7 +21,8 @@ import type { AuthArg } from "./types.js";
 import { defaultVersionSource, normalizeVersionSource, recordVersion } from "./versions.js";
 import type { VersionSource } from "./versions.js";
 import { itemConnectionFields, writeThroughCurrentConnection } from "./writes.js";
-import { ConflictError, requireFullAccount } from "./errors.js";
+import { ConflictError, NotFoundError, requireFullAccount } from "./errors.js";
+import { copyRespondentItem, shareRespondentItem } from "./respondent-copy.js";
 import { randomUUID } from "crypto";
 import { assertNoActiveGeneration, effectiveProtocol } from "./generation-protocol.js";
 import { connectionIntent, processEffectsFor, recordConnectionWrite } from "./effects.js";
@@ -80,11 +81,15 @@ export async function createItem({
   upstreamLangs,
   source,
   label,
+  sourceItemId,
 }: {
   auth: AuthArg;
   lang: string;
   name?: string;
   taskId?: string;
+  // The caller's item being copied, when this is the Copy menu: a survey response's copy is a
+  // fresh one made from that item (respondent-copy.ts), never a copy of its program.
+  sourceItemId?: string;
   mark?: number;
   help?: string;
   isPublic?: boolean;
@@ -111,7 +116,21 @@ export async function createItem({
     // copy, and copies aren't supported yet (respondent-session.ts). Decided by the task's own
     // language, not only the label it is given.
     const suppliedTask = Boolean(taskId);
-    if (suppliedTask) await assertCopyAllowed({ label: lang, taskId, auth });
+    if (suppliedTask) {
+      try {
+        await assertCopyAllowed({ label: lang, taskId, auth });
+      } catch (err) {
+        // A survey response, copied from the Copy menu (RESPONDENT_SESSIONS on): a fresh copy of
+        // the caller's source item, with its own session and no answers. Anything else refused
+        // stays refused, as does a copy that doesn't name its source item.
+        if (!(err instanceof RespondentSessionRefused) || err.reason !== "respondent-session-copy-unsupported" ||
+          typeof sourceItemId !== "string" || !sourceItemId) throw err;
+        const copied = await copyRespondentItem({ auth, itemId: sourceItemId, name, expectedTaskId: taskId });
+        const created = await getItem({ auth, id: copied.id });
+        if (!created) throw new NotFoundError("Item not found");
+        return created;
+      }
+    }
 
     // Generate a unique ID for the item
     const itemRef = db().collection(`users/${auth.uid}/items`).doc();
@@ -1038,13 +1057,21 @@ export async function shareItem({ auth, itemId, targetUserId }) {
     }
 
     const itemData = itemDoc.data();
-    // Sharing a respondent-bound item makes a new respondent, which needs a fresh response:
-    // not supported yet (respondent-session.ts). Nothing is created.
+    // Sharing a respondent-bound item makes a new respondent, which needs a fresh response.
     try {
       await assertCopyAllowed({ label: itemData.lang, taskId: itemData.taskId, code: itemData.code, auth });
     } catch (err) {
       if (!(err instanceof RespondentSessionRefused)) throw err;
-      return { success: false, message: err.message, newItemId: null };
+      if (err.reason !== "respondent-session-copy-unsupported") return { success: false, message: err.message, newItemId: null };
+      // A survey response (RESPONDENT_SESSIONS on): the recipient gets a fresh copy with its own
+      // session and no answers (respondent-copy.ts), or a refusal saying why; nothing else.
+      try {
+        const shared = await shareRespondentItem({ auth, itemId, targetUserId });
+        return { success: true, message: `Item shared successfully with ${targetUserId}`, newItemId: shared.id };
+      } catch (refused) {
+        if (refused instanceof RespondentSessionRefused || refused instanceof NotFoundError) return { success: false, message: refused.message, newItemId: null };
+        throw refused;
+      }
     }
 
     // Create a new item in the target user's collection with "(from <uid>)" suffix

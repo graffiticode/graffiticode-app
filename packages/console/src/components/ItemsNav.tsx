@@ -139,7 +139,9 @@ function EllipsisMenu({ itemId, name, taskId, mark, isPublic, sharedWith = [], l
         mark,
         help,
         isPublic: false, // Don't copy public status
-        client: 'console'
+        client: 'console',
+        // The item copied: a survey response's copy is made fresh from it, server side.
+        sourceItemId: itemId,
       });
 
       if (newItem && newItem.id) {
