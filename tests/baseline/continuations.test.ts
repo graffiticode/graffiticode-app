@@ -39,7 +39,7 @@ before(async () => {
 });
 after(async () => { await api?.stop(); await h?.stop(); });
 beforeEach(async () => {
-  await h.resetFirestore();
+  await h.resetFirestore(); await seedRecipients();
   await api.reset();
   await api.setBarrier("production", "open");
   process.env.RESPONDENT_SESSIONS = "on";
@@ -213,7 +213,7 @@ test("a claim: the signed workspace credential is the only attestation, and work
 
 test("a crash after any step resumes to the same single result", async () => {
   for (const step of ["C0", "C1", "C2", "C3", "C3a", "C4", "C5", "settled"]) {
-    await h.resetFirestore();
+    await h.resetFirestore(); await seedRecipients();
     await api.reset();
     await api.setBarrier("production", "open");
     const S = `item-crash-${step}`;
@@ -743,3 +743,8 @@ test("a malformed success is retried, never taken as a refusal: a prepared opera
   assert.equal((await transfer("op-cp", S)).outcome, "completed");
   await assertCompleted("op-cp", S);
 });
+
+// The users these tests continue responses to: a transfer's recipient must exist at C1.
+async function seedRecipients() {
+  await Promise.all(["alice", "bob", "carol", "canary-a", "canary-b"].map(uid => h.db.doc(`users/${uid}`).set({ uid }, { merge: true })));
+}

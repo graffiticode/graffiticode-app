@@ -40,14 +40,16 @@
 import { db } from "./db.js";
 import { RESPONDENT_SESSION_FIELD, isRespondentBound, respondentSessionsEnabled, surveySessions, type TaskHead } from "./respondent-session.js";
 import { attestedWorkspace } from "./lib/workspace-attestation.js";
-import { ContinuationCallError, type ContinuationClient } from "./continuation-client.js";
+import type { ContinuationClient } from "./continuation-client.js";
 import { INSTALLATION, type Principal } from "./continuation-console.js";
-import { CREDENTIAL_REFUSALS, cancelContinuation, frozenSourceOf, runContinuation, type DriverHooks, type FrozenSource, type VerifiedRespondent } from "./continuation-driver.js";
+import { frozenSourceOf, type DriverHooks, type FrozenSource, type VerifiedRespondent } from "./continuation-driver.js";
 import { canonicalJson, sha256 } from "./continuation-locks.js";
+import { isTerminal, recordTerminal, runChild, TERMINAL, type ChildOutcome } from "./continuation-orchestration.js";
+
+export type { ChildOutcome } from "./continuation-orchestration.js";
 
 export const CLAIM_SCOPE = "l0182-responses";
 export const CLAIM_SCOPE_NOTE = "Only this workspace's survey responses (L0182) are continued by this action; its other items are not claimed by it.";
-const TERMINAL = ["completed", "refused", "cancelled"];
 
 // A frozen source: its identity, its child's opId, the recorded input, the canonical language
 // of its task, and, for one that can't be continued as recorded, the reason (decided at
@@ -62,17 +64,6 @@ export type ClaimRegistration = {
   digest: string;
   sources: ClaimSource[];
   createdAt: number;
-};
-export type ChildOutcome = {
-  opId: string;
-  itemId: string;
-  outcome: "pending" | "completed" | "refused" | "cancelled";
-  reason?: string | null;
-  destination?: string;
-  revision?: number;
-  namespace?: string | null;
-  lastError?: string | null;
-  at?: number;
 };
 export type ClaimResult =
   | { status: "refused"; reason: string }
@@ -185,52 +176,6 @@ async function register({ actionId, bindings, freePlanUid, readTask, now }: {
   return { pending: "workspace-changing" };
 }
 
-// A child's terminal outcome, written once: a later write never replaces it.
-async function recordTerminal(actionId: string, child: ChildOutcome): Promise<ChildOutcome> {
-  const ref = childRef(actionId, child.opId);
-  return db().runTransaction(async (tx) => {
-    const current = (await tx.get(ref)).data() as ChildOutcome | undefined;
-    if (current && TERMINAL.includes(current.outcome)) return current;
-    tx.set(ref, child);
-    return child;
-  });
-}
-async function recordPending(actionId: string, child: ChildOutcome) {
-  const ref = childRef(actionId, child.opId);
-  await db().runTransaction(async (tx) => {
-    const current = (await tx.get(ref)).data() as ChildOutcome | undefined;
-    if (current && TERMINAL.includes(current.outcome)) return;
-    tx.set(ref, child);
-  });
-}
-
-// Refusals of the attempt's credentials (continuation-driver.ts), never about a source: the
-// attempt stops, its children stay pending, and a retry with valid credentials resumes.
-const ATTEMPT_REFUSALS = CREDENTIAL_REFUSALS;
-
-// After a refusal: what the api holds for the opId. Only an operation this claim's request was
-// ADMITTED to (C0 accepted this request's digest, in this attempt) is finished or adopted here:
-// cancelled, cleaned up and settled, or, past C4, recorded as completed. An operation under
-// the opId that this request doesn't match (`operation-mismatch`) is someone else's, and is
-// never touched or adopted; recovery handles it on its own terms.
-async function settleRefused(client: ContinuationClient, opId: string, admitted: boolean, hooks: DriverHooks):
-  Promise<{ completed?: { destination: string; revision: number; namespace: string } }> {
-  if (!admitted) return {};
-  let st;
-  try {
-    st = await client.status({ opId });
-  } catch (err) {
-    if (err instanceof ContinuationCallError && err.reason === "unknown-operation" && err.status !== null) return {};
-    throw err;
-  }
-  if (st.settlement?.settled) {
-    // Already finished: a completed outcome is kept as completed.
-    return st.operation.state === "completed" ? { completed: { destination: st.operation.destination, revision: st.operation.revision, namespace: st.operation.namespace } } : {};
-  }
-  const out = await cancelContinuation({ client, opId, reason: "claim-refused", hooks });
-  return out.outcome === "completed" ? { completed: { destination: out.destination, revision: out.revision, namespace: out.namespace } } : {};
-}
-
 export async function claimResponses({
   client,
   actionId,
@@ -270,62 +215,22 @@ export async function claimResponses({
   let attemptError: string | undefined;
   for (const source of parent.sources) {
     const recorded = (await childRef(actionId, source.opId).get()).data() as ChildOutcome | undefined;
-    if (recorded && TERMINAL.includes(recorded.outcome)) { items.push(recorded); continue; }
+    if (isTerminal(recorded)) { items.push(recorded); continue; }
     const base = { opId: source.opId, itemId: source.itemId };
     // Stopped by its credentials: the rest wait for the next attempt, unrun.
     if (attemptError) { items.push(recorded ?? { ...base, outcome: "pending" }); continue; }
     // Refused at registration from its canonical program: nothing is registered for it.
     if (source.refusal) {
-      items.push(await recordTerminal(actionId, { ...base, outcome: "refused", reason: source.refusal, namespace: null, at: now() }));
+      items.push(await recordTerminal(childRef(actionId, source.opId), { ...base, outcome: "refused", reason: source.refusal, namespace: null, at: now() }));
       continue;
     }
     await hooks.child?.(source.opId);
-    let admitted = false;
-    const tracking: DriverHooks = { ...hooks, after: async (step, opId) => { if (step === "C0") admitted = true; await hooks.after?.(step, opId); } };
-    try {
-      const out = await runContinuation({
-        client,
-        opId: source.opId,
-        source: { uid: source.uid, itemId: source.itemId },
-        action: { kind: "claim", claimId: actionId },
-        respondent,
-        freePlanUid,
-        readTask,
-        hooks: tracking,
-        now,
-        frozen: { session: source.session, expectedRevision: source.expectedRevision, sourceVersion: source.sourceVersion, taskId: source.taskId },
-      });
-      if (out.outcome === "completed") {
-        items.push(await recordTerminal(actionId, { ...base, outcome: "completed", destination: out.destination, revision: out.revision, namespace: out.namespace, at: now() }));
-        continue;
-      }
-      if (out.outcome === "refused" && ATTEMPT_REFUSALS.has(out.reason)) {
-        attemptError = out.reason;
-        const pending: ChildOutcome = { ...base, outcome: "pending", lastError: out.reason, at: now() };
-        await recordPending(actionId, pending);
-        items.push(pending);
-        continue;
-      }
-      // Refused or cancelled: what this request was admitted to is finished first.
-      const { completed } = await settleRefused(client, source.opId, admitted, tracking);
-      if (completed) {
-        items.push(await recordTerminal(actionId, { ...base, outcome: "completed", ...completed, at: now() }));
-        continue;
-      }
-      const reason = out.outcome === "refused" ? out.reason : out.reason ?? "cancelled";
-      items.push(await recordTerminal(actionId, { ...base, outcome: out.outcome === "cancelled" ? "cancelled" : "refused", reason, namespace: out.namespace, at: now() }));
-    } catch (err: any) {
-      // Temporary, or the caller's credentials refused at a later step: pending, the operation
-      // left as it is for a retry.
-      if (err instanceof ContinuationCallError && (err.temporary || ATTEMPT_REFUSALS.has(err.reason))) {
-        if (ATTEMPT_REFUSALS.has(err.reason)) attemptError = err.reason;
-        const pending: ChildOutcome = { ...base, outcome: "pending", lastError: err.reason, at: now() };
-        await recordPending(actionId, pending);
-        items.push(pending);
-        continue;
-      }
-      throw err;
-    }
+    const run = await runChild({
+      client, ref: childRef(actionId, source.opId), opId: source.opId, source: { uid: source.uid, itemId: source.itemId },
+      action: { kind: "claim", claimId: actionId }, respondent, freePlanUid, readTask, frozen: source, hooks, now, cancelReason: "claim-refused",
+    });
+    items.push(run.item);
+    if (run.attemptError) attemptError = run.attemptError;
   }
   return {
     status: items.every(i => TERMINAL.includes(i.outcome)) ? "complete" : "incomplete",

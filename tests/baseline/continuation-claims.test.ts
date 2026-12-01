@@ -30,7 +30,7 @@ before(async () => {
 });
 after(async () => { await api?.stop(); await h?.stop(); });
 beforeEach(async () => {
-  await h.resetFirestore();
+  await h.resetFirestore(); await seedRecipients();
   await api.reset();
   await api.setBarrier("production", "open");
   process.env.RESPONDENT_SESSIONS = "on";
@@ -142,7 +142,7 @@ test("a claim continues each L0182 response once, refuses the unsupported ones, 
 test("a crash at any point resumes to the same single result", async () => {
   const points: Array<[string, string | null]> = [["registered", null], ["C0", "item-b"], ["C1", "item-b"], ["C3a", "item-b"], ["C5", "item-a"], ["settled", "item-b"]];
   for (const [step, item] of points) {
-    await h.resetFirestore();
+    await h.resetFirestore(); await seedRecipients();
     await api.reset();
     await api.setBarrier("production", "open");
     await trialItem("item-a");
@@ -393,7 +393,7 @@ test("rejected credentials stop the attempt without refusing any source; renewed
 
 test("a service-identity rejection at any step after C0 stops the attempt and leaves the operation resumable", async () => {
   for (const route of ["prepare", "ack-finalized", "activate", "ack-settled"]) {
-    await h.resetFirestore();
+    await h.resetFirestore(); await seedRecipients();
     await api.reset();
     await api.setBarrier("production", "open");
     const actionId = `action-id-${route}`;
@@ -424,3 +424,8 @@ test("a service-identity rejection at any step after C0 stops the attempt and le
     await assertContinued(actionId, [S]);
   }
 });
+
+// The users these tests continue responses to: a transfer's recipient must exist at C1.
+async function seedRecipients() {
+  await Promise.all(["alice", "bob", "carol", "canary-a", "canary-b"].map(uid => h.db.doc(`users/${uid}`).set({ uid }, { merge: true })));
+}
