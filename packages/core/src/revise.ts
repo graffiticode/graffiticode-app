@@ -3,7 +3,8 @@
 // MCP keeps its own copy until Phase 3 moves it onto core; until then a
 // baseline test checks the two produce the same generation job.
 import { getItem } from "./items.js";
-import { getTask, readItemData } from "./tasks.js";
+import { getTask, readItemDataOrFail } from "./tasks.js";
+import { compileRequestFailureOf, dataTimeoutError } from "./lib/task-api.js";
 import { resolveAuth, type RequestCredentials } from "./auth.js";
 import { startGeneration } from "./generation.js";
 import { NotFoundError, ConflictError } from "./errors.js";
@@ -85,26 +86,32 @@ function isErrorDataPayload(data: unknown): boolean {
   return false;
 }
 
-// The item's compiled record, serialized, or null — never a throw. Every
-// failure (no task, a slow or failed fetch, an error envelope, a record too
-// large to be worth sending) lands on null and the update proceeds without it.
+// The item's compiled record, serialized, or null (app#154). null when there
+// is nothing to read or nothing worth sending: no task, null data, a legacy
+// error envelope, a record too large. A program's own diagnostics are data (a
+// 200), so a broken program can still be edited. A request that failed
+// throws, before any generation job or model call: a refusal, an outage, an
+// unreadable or lost answer, a compile the language refused or lost, and no
+// answer within CURRENT_DATA_TIMEOUT_MS, each a DataRequestError with the
+// public fields.
 async function currentDataFor(auth: any, taskId: string | null | undefined): Promise<string | null> {
   if (!taskId) return null;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let data: unknown;
   try {
-    const data = await Promise.race([
-      readItemData({ auth, id: taskId }),
-      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("timeout")), CURRENT_DATA_TIMEOUT_MS); }),
+    data = await Promise.race([
+      readItemDataOrFail({ auth, id: taskId }),
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(dataTimeoutError(CURRENT_DATA_TIMEOUT_MS / 1000)), CURRENT_DATA_TIMEOUT_MS); }),
     ]);
-    if (data == null || isErrorDataPayload(data)) return null;
-    const serialized = JSON.stringify(data);
-    if (!serialized || serialized.length > MAX_CURRENT_DATA_CHARS) return null;
-    return serialized;
-  } catch {
-    return null;
   } finally {
     clearTimeout(timer);
   }
+  const failure = compileRequestFailureOf(data);
+  if (failure) throw failure;
+  if (data == null || isErrorDataPayload(data)) return null;
+  const serialized = JSON.stringify(data);
+  if (!serialized || serialized.length > MAX_CURRENT_DATA_CHARS) return null;
+  return serialized;
 }
 
 type Hints = { client?: string; clientKind?: string; geoCountry?: string };

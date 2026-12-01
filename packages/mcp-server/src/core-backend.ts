@@ -5,7 +5,7 @@
 // above it can't tell the difference. The default stays "graphql".
 import { admitRequest, resolveAuth, type RequestCredentials } from "@graffiticode-app/core/auth";
 import { getItem } from "@graffiticode-app/core/items";
-import { getTask, readItemData } from "@graffiticode-app/core/tasks";
+import { getTask, readItemDataOrFail } from "@graffiticode-app/core/tasks";
 import { startGeneration } from "@graffiticode-app/core/generation";
 import { createFromDescription, reviseItem } from "@graffiticode-app/core/revise";
 import { NotFoundError } from "@graffiticode-app/core/errors";
@@ -139,7 +139,9 @@ async function run(op: string, ctx: Ctx, v: Record<string, any>): Promise<Record
       return { startCodeGeneration: job(nonNull(await startGeneration(ctx, v), "Mutation.startCodeGeneration")) };
     case "GetData": {
       const auth = await resolveAuth(ctx);
-      const data = JSON.stringify(await readItemData({ auth, id: v.id, connectionId: v.connectionId ?? null }));
+      // A failed request is an error with the public fields, as the console's
+      // data query gives it (app#154); null data is data.
+      const data = JSON.stringify(await readItemDataOrFail({ auth, id: v.id, connectionId: v.connectionId ?? null }));
       return { data: nonNull(data, "Query.data") };
     }
     case "GetTask":

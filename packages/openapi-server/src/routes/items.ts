@@ -8,7 +8,7 @@ import type { Context, Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { createFromDescription, reviseItem } from "@graffiticode-app/core/revise";
 import { getItem, listItemSummaries, updateItem } from "@graffiticode-app/core/items";
-import { getTask, readItemData } from "@graffiticode-app/core/tasks";
+import { getTask, readItemDataOrFail } from "@graffiticode-app/core/tasks";
 import { getTaskVersions } from "@graffiticode-app/core/versions";
 import { jobFailure, retryGeneration } from "@graffiticode-app/core/generation-jobs";
 import { reconcileTarget } from "@graffiticode-app/core/lib/write-errors";
@@ -204,7 +204,7 @@ export function itemRoutes(app: Hono, validate: Validate, validateBody: Validate
     if (include.size && item.status === "ready") {
       const auth = await caller.principal();
       if (include.has("src")) item.src = (await run(() => getTask({ auth, id: g.taskId })))?.src ?? "";
-      if (include.has("data")) item.data = await run(() => readItemData({ auth, id: g.taskId }));
+      if (include.has("data")) item.data = await run(() => readItemDataOrFail({ auth, id: g.taskId }));
     }
     return c.json(item);
   });
@@ -276,7 +276,7 @@ export function itemRoutes(app: Hono, validate: Validate, validateBody: Validate
 
   app.get("/items/:id/data", async (c) => {
     const { auth, g } = await ready(c, "get_item_data");
-    return c.json(await run(() => readItemData({ auth, id: g.taskId })));
+    return c.json(await run(() => readItemDataOrFail({ auth, id: g.taskId })));
   });
 
   app.get("/items/:id/spec", async (c) => {

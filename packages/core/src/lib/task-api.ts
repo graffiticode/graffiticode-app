@@ -224,6 +224,31 @@ export function dataRequestErrorOf(answered: { status: number; body: any; bodyLo
   return new DataRequestError({ message, status: answered.status, reason: !unanswered && isReason(error.reason) ? error.reason : null, category, recovery });
 }
 
+// A data read that took longer than the caller can wait (revise's five
+// seconds, app#154): unanswered, so reading again is safe.
+export function dataTimeoutError(seconds: number): DataRequestError {
+  return new DataRequestError({ message: `The item's compiled data didn't arrive within ${seconds} seconds.`, status: 0, category: "unavailable", recovery: DATA_RETRY });
+}
+
+// A 200 whose compile the language refused or whose answer was lost (the
+// envelope's `refused` / `responseLost` flags, error handling 1c): a request
+// failure, not the program's own diagnostics (code generation's repair gate
+// reads the same flags first, 3e). null for anything else, diagnostics
+// included. Its first diagnostic's reason, category and recovery when they
+// are valid; otherwise a lost answer may be read again and a refusal is final.
+export function compileRequestFailureOf(data: unknown): DataRequestError | null {
+  if (!data || typeof data !== "object") return null;
+  const envelope = data as { refused?: unknown; responseLost?: unknown; errors?: unknown };
+  const lost = envelope.responseLost === true;
+  if (!lost && envelope.refused !== true) return null;
+  const first: any = Array.isArray(envelope.errors) && envelope.errors[0] && typeof envelope.errors[0] === "object" ? envelope.errors[0] : {};
+  const category: FailureCategory = categoryOf(first.category) ?? (lost ? "unavailable" : "permission");
+  const recovery = recoveryOf(first.recovery) ?? (lost ? DATA_RETRY : { action: "none", operation: null } as Recovery);
+  const reason = isReason(first.reason) ? first.reason : isReason(first.code) ? first.code : null;
+  const message = lost ? "The item's compile didn't answer, so its data isn't available." : "The item's compile was refused, so its data isn't available.";
+  return new DataRequestError({ message, status: 200, reason, category, recovery });
+}
+
 // An item's compiled data: the envelope's `data` (null is a valid answer) on
 // a 200; a DataRequestError otherwise, never undefined (getData's way, which
 // read a refused request as no data).
