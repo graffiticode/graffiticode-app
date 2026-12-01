@@ -33,7 +33,7 @@ test("nothing is shown when no survey response was skipped", async () => {
 
 test("skipped survey responses are reported, singular and plural, with what happens to them", async () => {
   const one = await render(1);
-  assert.match(one!, /^1 survey response was not saved\./);
-  assert.match(one!, /continued to your account separately, not copied/);
-  assert.match((await render(3))!, /^3 survey responses were not saved\./);
+  assert.match(one!, /^1 survey response was not copied by this action\./);
+  assert.match(one!, /continued to your account separately, never copied/);
+  assert.match((await render(3))!, /^3 survey responses were not copied by this action\./);
 });

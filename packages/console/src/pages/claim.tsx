@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import ClaimSkippedNote from '../components/ClaimSkippedNote';
+import { readSurveyClaim, writeSurveyClaim, type SurveyClaimRecord } from '../lib/claim-survey-proof';
 import { useRouter } from 'next/router';
 import { useAuth } from 'reactfire';
 import { signOut } from 'firebase/auth';
@@ -95,7 +96,13 @@ export default function Claim() {
     // Every funnel stage carries the host too, so claim conversion can be read per
     // agent — Codex, a terminal with no widget, had no measurable claim rate.
     agentRef.current = resolvedHost;
-    if (fromQuery) {
+    // A claim whose ordinary copy already completed, leaving survey responses: show its result
+    // again, never copy again, and keep its link as the survey responses' proof.
+    const survey = readSurveyClaim(sessionStorage);
+    const stashed = sessionStorage.getItem(CLAIM_TOKEN_KEY);
+    if (survey && (fromQuery ? fromQuery === survey.token : !stashed)) {
+      showSurveyClaim(survey);
+    } else if (fromQuery) {
       sessionStorage.setItem(CLAIM_TOKEN_KEY, fromQuery);
       setToken(fromQuery);
       // Report the open on the URL-param visit only: that's the real arrival.
@@ -111,10 +118,21 @@ export default function Claim() {
         }).catch(() => {});
       }
     } else {
-      setToken(sessionStorage.getItem(CLAIM_TOKEN_KEY));
+      setToken(stashed);
     }
     setTokenChecked(true);
   }, [router.isReady, router.query.token, router.query.agent]);
+
+  // The result of a claim whose ordinary copy completed and left survey responses.
+  function showSurveyClaim(record: SurveyClaimRecord) {
+    setToken(record.token);
+    if (record.copied) {
+      setClaimed({ count: record.copied.count, target: record.copied.target, skipped: record.skipped });
+    } else {
+      setClaimSkipped(record.skipped);
+      setClaimEmpty(true);
+    }
+  }
 
   // Post a later funnel stage for this same visit. Reads the stashed token when
   // state hasn't caught up, since these fire from render-driven effects that can
@@ -190,15 +208,21 @@ export default function Claim() {
       const items: { id: string; lang: string }[] = Array.isArray(result?.items) ? result.items : [];
       // Survey responses the claim left in the workspace (continued separately, never copied).
       const skippedCount = Array.isArray(result?.skipped) ? result.skipped.length : 0;
+      // The ordinary copy is complete: its token is cleared so a remount or re-visit can't re-run
+      // it. If survey responses were left, their proof (the link) is kept separately, with this
+      // result to show again.
+      const target = items.length === 0 ? null : items[0].lang
+        ? `/items/${items[0].id}?lang=${items[0].lang}`
+        : `/items/${items[0].id}`;
+      if (skippedCount > 0) {
+        writeSurveyClaim(sessionStorage, { token, skipped: skippedCount, copied: target ? { count: items.length, target } : null });
+      }
+      sessionStorage.removeItem(CLAIM_TOKEN_KEY);
       if (items.length === 0) {
-        sessionStorage.removeItem(CLAIM_TOKEN_KEY);
         setClaimSkipped(skippedCount);
         setClaimEmpty(true);
         return;
       }
-      // Clear before showing the success screen so a remount or re-visit can't
-      // re-run the copy.
-      sessionStorage.removeItem(CLAIM_TOKEN_KEY);
       // The items are safe now, but the agent that made them is still anonymous —
       // and this is the one moment we have the user's attention to fix that. So we
       // stop here instead of dropping them straight into the editor; "Open item"
@@ -207,12 +231,9 @@ export default function Claim() {
       // The ?lang= param (honored by _app.tsx) makes the claimed item's language
       // active from first paint, so the items sidebar lists the claimed items
       // immediately instead of the previously selected language's list.
-      const target = items[0].lang
-        ? `/items/${items[0].id}?lang=${items[0].lang}`
-        : `/items/${items[0].id}`;
       // The consent page reads this to keep reconnecting the agent sign-in only.
       markClaimed();
-      setClaimed({ count: items.length, target, skipped: skippedCount });
+      setClaimed({ count: items.length, target: target as string, skipped: skippedCount });
     } catch (err: any) {
       // Leave the token in place so "Try again" can retry.
       setClaimError(err?.message || 'Failed to claim items');
