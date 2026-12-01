@@ -125,3 +125,12 @@ export function requestFailureOf(error: unknown): RequestFailure {
     canRetry: recovery ? next.retry : true,
   };
 }
+
+// Whether a failed request is retried automatically (error handling 3d,
+// review of #153): only when its recovery asks to repeat it (retry-same-key),
+// and at most AUTOMATIC_RETRY_LIMIT times. `none`, any other recovery, and a
+// failure with no recovery at all are never retried automatically; a person
+// can still press Retry where canRetry allows it.
+export const AUTOMATIC_RETRY_LIMIT = 3;
+export const retriesAutomatically = (error: unknown, retryCount: number): boolean =>
+  retryCount <= AUTOMATIC_RETRY_LIMIT && requestFailureOf(error).recovery?.action === "retry-same-key";

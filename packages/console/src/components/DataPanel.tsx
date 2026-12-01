@@ -1,6 +1,5 @@
 import React, { useState, useEffect, forwardRef } from 'react';
-import useSWR from 'swr';
-import { getData } from '../utils/swr/fetchers';
+import { useItemData } from '../hooks/use-item-data';
 import { requestFailureOf, type RequestFailure } from "@graffiticode-app/core/lib/compile-problems";
 import { ProblemBanner } from "./ProblemBanner";
 import { Form } from "@graffiticode/l0012";
@@ -12,13 +11,13 @@ export const DataPanel = forwardRef(function DataPanel({
   user,
   onDataChange,
   onRequestFailure,
+  // Tests only: the fetch and the automatic-retry interval.
+  fetchData,
+  retryInterval,
 }: any, ref: any) {
   const [ data, setData ] = useState({});
 
-  const { data: fetchedData, error, isLoading, mutate } = useSWR(
-    user && id ? [`getData-${id}`, { user, id }] : null,
-    ([_, params]) => getData(params)
-  );
+  const { data: fetchedData, error, isLoading, mutate } = useItemData({ user, id }, { ...(fetchData ? { fetch: fetchData } : {}), ...(retryInterval ? { retryInterval } : {}) });
 
   // Error handling 3d: a failed request is said explicitly, even while the
   // data loaded before it stays on screen; the editor shows it too.

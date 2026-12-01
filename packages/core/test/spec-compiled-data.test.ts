@@ -198,3 +198,33 @@ test("an incomplete design is not a failed compile: its holes reach the model", 
     assert.ok(user.includes("<COMPILED_HOLES>") && user.includes("no item reference yet"));
   }
 });
+
+// Review of #153: an entry cached under the old rules (version 3: a spec for a program that
+// didn't compile, in a dialect whose directive reads no compiled blocks) is a miss, so the gate
+// runs and nothing is served or re-cached. An entry under the current version is still a hit.
+test("a spec cached before the compile gate isn't served for a failed program", async () => {
+  const { SPEC_CACHE_VERSION, specModelFor } = await import("../src/lib/spec-generation-service.js");
+  assert.equal(SPEC_CACHE_VERSION, 4);
+  const cachedAt = (version: number) => ({ text: "a spec of a program that doesn't compile", taskId: "t1", lang: "0177", model: specModelFor("0177"), version, coverage: { checked: 0, missing: [] } });
+  const run = async (version: number) => {
+    const { deps, calls } = mocked(ENVELOPE);
+    deps.getLanguageSpecDirective = (async () => "Describe the content.") as any;
+    let cached = 0;
+    const out = getSpec({ auth: {}, id: "item-1" }, {
+      ...GET_SPEC_DEPS,
+      getItem: (async () => ({ taskId: "t1", spec: cachedAt(version) })) as any,
+      generateSpec: ((args: any) => generateSpec(args, deps)) as any,
+      cacheSpec: (async () => { cached++; }) as any,
+    });
+    return { out, calls, cachedWrites: () => cached };
+  };
+  const old = await run(3);
+  await assert.rejects(old.out, (err: any) => err instanceof SpecCompileFailedError);
+  assert.equal(old.calls.model, 0);
+  assert.equal(old.cachedWrites(), 0);
+  // A current entry is still served from the cache, without compiling.
+  const current = await run(SPEC_CACHE_VERSION);
+  assert.equal((await current.out).spec, "a spec of a program that doesn't compile");
+  assert.equal(current.calls.model, 0);
+});
+

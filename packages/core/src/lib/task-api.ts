@@ -6,6 +6,7 @@
 // resolvers.ts re-exports all three, so its own call sites and any external
 // importer keep working unchanged.
 import bent from "bent";
+import { categoryForStatus, categoryOf, errorExtensions, isReason, recoveryOf, type FailureCategory, type Recovery } from "./public-error.js";
 import { parser } from "@graffiticode/parser";
 import {
   getBaseUrlForApi,
@@ -168,13 +169,14 @@ const networkCodeOf = (x: unknown): string => {
 // `bodyLost`: the headers arrived but the body didn't (the connection ended
 // mid-body, or what arrived wasn't the JSON the api always sends): the answer
 // was lost, never taken as an empty one (review of #151).
-export async function getDataForVerification({ authToken, id }: { authToken: string; id: string }): Promise<{ status: number; body: any; bodyLost?: true }> {
+export async function getDataForVerification({ authToken, id, connectionId = null }: { authToken: string; id: string; connectionId?: string | null }): Promise<{ status: number; body: any; bodyLost?: true }> {
   // Logs carry fixed markers, the status and a network error code only: an
   // exception's message can quote the response (a JSON parse error does) or
   // the request URL, which holds the access token (review of #151).
   let res: Response;
   try {
-    res = await fetch(`${getBaseUrlForApi()}/data?id=${encodeURIComponent(id)}&access_token=${encodeURIComponent(authToken)}`);
+    const connection = connectionId ? `&connection=${encodeURIComponent(connectionId)}` : "";
+    res = await fetch(`${getBaseUrlForApi()}/data?id=${encodeURIComponent(id)}&access_token=${encodeURIComponent(authToken)}${connection}`);
   } catch (x) {
     console.log("getDataForVerification()", "no answer", networkCodeOf(x));
     return { status: 0, body: null };
@@ -185,6 +187,50 @@ export async function getDataForVerification({ authToken, id }: { authToken: str
     console.log("getDataForVerification()", "body lost", res.status);
     return { status: res.status, body: null, bodyLost: true };
   }
+}
+
+// A data request that failed (error handling 3d, review of #153): the api
+// refused it, didn't answer, or its answer was lost. Told apart from a
+// successful answer, even one whose data is null. Its GraphQL extensions are
+// the public fields: the api's reason, category and recovery when it sent
+// them; otherwise the category from the status, and a recovery of its own
+// only where one is safe to state — retry-same-key for an outage (reading
+// data again is harmless), reauthenticate for a credential refused.
+export class DataRequestError extends Error {
+  readonly code = "data_request_failed";
+  readonly status: number;
+  readonly extensions: Record<string, unknown>;
+  constructor({ message, status, reason, category, recovery }: { message: string; status: number; reason?: string | null; category: FailureCategory; recovery: Recovery }) {
+    super(message);
+    this.name = "DataRequestError";
+    this.status = status;
+    this.extensions = { ...errorExtensions({ code: this.code, reason: reason ?? null, category, recovery }), status };
+  }
+}
+
+const DATA_RETRY: Recovery = Object.freeze({ action: "retry-same-key", operation: null }) as Recovery;
+const DATA_REAUTHENTICATE: Recovery = Object.freeze({ action: "reauthenticate", operation: null }) as Recovery;
+
+export function dataRequestErrorOf(answered: { status: number; body: any; bodyLost?: true }): DataRequestError {
+  const error = answered.body?.error && typeof answered.body.error === "object" ? answered.body.error : {};
+  const unanswered = answered.status === 0 || answered.bodyLost === true;
+  const category: FailureCategory = unanswered ? "unavailable" : categoryOf(error.category) ?? categoryForStatus(answered.status);
+  const recovery = (!unanswered && recoveryOf(error.recovery))
+    || (category === "unavailable" ? DATA_RETRY : category === "authentication" ? DATA_REAUTHENTICATE : { action: "none", operation: null } as Recovery);
+  const message = answered.status === 0 ? "The data service didn't answer."
+    : answered.bodyLost ? "The data service's answer was cut off."
+      : typeof error.message === "string" && error.message ? error.message.slice(0, 500)
+        : `The data service refused the request (${answered.status}).`;
+  return new DataRequestError({ message, status: answered.status, reason: !unanswered && isReason(error.reason) ? error.reason : null, category, recovery });
+}
+
+// An item's compiled data: the envelope's `data` (null is a valid answer) on
+// a 200; a DataRequestError otherwise, never undefined (getData's way, which
+// read a refused request as no data).
+export async function readCompiledData({ authToken, id, connectionId = null }: { authToken: string; id: string; connectionId?: string | null }) {
+  const answered = await getDataForVerification({ authToken, id, connectionId });
+  if (answered.status === 200 && !answered.bodyLost && answered.body && typeof answered.body === "object") return answered.body.data ?? null;
+  throw dataRequestErrorOf(answered);
 }
 
 // With a connection, this is a view of the caller's stored result for the

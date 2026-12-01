@@ -72,7 +72,12 @@ const SPEC_THINKING = { type: "disabled" } as const;
 // compiler's resolved picker and the design's holes (withCompiledData). Every cached L0177 recipe
 // prescribes the old, bypassable restriction, and its taskId does not move. The bump is global
 // because the holes block also reaches any other dialect that reports an incomplete design.
-export const SPEC_CACHE_VERSION = 3;
+// 4 (2026-12-01, error handling 3d): a compile with a blocking diagnostic no longer gets a spec
+// in any dialect; under 3, a dialect whose directive reads no compiled blocks got one, cached
+// under the failed program's taskId. getSpec returns a cache hit before compiling anything, so
+// those entries would keep being served; the bump makes every entry from before the gate a miss,
+// and the next read regenerates (or refuses) it under the new rules (review of #153).
+export const SPEC_CACHE_VERSION = 4;
 
 /** SPEC_MODEL still wins outright — an operator hatch that needs no deploy and no table edit. */
 export function specModelFor(lang: string | null | undefined): string {
