@@ -35,9 +35,17 @@ export type VerifiedCaller = { uid: string; accessToken: string; freePlan?: bool
 
 type Refused = { status: "refused"; reason: string };
 
-const precheck = (caller: VerifiedCaller, actionId: unknown, client: ContinuationClient | null): Refused | null => {
+// The local gates, checked before any credential is fetched or anything else is read: the flag,
+// and a configured continuation client.
+export const actionsOff = (client: ContinuationClient | null): Refused | null => {
   if (!respondentSessionsEnabled()) return { status: "refused", reason: "respondent-sessions-off" };
   if (!client) return { status: "refused", reason: "continuations-unavailable" };
+  return null;
+};
+
+const precheck = (caller: VerifiedCaller, actionId: unknown, client: ContinuationClient | null): Refused | null => {
+  const off = actionsOff(client);
+  if (off) return off;
   if (!caller || caller.freePlan || typeof caller.uid !== "string" || !caller.uid || typeof caller.accessToken !== "string" || !caller.accessToken) {
     return { status: "refused", reason: "respondent-credential-missing" };
   }

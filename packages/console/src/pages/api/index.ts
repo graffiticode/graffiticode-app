@@ -70,7 +70,7 @@ import { admitRequest, authenticate, resolveAuth } from "@graffiticode-app/core/
 import { startGeneration } from "@graffiticode-app/core/generation";
 import { readItemDataOrFail } from "@graffiticode-app/core/tasks";
 import { RespondentSessionRefused, assertProgramSession, respondentSessionForRequest } from "@graffiticode-app/core/respondent-session";
-import { claimSurveyResponses, transferSurveyResponse } from "@graffiticode-app/core/continuation-actions";
+import { actionsOff, claimSurveyResponses, transferSurveyResponse } from "@graffiticode-app/core/continuation-actions";
 import { continuationClientFromEnv } from "@graffiticode-app/core/continuation-client";
 import { withInstallation } from "../../lib/with-installation";
 
@@ -946,10 +946,15 @@ const resolvers = {
       if (ctx.freePlan) throw new Error("Claim requires a real account, not a free-plan session.");
       if (!ctx.token) throw new Error("Authentication required.");
       const { uid, idToken } = await authenticate(ctx.token);
+      // The local gates first: a disabled action needs no other credential.
+      const client = continuationClientFromEnv();
+      const off = actionsOff(client);
+      if (off) return off;
+      // Only an enabled claim reads the trial account's items, with its own credential.
       const { uid: trialUid, idToken: trialIdToken } = await getFreePlanCredentials();
       return await claimSurveyResponses({
         caller: { uid, accessToken: idToken }, claimToken: args.token, actionId: args.actionId,
-        client: continuationClientFromEnv(), freePlanUid: trialUid, freePlanToken: trialIdToken,
+        client, freePlanUid: trialUid, freePlanToken: trialIdToken,
       });
     },
     transferSurveyResponse: async (_, args, ctx) => {
@@ -960,10 +965,14 @@ const resolvers = {
       const recipientUid = normalizeAccountId(args.recipientId);
       if (isSystemAccount(recipientUid)) return { status: "refused", reason: "recipient-unsupported" };
       const { uid, idToken } = await authenticate(ctx.token);
-      const { uid: trialUid } = await getFreePlanCredentials();
+      const client = continuationClientFromEnv();
+      const off = actionsOff(client);
+      if (off) return off;
+      // The configured system-account uid (the trial account is never a sender or recipient);
+      // no free-plan credential is needed. Unset: refused by the transfer, nothing registered.
       return await transferSurveyResponse({
         caller: { uid, accessToken: idToken }, itemId: args.itemId, recipientUid, actionId: args.actionId,
-        client: continuationClientFromEnv(), freePlanUid: trialUid,
+        client, freePlanUid: process.env.FREE_PLAN_UID ?? "",
       });
     },
     createConnection: async (_, args, ctx) => {

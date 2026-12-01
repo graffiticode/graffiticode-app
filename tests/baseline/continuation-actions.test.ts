@@ -217,3 +217,35 @@ test("a claimed response can be transferred on by its new holder; each action ke
   assert.equal(carols[0].respondentSession, "item-a");
   assert.deepEqual(ok(await claim(BOB)).claimSurveyResponses, claimed);
 });
+
+// --- review regressions (a393d1f5) ---------------------------------------------------
+
+// Without the free-plan api key, the trial account's credential can't be had.
+const withoutFreePlanKey = async (fn: () => Promise<void>) => {
+  const key = process.env.FREE_PLAN_API_KEY;
+  delete process.env.FREE_PLAN_API_KEY;
+  try { await fn(); } finally { process.env.FREE_PLAN_API_KEY = key; }
+};
+
+test("a transfer needs no free-plan credential: it completes without the free-plan api key", async () => {
+  await userItem(ALICE, "item-x");
+  await withoutFreePlanKey(async () => {
+    const out = ok(await transfer(ALICE, "item-x", BOB)).transferSurveyResponse;
+    assert.equal(out.status, "complete", JSON.stringify(out));
+    assert.equal((await visibleItemsOf(BOB)).length, 1);
+  });
+});
+
+test("disabled actions refuse on their local gates first, without the free-plan api key", async () => {
+  await trialItem("item-a");
+  await userItem(ALICE, "item-x");
+  await withoutFreePlanKey(async () => {
+    delete process.env.RESPONDENT_SESSIONS;
+    assert.equal(ok(await claim(BOB)).claimSurveyResponses.reason, "respondent-sessions-off");
+    assert.equal(ok(await transfer(ALICE, "item-x", BOB)).transferSurveyResponse.reason, "respondent-sessions-off");
+    process.env.RESPONDENT_SESSIONS = "on";
+    delete process.env.CONTINUATION_API_AUDIENCE;
+    assert.equal(ok(await claim(BOB)).claimSurveyResponses.reason, "continuations-unavailable");
+    assert.equal(ok(await transfer(ALICE, "item-x", BOB)).transferSurveyResponse.reason, "continuations-unavailable");
+  });
+});
