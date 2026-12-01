@@ -163,12 +163,19 @@ test("claim: action ids are scoped to the caller, so another user's same id is t
   assert.equal(ok(await claim(CAROL, { token: await claimLink("ws-b") })).claimSurveyResponses.reason, "claim-mismatch");
 });
 
-test("the ordinary claim is unchanged: a workspace holding a survey response is still refused whole by it", async () => {
+test("the ordinary claim copies the ordinary items and skips the survey responses, which this action then continues", async () => {
   await trialItem("item-a");
   await trialItem("item-p", { lang: "0175" });
-  const ordinary = await h.gql(`mutation($t:String!){ claimFreePlanSession(token:$t){ transferred } }`, { t: await claimLink() }, as(BOB));
-  assert.match(errorOf(ordinary).message, /copied, shared or claimed/);
-  assert.equal((await itemsOf(BOB)).length, 0);
+  const before = (await h.db.doc(`users/${TRIAL_UID}/items/item-a`).get()).data();
+  const ordinary = ok(await h.gql(`mutation($t:String!){ claimFreePlanSession(token:$t){ transferred skipped { sourceId reason } } }`, { t: await claimLink() }, as(BOB))).claimFreePlanSession;
+  assert.equal(ordinary.transferred, 1);
+  assert.deepEqual(ordinary.skipped, [{ sourceId: "item-a", reason: "survey-response" }]);
+  assert.deepEqual((await itemsOf(BOB)).map((i: any) => i.lang), ["0175"]);
+  assert.deepEqual((await h.db.doc(`users/${TRIAL_UID}/items/item-a`).get()).data(), before);
+  // The same link's proof then continues the survey response through its own action.
+  const out = ok(await claim(BOB)).claimSurveyResponses;
+  assert.equal(out.status, "complete", JSON.stringify(out));
+  assert.deepEqual((await visibleItemsOf(BOB)).map((i: any) => i.continuedFrom?.item ?? i.lang).sort(), ["0175", "item-a"]);
 });
 
 // --- transfer -----------------------------------------------------------------------
