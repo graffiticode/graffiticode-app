@@ -178,7 +178,7 @@
       },
       "profile": {
         "repo": "git@github.com:graffiticode/installation-graffiticode.git",
-        "ref": "0bb3b8aad81028757a81583b93459382dd3a5b15",
+        "ref": "2156583b7237ed9c85fb0fe006938c579c38a2dd",
         "digest": "44057a928cd1ce0d08ccb113677766f38678f9b594a81908d9ca0da80386d85d"
       },
       "profileHealth": "/health",
