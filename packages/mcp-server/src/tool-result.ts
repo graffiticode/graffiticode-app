@@ -33,10 +33,16 @@ const HYDRATION_META_KEYS = new Set(["graffiticode"]);
 
 export function formatToolResult(
   result: Record<string, unknown>,
-  opts: { stripHydration?: boolean } = {},
+  opts: { stripHydration?: boolean; withhold?: readonly string[] } = {},
 ): Record<string, unknown> {
-  const { _meta, ...structuredContent } = result;
+  const { _meta, ...all } = result;
   const { summary } = result;
+  // `withhold`: fields left out of structuredContent only, because a published
+  // schema the client validates against doesn't declare them. The text block is
+  // still built from the whole result, so its prose (summary) isn't lost.
+  const structuredContent = opts.withhold?.length
+    ? Object.fromEntries(Object.entries(all).filter(([k]) => !opts.withhold!.includes(k)))
+    : all;
   const response: Record<string, unknown> = {
     structuredContent,
     content: [

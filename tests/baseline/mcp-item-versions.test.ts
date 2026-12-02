@@ -3,8 +3,11 @@
 // - Rollout (review of #163, P2 1): get_item's `versions` and an update's
 //   `previous_version` are declared only in the new definitions. A client holding the
 //   published ones (additionalProperties: false; ChatGPT's frozen metadata) rejects
-//   them, so they are emitted only with MCP_ITEM_VERSIONS=on. By default every
-//   result, signed in and free plan, validates against the published schemas.
+//   them, so they are emitted only with MCP_ITEM_VERSIONS=on. So is an update's
+//   structured `summary`, which ChatGPT's published update_item schema predates (its
+//   prose still reaches the client as the text block). By default every result,
+//   signed in and free plan, validates against the published schemas, read from the
+//   portal (published-item-output-schemas.json).
 // - An unreadable task response (P2 2): whatever /task answers, a restore fails with
 //   a typed error whose message is fixed; the body reaches neither the result nor a log.
 process.env.GRAFFITICODE_BACKEND = "core";
@@ -20,6 +23,7 @@ let h: Harness;
 let tools: any;
 let structured: any;
 let mcpSession: any;
+let toolResult: any;
 before(async () => {
   h = await start();
   process.env.GRAFFITICODE_CONSOLE_URL = `${h.consoleOrigin}/api`;
@@ -27,6 +31,7 @@ before(async () => {
   tools = await import("../../packages/mcp-server/src/tools");
   structured = await import("../../packages/mcp-server/src/structured-error");
   mcpSession = await import("../../packages/mcp-server/src/session-token");
+  toolResult = await import("../../packages/mcp-server/src/tool-result");
 });
 after(async () => { await h?.stop(); });
 beforeEach(async () => {
@@ -41,7 +46,7 @@ const REVISED = 'passage "Revised"\n  type literary\n  lines [\n    "Line one."\
 const revising = () => h.setLlm(() => "```\n" + REVISED + "\n```");
 
 const ajv = new Ajv({ strict: false, allErrors: true });
-const OLD = JSON.parse(readFileSync(new URL("../../packages/mcp-server/tests/snapshots/pre-restore-item-output-schemas.json", import.meta.url), "utf8"));
+const OLD = JSON.parse(readFileSync(new URL("../../packages/mcp-server/tests/snapshots/published-item-output-schemas.json", import.meta.url), "utf8"));
 const oldValid = { get_item: ajv.compile(OLD.get_item), render_item: ajv.compile(OLD.render_item), update_item: ajv.compile(OLD.update_item) } as const;
 // The served definitions' schemas (toolsForClient adds only widget metadata to them).
 const newValid = (name: "get_item" | "render_item" | "update_item") =>
@@ -56,6 +61,9 @@ const freePlan = async () => ({
 const CALLERS = [["signed in", async () => signedIn()], ["free plan", freePlan]] as const;
 
 const call = (ctx: any, name: string, args: Record<string, unknown>) => tools.handleToolCall(ctx, name, args);
+// What the client receives, formatted as server.ts formats it.
+const sent = (name: string, result: any) =>
+  toolResult.formatToolResult(result, { withhold: tools.withheldStructuredFields(name, result) }) as { structuredContent: any; content: any[] };
 async function createReady(ctx: any) {
   const c = await call(ctx, "create_item", { language: "L0175", description: PROMPT });
   await h.drainJobs();
@@ -68,18 +76,22 @@ for (const [who, caller] of CALLERS) {
     const id = await createReady(ctx);
     const first = await call(ctx, "get_item", { item_id: id });
     assert.equal(first.status, "ready", JSON.stringify(first));
-    const update = await call(ctx, "update_item", { item_id: id, modification: "Make it shorter." });
+    const raw = await call(ctx, "update_item", { item_id: id, modification: "Make it shorter." });
+    const { structuredContent: update, content } = sent("update_item", raw);
     assert.equal("previous_version" in update, false, "not emitted");
+    assert.equal("summary" in update, false, "withheld from structuredContent");
     assert.ok(oldValid.update_item(update), JSON.stringify(oldValid.update_item.errors));
     assert.ok(newValid("update_item")(update), "the new schema accepts it too");
+    // The prose isn't lost: it is the text block, and message carries it too.
+    assert.deepEqual(content, [{ type: "text", text: raw.summary }]);
+    assert.match(update.message, /render_item|get_item/);
     await h.drainJobs();
     for (const name of ["get_item", "render_item"] as const) {
-      const sc = await call(ctx, name, { item_id: id });
+      const sc = sent(name, await call(ctx, name, { item_id: id })).structuredContent;
       assert.equal(sc.status, "ready", JSON.stringify(sc));
       assert.equal("versions" in sc, false, `${name}: not emitted`);
-      const { _meta, ...content } = sc;
-      assert.ok(oldValid[name](content), `${name}: ${JSON.stringify(oldValid[name].errors)}`);
-      assert.ok(newValid(name)(content), `${name}: the new schema accepts it too`);
+      assert.ok(oldValid[name](sc), `${name}: ${JSON.stringify(oldValid[name].errors)}`);
+      assert.ok(newValid(name)(sc), `${name}: the new schema accepts it too`);
     }
   });
 
@@ -90,22 +102,23 @@ for (const [who, caller] of CALLERS) {
     const before = await call(ctx, "get_item", { item_id: id });
     const original = before.versions.find((v: any) => v.current).version;
     revising();
-    const update = await call(ctx, "update_item", { item_id: id, modification: "Make it shorter." });
+    const update = sent("update_item", await call(ctx, "update_item", { item_id: id, modification: "Make it shorter." })).structuredContent;
     assert.equal(update.previous_version, original);
+    assert.equal(typeof update.summary, "string");
     assert.ok(newValid("update_item")(update), JSON.stringify(newValid("update_item").errors));
     assert.equal(oldValid.update_item(update), false);
-    assert.deepEqual(extraFields(oldValid.update_item), ["previous_version"]);
+    assert.deepEqual(extraFields(oldValid.update_item), ["previous_version", "summary"]);
     await h.drainJobs();
-    const after = await call(ctx, "get_item", { item_id: id });
+    const after = sent("get_item", await call(ctx, "get_item", { item_id: id })).structuredContent;
     assert.deepEqual(after.versions.map((v: any) => v.current), [true, false]);
     assert.ok(newValid("get_item")(after), JSON.stringify(newValid("get_item").errors));
     assert.equal(oldValid.get_item(after), false);
     assert.deepEqual(extraFields(oldValid.get_item), ["versions"]);
     // render_item never lists versions: its result is the published one, flag or not.
-    const { _meta, ...rendered } = await call(ctx, "render_item", { item_id: id });
+    const rendered = sent("render_item", await call(ctx, "render_item", { item_id: id })).structuredContent;
     assert.ok(oldValid.render_item(rendered), JSON.stringify(oldValid.render_item.errors));
     // And the undo the result names works.
-    const restored = await call(ctx, "update_item", { item_id: id, restore_version: original });
+    const restored = sent("update_item", await call(ctx, "update_item", { item_id: id, restore_version: original })).structuredContent;
     assert.equal(restored.status, "ready");
     assert.ok(newValid("update_item")(restored), JSON.stringify(newValid("update_item").errors));
     const back = await call(ctx, "get_item", { item_id: id });
