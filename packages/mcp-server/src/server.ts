@@ -386,7 +386,7 @@ const ABOUT_HTML = `<!DOCTYPE html>
   <li><code>get_spec</code> &mdash; get a platform-neutral English description of an item&rsquo;s content.</li>
 </ul>
 <p>All <code>create_item</code> and <code>update_item</code> requests are natural language &mdash; a language-specific backend handles code generation. Clients should not attempt to write Graffiticode DSL directly.</p>
-<p>Generation takes time, so <code>create_item</code> and <code>update_item</code> return immediately with a status of <code>generating</code>; call <code>render_item</code> to wait for and display the finished result. Restoring a version (<code>update_item</code> with <code>restore_version</code>) is immediate.</p>
+<p>Generation takes time, so <code>create_item</code>, and <code>update_item</code> with a modification, return immediately with a status of <code>generating</code>; call <code>render_item</code> to wait for and display the finished result. Restoring a version is immediate: <code>update_item</code> with <code>restore_version</code> (for example the <code>task_id</code> that <code>get_item</code> returned before an update) returns a status of <code>ready</code>.</p>
 <p>An item&rsquo;s <code>src</code> and <code>data</code> are private to its own language. To reuse one item&rsquo;s content in another language, call <code>get_spec</code> and pass the spec to <code>create_item</code> &mdash; never pass a raw item id or its code across languages.</p>
 
 <h2>Resources</h2>

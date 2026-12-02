@@ -436,13 +436,13 @@ export const updateItemTool = {
   name: "update_item",
   description: `Modify an existing Graffiticode item by describing what to change in natural language, or restore one of its earlier versions.
 
-Each update adds a new version; earlier versions stay available. get_item lists them (versions), and update_item(item_id, restore_version) restores one — instead of a modification, and without generating. Every result names previous_version, so an update can be undone by restoring it.
+Each update adds a new version, and earlier versions stay available, so an update can be undone. To undo one: before updating, call get_item(item_id) and keep its task_id; afterwards, call update_item(item_id, restore_version) with that task_id. A restore takes restore_version instead of modification (never both) and doesn't generate. A result may also include previous_version, and get_item may list versions; when either is present, it can be passed as restore_version too.
 
 The language is auto-detected from the item. Conversation history is preserved, so you can make incremental changes: "add another concept", "change the theme to dark", "make the header row blue".
 
 Write the modification in English, as with create_item; content destined for the item itself may be in any language.
 
-Like create_item, generation runs asynchronously: this returns immediately with status "generating". Call render_item(item_id) to retrieve and display the updated result. A restore is immediate (status "ready"); call render_item(item_id) to display it.
+Like create_item, a modification runs asynchronously: this returns immediately with status "generating". Call render_item(item_id) to retrieve and display the updated result. A restore is immediate and returns status "ready"; call render_item(item_id) to display it.
 
 What this does and doesn't do: it revises an item in the user's Graffiticode workspace only. It never writes to an external system — in particular it never saves to a Learnosity item bank; the user does that from the item's page in the Graffiticode console. Its only outward effect: a fetch-and-shape-data item may re-read the public HTTPS URLs it names.`,
   inputSchema: {
@@ -458,7 +458,7 @@ What this does and doesn't do: it revises an item in the user's Graffiticode wor
       },
       restore_version: {
         type: "string",
-        description: "A version from get_item's versions (or a previous_version this tool returned): restores the item to it instead of generating. Give this or modification, not both.",
+        description: "A version to restore the item to, instead of generating: the task_id get_item returned before an update, or (when present) an entry of get_item's versions or this tool's previous_version. Give this or modification, not both.",
       },
     },
     required: ["item_id"],
@@ -490,7 +490,7 @@ Returns the item's raw data, code, and metadata for programmatic clients. Prefer
 
 The returned src and data are PRIVATE to this item's language — do not pass them to another language's create_item; to move this content to a different language, call get_spec(item_id) instead.
 
-It also lists the item's versions, newest first (versions); update_item(item_id, restore_version) restores one.`,
+Its task_id names the item's current version. Keep it before an update_item modification: passing it as update_item(item_id, restore_version) undoes that update. The result may also list earlier versions (versions), newest first; any of them can be restored the same way.`,
   inputSchema: {
     type: "object",
     properties: {
