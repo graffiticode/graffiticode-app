@@ -258,6 +258,28 @@ test("R5: a record deleted between the check and the transaction refuses, writin
   assert.equal(await doc(vPath("alice", "it", t2)), undefined, "no predecessor record either: the transaction wrote nothing");
 });
 
+test("an unreadable task response fails the restore typed and retryable, quoting nothing, writing nothing", async () => {
+  const t1 = task("1"), t2 = task("2");
+  await seedItem("alice", "it", { taskId: t2, code: { root: "2" } });
+  await seedVersion("alice", "it", t1);
+  const sentinel = "SENTINEL-core-4d1e-task-body";
+  h.setTaskGetGate(async () => ({ status: 200, raw: `<html>${sentinel}</html>` }));
+  const lines: string[] = [];
+  const warn = console.warn, error = console.error, log = console.log;
+  console.warn = console.error = console.log = (...a: unknown[]) => { lines.push(a.map(x => typeof x === "string" ? x : JSON.stringify(x)).join(" ")); };
+  try {
+    await rejectsWith(items.restoreItemVersion({ auth: alice, itemId: "it", version: t1 }, MCP), e =>
+      e.code === "unavailable" && e.extensions?.recovery?.action === "retry-same-key"
+      && e.message === "That version couldn't be read, so nothing was restored." && !String(e.stack).includes(sentinel));
+  } finally {
+    console.warn = warn; console.error = error; console.log = log;
+    h.setTaskGetGate(null);
+  }
+  assert.equal(lines.join("\n").includes(sentinel), false, lines.join("\n"));
+  assert.equal((await doc(itemPath("alice", "it"))).taskId, t2);
+  assert.equal(await doc(vPath("alice", "it", t2)), undefined);
+});
+
 test("free plan: a session restores its own item; another session's version is refused; no trial revision is spent", async () => {
   const t1 = task("1"), t2 = task("2"), theirs = task("3");
   await seedItem(TRIAL_UID, "mine", { taskId: t2, code: { root: "2" }, sessionNamespace: "ns-a", trialRevisions: 2, ...LIVE() });

@@ -22,7 +22,7 @@ import { currentVersionDoc, defaultVersionSource, normalizeVersionSource, record
 import { appendHelpEntry } from "./generation-jobs.js";
 import type { VersionSource } from "./versions.js";
 import { itemConnectionFields, writeThroughCurrentConnection } from "./writes.js";
-import { ConflictError, InvalidInputError, NotFoundError, requireFullAccount } from "./errors.js";
+import { ConflictError, InvalidInputError, NotFoundError, UnavailableError, requireFullAccount } from "./errors.js";
 import { copyRespondentItem, shareRespondentItem } from "./respondent-copy.js";
 import { randomUUID } from "crypto";
 import { assertNoActiveGeneration, effectiveProtocol } from "./generation-protocol.js";
@@ -704,6 +704,20 @@ const unknownVersion = (itemId: string, version: string) =>
  * history reader does. The version being replaced gets a record if it has none,
  * so the `previousVersion` returned can always be restored in turn.
  */
+// The restored version's program couldn't be read. Whatever the task service
+// answered — an outage, a refusal, or a body that isn't JSON — the caller gets
+// one fixed message and the log a classification, never the response or its
+// parser's error, which can quote it. Trying again can help only when the
+// failure was the service's (unreachable, 5xx, 429, or an unreadable body).
+function versionUnreadable(itemId: string, version: string, err: any): UnavailableError {
+  const status = typeof err?.statusCode === "number" ? err.statusCode : (typeof err?.status === "number" ? err.status : 0);
+  const network = /ECONNREFUSED|ENOTFOUND|ETIMEDOUT|ECONNRESET|EAI_AGAIN|ECONNABORTED|EPIPE|UND_ERR/i.test(String(err?.code ?? err?.cause?.code ?? ""));
+  const kind = !err ? "no-code" : err.unreadable === true ? "unreadable" : network ? "network" : status ? `status-${status}` : "refused";
+  const retry = kind === "unreadable" || kind === "network" || status >= 500 || status === 429;
+  console.warn("restoreItemVersion: version could not be read", { itemId, version, kind });
+  return new UnavailableError("That version couldn't be read, so nothing was restored.", { retry });
+}
+
 export async function restoreItemVersion({ auth, itemId, version, client }: {
   auth: AuthArg; itemId: string; version: string; client?: string;
 }, trusted: { externalWrites?: false } = {}) {
@@ -733,11 +747,14 @@ export async function restoreItemVersion({ auth, itemId, version, client }: {
   }
   // The restored version's program, for the lazy re-post (claim, share), read strictly:
   // a refusal or outage stops the restore with nothing written.
-  const apiTask = await getApiTask({ id: version, auth });
-  const code = (Array.isArray(apiTask) ? apiTask[0] : apiTask)?.code;
-  if (code === undefined || code === null) {
-    throw new Error(`Failed to restore item: version ${version} could not be read.`);
+  let apiTask: any;
+  try {
+    apiTask = await getApiTask({ id: version, auth });
+  } catch (err) {
+    throw versionUnreadable(itemId, version, err);
   }
+  const code = (Array.isArray(apiTask) ? apiTask[0] : apiTask)?.code;
+  if (code === undefined || code === null) throw versionUnreadable(itemId, version, null);
 
   const outcome = await db().runTransaction(async (tx) => {
     const fresh = (await tx.get(itemRef)).data();

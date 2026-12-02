@@ -71,11 +71,21 @@ test("get_item reports a failed generation's structured failure on both backends
   // By default `failure` isn't emitted (a client with the previous schema
   // would reject it); the summary already follows it.
   const quiet = await both(() => tools.handleToolCall(ctx, "get_item", { item_id: id }));
-  // The core backend (production's) also lists the versions a failed item can be
-  // restored to (update_item restore_version); otherwise the two answer alike.
-  assert.deepEqual(quiet.core.versions.map((v: any) => [v.version, v.current]), [[quiet.core.versions[0].version, true]]);
-  assert.equal("versions" in quiet.graphql, false);
-  assert.deepEqual(sansVersions(quiet.core), quiet.graphql);
+  // `versions` waits for MCP_ITEM_VERSIONS too, so by default the two answer alike.
+  assert.equal("versions" in quiet.core, false);
+  assert.deepEqual(quiet.core, quiet.graphql);
+  // With it, the core backend (production's) also lists the versions a failed item
+  // can be restored to (update_item restore_version); otherwise still alike.
+  process.env.MCP_ITEM_VERSIONS = "on";
+  let listed: any;
+  try {
+    listed = await both(() => tools.handleToolCall(ctx, "get_item", { item_id: id }));
+  } finally {
+    delete process.env.MCP_ITEM_VERSIONS;
+  }
+  assert.deepEqual(listed.core.versions.map((v: any) => [v.version, v.current]), [[listed.core.versions[0].version, true]]);
+  assert.equal("versions" in listed.graphql, false);
+  assert.deepEqual(sansVersions(listed.core), listed.graphql);
   assert.equal("failure" in quiet.graphql, false);
   assert.match(quiet.graphql.summary, /Don't retry on your own\. The failure is temporary/);
   process.env.MCP_ITEM_FAILURE = "on";

@@ -1437,6 +1437,15 @@ export function buildFailedSummary(
 // the previous schema rejects the result.
 export const itemFailureEnabled = (env: NodeJS.ProcessEnv = process.env) => env.MCP_ITEM_FAILURE === "on";
 
+// Whether get_item emits `versions` and update_item's update emits
+// `previous_version`. Off by default, for the same reason as MCP_ITEM_FAILURE:
+// both are declared in the new schemas, and a client holding the published
+// ones (additionalProperties: false; ChatGPT's frozen metadata) rejects an
+// undeclared field. Turn it on once the definitions that declare them are
+// published. A restore's own result isn't gated: only a client that read the
+// new definition can ask for one (restore_version isn't in the old input).
+export const versionOutputsEnabled = (env: NodeJS.ProcessEnv = process.env) => env.MCP_ITEM_VERSIONS === "on";
+
 // A generation failure as an item reports it (3a), checked again here: only
 // a code and a boolean `retryable` make one.
 export type GenerationFailure = { code: string; retryable: boolean; message: string | null; recovery: { action: string; operation: string | null } | null };
@@ -1658,7 +1667,7 @@ export async function handleUpdateItem(
     const item = await apiGetItemWithTask({ auth: ctx.auth, id: item_id });
     return {
       ...buildGeneratingResponse(job.itemId, item?.lang ?? "", item?.name ?? null, "update", clientMountsWidget(ctx.clientKind, ctx.declaresUi)),
-      previous_version: job.previousVersion ?? null,
+      ...(versionOutputsEnabled() ? { previous_version: job.previousVersion ?? null } : {}),
     };
   }
 
@@ -1714,7 +1723,7 @@ export async function handleUpdateItem(
 
   return {
     ...buildGeneratingResponse(job.itemId, existingItem.lang, existingItem.name, "update", clientMountsWidget(ctx.clientKind, ctx.declaresUi)),
-    previous_version: existingItem.taskId ?? null,
+    ...(versionOutputsEnabled() ? { previous_version: existingItem.taskId ?? null } : {}),
   };
 }
 
@@ -2142,11 +2151,12 @@ async function handleItemResult(
   }
 }
 
-// get_item's `versions`, when this server reads core in-process. Best-effort: the
+// get_item's `versions`, when this server reads core in-process and
+// MCP_ITEM_VERSIONS=on (versionOutputsEnabled). Best-effort: the
 // item is the answer and its history decorates it, so a failed read omits the field
 // (logged) rather than failing the call.
 async function versionsField(ctx: ToolContext, itemId: string): Promise<{ versions?: unknown[] }> {
-  if (!coreBackendEnabled()) return {};
+  if (!versionOutputsEnabled() || !coreBackendEnabled()) return {};
   try {
     return { versions: await coreListItemVersions(ctx.auth, itemId) };
   } catch (err) {

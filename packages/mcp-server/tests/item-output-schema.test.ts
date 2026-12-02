@@ -97,6 +97,9 @@ test("frame_url reaches render_item's widget hydration, signed in or not, and ne
   }
 });
 
+// update_item's output schema as published before restore (#163).
+const publishedUpdateItem = ajv.compile(JSON.parse(readFileSync(new URL("./snapshots/pre-restore-item-output-schemas.json", import.meta.url), "utf8")).update_item);
+
 // create_item / update_item return a "generating" result that carries `summary`;
 // their schema forbids undeclared properties, so an undeclared field made every
 // result invalid for a validating client.
@@ -108,13 +111,28 @@ for (const [who, auth] of [["free-plan", FREE], ["signed-in", SIGNED_IN]] as con
     assert.ok(validCreateItem(sc), JSON.stringify(validCreateItem.errors));
   });
 
-  test(`${who} update_item output validates against its outputSchema`, async () => {
+  test(`${who} update_item output validates against its outputSchema, and by default against the published one`, async () => {
     const res = await call("update_item", auth, { item_id: "item-1", modification: "Make it harder." });
     const sc = res.structuredContent as Record<string, unknown>;
     assert.equal(sc.status, "generating");
     assert.ok(validUpdateItem(sc), JSON.stringify(validUpdateItem.errors));
-    // The version this update replaces, so it can be undone with restore_version.
-    assert.equal(sc.previous_version, ITEM.taskId);
+    // Not emitted until the definitions declaring it are published (MCP_ITEM_VERSIONS).
+    assert.equal("previous_version" in sc, false);
+    assert.ok(publishedUpdateItem(sc), JSON.stringify(publishedUpdateItem.errors));
+  });
+
+  test(`${who} update_item with MCP_ITEM_VERSIONS=on names the version it replaces`, async () => {
+    process.env.MCP_ITEM_VERSIONS = "on";
+    try {
+      const res = await call("update_item", auth, { item_id: "item-1", modification: "Make it harder." });
+      const sc = res.structuredContent as Record<string, unknown>;
+      assert.ok(validUpdateItem(sc), JSON.stringify(validUpdateItem.errors));
+      // The version this update replaces, so it can be undone with restore_version.
+      assert.equal(sc.previous_version, ITEM.taskId);
+      assert.equal(publishedUpdateItem(sc), false, "which the published schema rejects: hence the flag");
+    } finally {
+      delete process.env.MCP_ITEM_VERSIONS;
+    }
   });
 }
 

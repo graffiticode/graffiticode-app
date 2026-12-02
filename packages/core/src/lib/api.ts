@@ -196,17 +196,31 @@ export const isLanguageOfflineError = (err: any): boolean => {
   return status >= 500;
 };
 
+// A /task response whose body isn't JSON. The parser's own error quotes the body,
+// which must reach neither a caller nor a log, so it is replaced by this, whose
+// message is fixed.
+export class UnreadableTaskResponseError extends Error {
+  readonly unreadable = true;
+  constructor(id: string) {
+    super(`failed to get task ${id}: the response could not be read`);
+    this.name = "UnreadableTaskResponseError";
+  }
+}
+
 export const getApiTask = async ({ auth, id }) => {
+  const headers = { "Authorization": auth.token };
+  let body: any;
   try {
-    const headers = { "Authorization": auth.token };
-    const { status, error, data: task } = await getApiJSON(`/task?id=${id}`, null, headers);
-    if (status !== "success") {
-      throw new Error(`failed to get task ${id}: ${error.message}`);
-    }
-    return task;
+    body = await getApiJSON(`/task?id=${id}`, null, headers);
   } catch (err) {
+    if (err instanceof SyntaxError) throw new UnreadableTaskResponseError(id);
     throw err;
   }
+  const { status, error, data: task } = body ?? {};
+  if (status !== "success") {
+    throw new Error(`failed to get task ${id}: ${error?.message}`);
+  }
+  return task;
 };
 
 /**

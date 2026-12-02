@@ -96,8 +96,9 @@ type BackendState = {
   tasks: Map<string, any>;
   // Holds each POST /task until it resolves (setTaskPostGate).
   taskPostGate?: (() => Promise<void>) | null;
-  // Runs before each GET /task is answered (setTaskGetGate).
-  taskGetGate?: (() => Promise<void>) | null;
+  // Runs before each GET /task is answered (setTaskGetGate). A response it
+  // returns is sent instead of the task, as is (a raw body).
+  taskGetGate?: TaskGetGate | null;
 };
 
 function fakeBackend(calls: Calls, state: BackendState) {
@@ -172,7 +173,11 @@ function fakeBackend(calls: Calls, state: BackendState) {
       return sendJson(res, 200, { status: "success", data: { id } });
     }
     if (req.method === "GET" && url.pathname === "/task") {
-      if (state.taskGetGate) await state.taskGetGate();
+      const instead = state.taskGetGate ? await state.taskGetGate() : undefined;
+      if (instead) {
+        res.writeHead(instead.status, { "content-type": instead.contentType ?? "text/html" });
+        return res.end(instead.raw);
+      }
       const ids = String(url.searchParams.get("id")).split("+");
       const found = ids.map(id => state.tasks.get(id));
       if (found.some(t => !t)) return sendJson(res, 404, { status: "error", error: { message: "no task" } });
@@ -242,6 +247,7 @@ function sseOf(text: string) {
 
 // --- the harness -------------------------------------------------------------
 
+export type TaskGetGate = () => Promise<void | { status: number; raw: string; contentType?: string }>;
 export type Auth = { token: string } | { freePlan: string } | null;
 
 export type Harness = {
@@ -269,7 +275,7 @@ export type Harness = {
   // While set, every POST /task waits on the gate before it is answered; null lets them through.
   setTaskPostGate(gate: (() => Promise<void>) | null): void;
   // While set, every GET /task runs the gate before it is answered; null removes it.
-  setTaskGetGate(gate: (() => Promise<void>) | null): void;
+  setTaskGetGate(gate: TaskGetGate | null): void;
   enablePolicy(): void;
   disablePolicy(): void;
   gql<T = any>(query: string, variables?: Record<string, unknown>, auth?: Auth, headers?: Record<string, string>): Promise<{ status: number; body: { data?: T; errors?: any[] } & Record<string, any> }>;
