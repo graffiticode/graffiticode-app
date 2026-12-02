@@ -7,7 +7,7 @@ import { admitRequest, resolveAuth, type RequestCredentials } from "@graffiticod
 import { getItem } from "@graffiticode-app/core/items";
 import { getTask, readItemDataOrFail } from "@graffiticode-app/core/tasks";
 import { startGeneration } from "@graffiticode-app/core/generation";
-import { createFromDescription, reviseItem } from "@graffiticode-app/core/revise";
+import { createFromDescription, itemVersions, restoreItem, reviseItem } from "@graffiticode-app/core/revise";
 import { NotFoundError } from "@graffiticode-app/core/errors";
 import { listLanguages, getLanguageInfo } from "@graffiticode-app/core/languages-info";
 import type { AuthContext } from "./api.js";
@@ -210,9 +210,40 @@ export async function coreCreateItem(auth: AuthContext, args: Parameters<typeof 
 export async function coreReviseItem(auth: AuthContext, args: Parameters<typeof reviseItem>[1]) {
   const ctx = await contextFor(auth);
   try {
-    return job(await reviseItem(ctx, args, MCP_AUTHORING));
+    const revised = await reviseItem(ctx, args, MCP_AUTHORING);
+    // The version this update replaces, which update_item reports so it can be undone.
+    return { ...job(revised), previousVersion: str((revised as any).previousVersion) };
   } catch (err) {
     // This server reports a missing item itself, unwrapped (handleUpdateItem).
+    if (err instanceof NotFoundError) throw new Error(err.message);
+    throw asGraphqlError(err);
+  }
+}
+
+// update_item restore_version: in-process only, with the same trusted no-external-writes
+// argument as authoring, which core's restore requires.
+export async function coreRestoreItem(auth: AuthContext, args: { itemId: string; version: string; client?: string }) {
+  const ctx = await contextFor(auth);
+  try {
+    const r = await restoreItem(ctx, args, MCP_AUTHORING);
+    return {
+      itemId: nonNull(str(r.itemId), "Restore.itemId"),
+      version: nonNull(str(r.version), "Restore.version"),
+      previousVersion: str(r.previousVersion),
+      restored: Boolean(r.restored),
+    };
+  } catch (err) {
+    if (err instanceof NotFoundError) throw new Error(err.message);
+    throw asGraphqlError(err);
+  }
+}
+
+// get_item's versions: the item's history, newest first.
+export async function coreListItemVersions(auth: AuthContext, itemId: string, limit?: number) {
+  const ctx = await contextFor(auth);
+  try {
+    return await itemVersions(ctx, { itemId, limit });
+  } catch (err) {
     if (err instanceof NotFoundError) throw new Error(err.message);
     throw asGraphqlError(err);
   }

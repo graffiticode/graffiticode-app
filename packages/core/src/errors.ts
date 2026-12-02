@@ -62,10 +62,14 @@ export class ConflictError extends Error {
 // no function chosen). Resending it unchanged fails the same way.
 export class InvalidInputError extends Error {
   readonly code = "invalid_input";
-  readonly extensions = errorExtensions({ code: "invalid_input", category: "malformed" });
-  constructor(message: string) {
+  readonly reason: string | null;
+  readonly extensions: Record<string, unknown>;
+  // `reason` (optional, hyphenated): which input was refused, e.g. "unknown-version".
+  constructor(message: string, reason: string | null = null) {
     super(message);
     this.name = "InvalidInputError";
+    this.reason = reason;
+    this.extensions = errorExtensions({ code: "invalid_input", reason, category: "malformed" });
   }
 }
 

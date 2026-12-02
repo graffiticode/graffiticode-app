@@ -2,7 +2,8 @@
 // packages/mcp-server/src/tools.ts so every transport can share it (Phase 1).
 // MCP keeps its own copy until Phase 3 moves it onto core; until then a
 // baseline test checks the two produce the same generation job.
-import { getItem } from "./items.js";
+import { getItem, restoreItemVersion } from "./items.js";
+import { listItemVersions } from "./versions.js";
 import { getTask, readItemDataOrFail } from "./tasks.js";
 import { compileRequestFailureOf, dataTimeoutError } from "./lib/task-api.js";
 import { resolveAuth, type RequestCredentials } from "./auth.js";
@@ -161,7 +162,7 @@ export async function reviseItem(
   const currentSrc = item.taskId ? ((await getTask({ auth, id: item.taskId }))?.src ?? null) : null;
   const prompt = buildContextualPrompt(parseHelp(item.help), modification);
   const currentData = await currentDataFor(auth, item.taskId);
-  return startGeneration(ctx, {
+  const started = await startGeneration(ctx, {
     itemId,
     lang: item.lang,
     client,
@@ -174,4 +175,24 @@ export async function reviseItem(
     baseTaskId: item.taskId ?? null,
     idempotency,
   }, trusted);
+  // The version this revision replaces. The reservation is fenced on it (item_changed),
+  // and the completion records it if it has no record, so it can be restored.
+  return { ...started, previousVersion: item.taskId ?? null };
+}
+
+// update_item with restore_version: put an item back to one of its versions. No
+// generation and no external write (items.ts restoreItemVersion).
+export async function restoreItem(
+  ctx: RequestCredentials & Record<string, unknown>,
+  { itemId, version, client }: { itemId: string; version: string; client?: string },
+  trusted: { externalWrites?: false } = {},
+) {
+  const auth = await resolveAuth(ctx);
+  return restoreItemVersion({ auth, itemId, version, client }, trusted);
+}
+
+// get_item's versions: one item's history, for a caller who can read the item.
+export async function itemVersions(ctx: RequestCredentials & Record<string, unknown>, { itemId, limit }: { itemId: string; limit?: number }) {
+  const auth = await resolveAuth(ctx);
+  return listItemVersions({ auth, itemId, limit });
 }

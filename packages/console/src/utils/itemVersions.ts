@@ -36,6 +36,7 @@ export const VERSION_SOURCE_LABELS = {
   'claim': 'Claimed',
   'share': 'Shared',
   'backfill': 'History',
+  'restore': 'Restored',
   'unknown': 'New',
 };
 

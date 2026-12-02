@@ -15,7 +15,7 @@ test("every tool that needs an argument names it when called with none", async (
     ["render_item", "item_id"],
     ["get_spec", "item_id"],
     ["get_language_info", "language"],
-    ["update_item", "item_id, modification"],
+    ["update_item", "item_id"],
     ["create_item", "language, description"],
   ]) {
     await assert.rejects(
@@ -36,4 +36,23 @@ test("present arguments and tools with nothing required pass", () => {
   assert.deepEqual(missingRequiredArgs("get_item", { item_id: "abc" }), []);
   assert.deepEqual(missingRequiredArgs("list_languages", {}), []);
   assert.deepEqual(missingRequiredArgs("no_such_tool", {}), []);
+});
+
+// update_item requires only item_id in its schema; the handler takes exactly one of
+// modification and restore_version, refused before any backend is called.
+test("update_item takes exactly one of modification and restore_version", async () => {
+  for (const args of [
+    { item_id: "abc" },
+    { item_id: "abc", modification: "  ", restore_version: "" },
+    { item_id: "abc", modification: "make it blue", restore_version: "t1" },
+  ]) {
+    await assert.rejects(
+      handleToolCall(ctx as never, "update_item", args),
+      (err: any) => err.name === "StructuredToolError"
+        && err.publicError?.reason === "update-item-arguments"
+        && err.publicError?.category === "malformed"
+        && /modification|restore_version/.test(err.message),
+      JSON.stringify(args),
+    );
+  }
 });
