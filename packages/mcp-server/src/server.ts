@@ -57,6 +57,7 @@ import {
   isOpenAIClient,
   isWidgetHost,
   renderIdOf,
+  withheldStructuredFields,
 } from "./tools.js";
 import { formatToolResult } from "./tool-result.js";
 import { buildChallengeResponse } from "./challenge.js";
@@ -866,7 +867,7 @@ function createMcpServer(authProvider: AuthProvider, sessionMeta: SessionMeta = 
       // widget with nothing to draw — the blank-panel failure, reintroduced.
       const clientName = server.getClientVersion()?.name;
       const stripHydration = !isWidgetHost(clientName) && !isOpenAIClient(clientName);
-      return formatToolResult(result, { stripHydration });
+      return formatToolResult(result, { stripHydration, withhold: withheldStructuredFields(name, result) });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (identity) {

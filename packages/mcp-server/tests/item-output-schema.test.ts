@@ -14,7 +14,7 @@ import Ajv from "ajv";
 import { readFileSync } from "node:fs";
 
 delete process.env.GRAFFITICODE_BACKEND;
-const { handleToolCall, getItemTool, renderItemTool, createItemTool, updateItemTool, renderIdOf, buildRestoredResponse } = await import("../src/tools.js");
+const { handleToolCall, getItemTool, renderItemTool, createItemTool, updateItemTool, renderIdOf, buildRestoredResponse, withheldStructuredFields } = await import("../src/tools.js");
 const { formatToolResult } = await import("../src/tool-result.js");
 
 const ITEM = {
@@ -70,7 +70,9 @@ async function call(
   client: { clientKind: string; declaresUi: boolean } = { clientKind: "openai-mcp", declaresUi: true },
 ) {
   const ctx = { auth, ...client } as never;
-  return formatToolResult((await handleToolCall(ctx, tool, args)) as Record<string, unknown>);
+  // As server.ts formats it, withholding what a published schema doesn't declare.
+  const result = (await handleToolCall(ctx, tool, args)) as Record<string, unknown>;
+  return formatToolResult(result, { withhold: withheldStructuredFields(tool, result) });
 }
 
 for (const [who, auth] of [["free-plan", FREE], ["signed-in", SIGNED_IN]] as const) {
@@ -97,8 +99,8 @@ test("frame_url reaches render_item's widget hydration, signed in or not, and ne
   }
 });
 
-// update_item's output schema as published before restore (#163).
-const publishedUpdateItem = ajv.compile(JSON.parse(readFileSync(new URL("./snapshots/pre-restore-item-output-schemas.json", import.meta.url), "utf8")).update_item);
+// update_item's output schema as ChatGPT has it published (read from the portal).
+const publishedUpdateItem = ajv.compile(JSON.parse(readFileSync(new URL("./snapshots/published-item-output-schemas.json", import.meta.url), "utf8")).update_item);
 
 // create_item / update_item return a "generating" result that carries `summary`;
 // their schema forbids undeclared properties, so an undeclared field made every
@@ -116,9 +118,16 @@ for (const [who, auth] of [["free-plan", FREE], ["signed-in", SIGNED_IN]] as con
     const sc = res.structuredContent as Record<string, unknown>;
     assert.equal(sc.status, "generating");
     assert.ok(validUpdateItem(sc), JSON.stringify(validUpdateItem.errors));
-    // Not emitted until the definitions declaring it are published (MCP_ITEM_VERSIONS).
+    // Not emitted until the definitions declaring them are published (MCP_ITEM_VERSIONS):
+    // previous_version, and summary, which the published schema predates.
     assert.equal("previous_version" in sc, false);
+    assert.equal("summary" in sc, false);
     assert.ok(publishedUpdateItem(sc), JSON.stringify(publishedUpdateItem.errors));
+    // The prose still reaches the client: the text block is the summary, and message has it too.
+    const raw = (await handleToolCall({ auth, clientKind: "openai-mcp", declaresUi: true } as never, "update_item", { item_id: "item-1", modification: "Make it harder." })) as Record<string, unknown>;
+    assert.equal(typeof raw.summary, "string");
+    assert.deepEqual(res.content, [{ type: "text", text: raw.summary }]);
+    assert.equal(sc.message, raw.message);
   });
 
   test(`${who} update_item with MCP_ITEM_VERSIONS=on names the version it replaces`, async () => {
@@ -129,12 +138,27 @@ for (const [who, auth] of [["free-plan", FREE], ["signed-in", SIGNED_IN]] as con
       assert.ok(validUpdateItem(sc), JSON.stringify(validUpdateItem.errors));
       // The version this update replaces, so it can be undone with restore_version.
       assert.equal(sc.previous_version, ITEM.taskId);
+      assert.equal(typeof sc.summary, "string", "summary is back in structuredContent");
       assert.equal(publishedUpdateItem(sc), false, "which the published schema rejects: hence the flag");
+      assert.deepEqual(publishedUpdateItem.errors?.map(e => (e.params as { additionalProperty?: string }).additionalProperty).sort(), ["previous_version", "summary"]);
     } finally {
       delete process.env.MCP_ITEM_VERSIONS;
     }
   });
 }
+
+test("only an ordinary update_item result withholds summary, and only while MCP_ITEM_VERSIONS is off", () => {
+  const update = { operation: "update", status: "generating", summary: "s" };
+  assert.deepEqual(withheldStructuredFields("update_item", update, {}), ["summary"]);
+  assert.deepEqual(withheldStructuredFields("update_item", update, { MCP_ITEM_VERSIONS: "on" }), []);
+  assert.deepEqual(withheldStructuredFields("update_item", { operation: "restore", status: "ready" }, {}), []);
+  assert.deepEqual(withheldStructuredFields("create_item", { operation: "create", status: "generating" }, {}), []);
+  assert.deepEqual(withheldStructuredFields("get_item", { status: "ready", summary: "s" }, {}), []);
+  // formatToolResult keeps the text block from the whole result.
+  const r = formatToolResult({ ...update, message: "m" }, { withhold: ["summary"] });
+  assert.deepEqual(r.structuredContent, { operation: "update", status: "generating", message: "m" });
+  assert.deepEqual(r.content, [{ type: "text", text: "s" }]);
+});
 
 // A restore is immediate: "ready", operation "restore", naming the version it replaced.
 test("a restore's result validates against update_item's outputSchema", () => {

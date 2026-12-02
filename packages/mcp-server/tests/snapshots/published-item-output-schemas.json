@@ -1,5 +1,5 @@
 {
-  "$comment": "The get_item, render_item and update_item outputSchemas as published before update_item restore (graffiticode-app#163): base ae4b765166a7cb122b89e9805c4e81a9c0a6138f, tools/list for openai-mcp, from tests/snapshots/graffiticode-surfaces.json. A client holding these (ChatGPT's frozen app metadata) rejects any undeclared field. Never edit: the compatibility regression for MCP_ITEM_VERSIONS reads it.",
+  "$comment": "The outputSchemas ChatGPT has PUBLISHED (its frozen app metadata), which it validates results against with additionalProperties: false. update_item: the portal's 'Cached definition' output_json_schema, read 2026-12-02 (update_item shows 'Earlier version published'; it has no summary). get_item and render_item: as published by the 2026-12-02 scan, identical to the base snapshot (graffiticode-app ae4b7651, tools/list openai-mcp), confirmed against the portal by review. Never edit except from the portal: the compatibility regressions for MCP_ITEM_VERSIONS read it.",
   "get_item": {
     "type": "object",
     "properties": {
@@ -204,21 +204,15 @@
     "additionalProperties": false
   },
   "update_item": {
-    "type": "object",
+    "additionalProperties": false,
     "properties": {
       "item_id": {
         "type": "string"
       },
-      "status": {
-        "const": "generating"
-      },
-      "operation": {
-        "enum": [
-          "create",
-          "update"
-        ]
-      },
       "language": {
+        "type": "string"
+      },
+      "message": {
         "type": "string"
       },
       "name": {
@@ -227,11 +221,14 @@
           "null"
         ]
       },
-      "message": {
-        "type": "string"
+      "operation": {
+        "enum": [
+          "create",
+          "update"
+        ]
       },
-      "summary": {
-        "type": "string"
+      "status": {
+        "const": "generating"
       }
     },
     "required": [
@@ -242,6 +239,6 @@
       "name",
       "message"
     ],
-    "additionalProperties": false
+    "type": "object"
   }
 }

@@ -1446,6 +1446,23 @@ export const itemFailureEnabled = (env: NodeJS.ProcessEnv = process.env) => env.
 // new definition can ask for one (restore_version isn't in the old input).
 export const versionOutputsEnabled = (env: NodeJS.ProcessEnv = process.env) => env.MCP_ITEM_VERSIONS === "on";
 
+// Fields a tool result keeps out of its structuredContent (formatToolResult
+// `withhold`) while the published definition doesn't declare them.
+//
+// update_item's published output schema (ChatGPT's frozen metadata, read from
+// the portal 2026-12-02: packages/mcp-server/tests/snapshots/published-item-output-schemas.json)
+// predates `summary`, and is additionalProperties: false, so every ordinary
+// update's result failed validation on that field alone. Until the definition
+// declaring it is published (the same publication MCP_ITEM_VERSIONS waits for),
+// an update's summary reaches the client only as the text block, and its
+// `message` keeps the same prose. A restore's result isn't held back: only a
+// client with the new definition can ask for one.
+export function withheldStructuredFields(toolName: string, result: unknown, env: NodeJS.ProcessEnv = process.env): string[] {
+  if (versionOutputsEnabled(env)) return [];
+  if (toolName !== "update_item" || !result || typeof result !== "object") return [];
+  return (result as Record<string, unknown>).operation === "update" ? ["summary"] : [];
+}
+
 // A generation failure as an item reports it (3a), checked again here: only
 // a code and a boolean `retryable` make one.
 export type GenerationFailure = { code: string; retryable: boolean; message: string | null; recovery: { action: string; operation: string | null } | null };
