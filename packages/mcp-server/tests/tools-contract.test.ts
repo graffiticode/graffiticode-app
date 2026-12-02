@@ -359,6 +359,28 @@ test("create_item and update_item state that they never write externally", () =>
   assert.doesNotMatch(update, /survey/);
 });
 
+// update_item loses nothing: each update adds a version, get_item lists them and
+// restore_version puts one back, so it is annotated non-destructive and says so.
+test("update_item is non-destructive: it restores versions and says so", () => {
+  const update = (tools as ToolRecord[]).find((t) => t.name === "update_item")!;
+  const d = String(update.description);
+  assert.equal((update.annotations as Record<string, unknown>).destructiveHint, false);
+  assert.equal((update.annotations as Record<string, unknown>).readOnlyHint, false);
+  assert.doesNotMatch(d, /cannot be restored|treat each update as an overwrite/);
+  assert.match(d, /restore_version/);
+  assert.match(d, /previous_version/);
+  const input = update.inputSchema as { properties: Record<string, unknown>; required: string[] };
+  assert.deepEqual(input.required, ["item_id"]);
+  assert.ok(input.properties.modification && input.properties.restore_version);
+  const get = (tools as ToolRecord[]).find((t) => t.name === "get_item")!;
+  assert.match(String(get.description), /versions/);
+  assert.ok((get.outputSchema as { properties: Record<string, unknown> }).properties.versions);
+  // The other tools keep their annotations.
+  for (const t of tools as ToolRecord[]) {
+    if (t.name !== "update_item") assert.equal((t.annotations as Record<string, unknown>).destructiveHint, false, t.name);
+  }
+});
+
 test("a deployed server refuses to author outside core mode; tests and local dev are unaffected", async () => {
   const { assertAuthoringBackend } = await import("../src/tools.js");
   const saved = { k: process.env.K_SERVICE, b: process.env.GRAFFITICODE_BACKEND };

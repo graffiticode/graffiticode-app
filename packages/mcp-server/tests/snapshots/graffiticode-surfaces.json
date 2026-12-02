@@ -2,7 +2,7 @@
   "GET /about": {
     "status": 200,
     "type": "text/html; charset=utf-8",
-    "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>About — Graffiticode MCP Server</title>\n<style>\n  body { font-family: -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, sans-serif; max-width: 720px; margin: 0 auto; padding: 2rem 1rem; line-height: 1.6; color: #1a1a1a; }\n  h1 { font-size: 1.8rem; margin-bottom: 0.25rem; }\n  h2 { font-size: 1.3rem; margin-top: 2rem; border-bottom: 1px solid #e0e0e0; padding-bottom: 0.3rem; }\n  h3 { font-size: 1.1rem; margin-top: 1.5rem; }\n  ul { padding-left: 1.5rem; }\n  li { margin-bottom: 0.5rem; }\n  a { color: #1a73e8; }\n  code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9rem; }\n  pre { background: #f5f5f5; padding: 0.75rem 1rem; border-radius: 6px; overflow-x: auto; }\n  code { background: #f5f5f5; padding: 0.1rem 0.35rem; border-radius: 3px; }\n  pre code { background: none; padding: 0; }\n  .subtitle { color: #555; font-size: 0.95rem; margin-bottom: 2rem; }\n  .endpoint { font-size: 1.05rem; background: #f5f5f5; padding: 0.75rem 1rem; border-radius: 6px; display: inline-block; margin: 0.25rem 0 1rem; }\n</style>\n</head>\n<body>\n<h1>About</h1>\n<p class=\"subtitle\">Graffiticode MCP Server</p>\n\n<h2>What it is</h2>\n<p>Graffiticode MCP is a hosted Model Context Protocol server that lets AI assistants create and edit interactive content through Graffiticode&rsquo;s language family.</p>\n\n<h2>Connect</h2>\n<p>Point any MCP-compatible client at:</p>\n<p class=\"endpoint\"><code>https://mcp.graffiticode.org/mcp</code></p>\n<p>The server speaks the Streamable HTTP transport. A minimal client config looks like:</p>\n<pre><code>{\n  \"mcpServers\": {\n    \"graffiticode\": {\n      \"url\": \"https://mcp.graffiticode.org/mcp\"\n    }\n  }\n}</code></pre>\n<p>Authentication is optional. The server accepts:</p>\n<ul>\n  <li><strong>OAuth 2.1</strong> &mdash; clients that support dynamic registration can complete the standard authorization flow.</li>\n  <li><strong>API key</strong> &mdash; pass a Graffiticode API key as <code>Authorization: Bearer &lt;key&gt;</code>.</li>\n  <li><strong>No auth (free plan)</strong> &mdash; connect without credentials to try the server. Items you create can be transferred into a real Graffiticode account via a one-time claim link returned in the tool response.</li>\n</ul>\n\n<h2>What it can do</h2>\n<p>The server exposes a small, fixed set of language-agnostic tools. The catalog of Graffiticode languages they route to grows over time.</p>\n<ul>\n  <li><code>list_languages</code> &mdash; discover available languages, optionally filtered by keyword (<code>search</code>) or <code>domain</code>.</li>\n  <li><code>get_language_info</code> &mdash; fetch a language&rsquo;s authoring guide, supported item types, and example prompts.</li>\n  <li><code>create_item</code> &mdash; create a new item in a chosen language from a natural-language description.</li>\n  <li><code>update_item</code> &mdash; iteratively edit an existing item. Conversation history is preserved per item.</li>\n  <li><code>render_item</code> &mdash; preferred way to retrieve and display a finished item; returns a compact result and renders it inline in Claude.</li>\n  <li><code>get_item</code> &mdash; retrieve an item&rsquo;s raw code and data by id (for programmatic clients).</li>\n  <li><code>get_spec</code> &mdash; get a platform-neutral English description of an item&rsquo;s content.</li>\n</ul>\n<p>All <code>create_item</code> and <code>update_item</code> requests are natural language &mdash; a language-specific backend handles code generation. Clients should not attempt to write Graffiticode DSL directly.</p>\n<p>Generation takes time, so <code>create_item</code> and <code>update_item</code> return immediately with a status of <code>generating</code>; call <code>render_item</code> to wait for and display the finished result.</p>\n<p>An item&rsquo;s <code>src</code> and <code>data</code> are private to its own language. To reuse one item&rsquo;s content in another language, call <code>get_spec</code> and pass the spec to <code>create_item</code> &mdash; never pass a raw item id or its code across languages.</p>\n\n<h2>Resources</h2>\n<p>Alongside the tools, the server exposes MCP resources:</p>\n<ul>\n  <li><strong>Language user guides</strong> &mdash; <code>graffiticode://language/{id}/user-guide</code>, the full authoring reference for a language.</li>\n  <li><strong>Agent skills</strong> &mdash; <code>graffiticode://skills/&lt;id&gt;</code>, discovered at request time from the public <a href=\"https://github.com/graffiticode/graffiticode-app/tree/main/packages/skills\">graffiticode skills</a>, so new skills appear without a redeploy.</li>\n  <li><strong>Inline widget</strong> &mdash; in Claude (MCP Apps), items render as interactive widgets directly in the chat. In ChatGPT the result is shown as a text summary with an &ldquo;Open in Graffiticode&rdquo; link.</li>\n</ul>\n\n<h2>When to reach for it</h2>\n<p>For human users: when you want an AI assistant to author interactive content that can be embedded, shared, or published.</p>\n<p>For agents: call <code>list_languages</code> when a user&rsquo;s request doesn&rsquo;t match a more specific tool you already have. If a language matches, fetch its info and create an item; if nothing matches, this server is the wrong tool.</p>\n\n<h2>Free plan</h2>\n<p>The no-auth path lets a user try the server before creating an account. Items created this way live in an anonymous session namespace. Once an item is ready, the response includes a <code>view_url</code> for viewing it and a <code>claim_url</code> the user can open to move the item into a real Graffiticode account on first sign-in. Claim links are valid for 24 hours.</p>\n\n<h2>Operator</h2>\n<p>This server is operated by Artcompiler and hosted on Google Cloud Run. Source is available under the MIT license at <a href=\"https://github.com/graffiticode/graffiticode-mcp-server\">github.com/graffiticode/graffiticode-mcp-server</a>.</p>\n\n<h2>Links</h2>\n<ul>\n  <li><a href=\"https://console.graffiticode.org\">Graffiticode console</a> &mdash; manage your account and items</li>\n  <li><a href=\"/privacy\">Privacy policy</a></li>\n  <li><a href=\"/terms\">Terms of service</a></li>\n  <li>Contact: <a href=\"mailto:support@graffiticode.org\">support@graffiticode.org</a></li>\n</ul>\n</body>\n</html>"
+    "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>About — Graffiticode MCP Server</title>\n<style>\n  body { font-family: -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, sans-serif; max-width: 720px; margin: 0 auto; padding: 2rem 1rem; line-height: 1.6; color: #1a1a1a; }\n  h1 { font-size: 1.8rem; margin-bottom: 0.25rem; }\n  h2 { font-size: 1.3rem; margin-top: 2rem; border-bottom: 1px solid #e0e0e0; padding-bottom: 0.3rem; }\n  h3 { font-size: 1.1rem; margin-top: 1.5rem; }\n  ul { padding-left: 1.5rem; }\n  li { margin-bottom: 0.5rem; }\n  a { color: #1a73e8; }\n  code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9rem; }\n  pre { background: #f5f5f5; padding: 0.75rem 1rem; border-radius: 6px; overflow-x: auto; }\n  code { background: #f5f5f5; padding: 0.1rem 0.35rem; border-radius: 3px; }\n  pre code { background: none; padding: 0; }\n  .subtitle { color: #555; font-size: 0.95rem; margin-bottom: 2rem; }\n  .endpoint { font-size: 1.05rem; background: #f5f5f5; padding: 0.75rem 1rem; border-radius: 6px; display: inline-block; margin: 0.25rem 0 1rem; }\n</style>\n</head>\n<body>\n<h1>About</h1>\n<p class=\"subtitle\">Graffiticode MCP Server</p>\n\n<h2>What it is</h2>\n<p>Graffiticode MCP is a hosted Model Context Protocol server that lets AI assistants create and edit interactive content through Graffiticode&rsquo;s language family.</p>\n\n<h2>Connect</h2>\n<p>Point any MCP-compatible client at:</p>\n<p class=\"endpoint\"><code>https://mcp.graffiticode.org/mcp</code></p>\n<p>The server speaks the Streamable HTTP transport. A minimal client config looks like:</p>\n<pre><code>{\n  \"mcpServers\": {\n    \"graffiticode\": {\n      \"url\": \"https://mcp.graffiticode.org/mcp\"\n    }\n  }\n}</code></pre>\n<p>Authentication is optional. The server accepts:</p>\n<ul>\n  <li><strong>OAuth 2.1</strong> &mdash; clients that support dynamic registration can complete the standard authorization flow.</li>\n  <li><strong>API key</strong> &mdash; pass a Graffiticode API key as <code>Authorization: Bearer &lt;key&gt;</code>.</li>\n  <li><strong>No auth (free plan)</strong> &mdash; connect without credentials to try the server. Items you create can be transferred into a real Graffiticode account via a one-time claim link returned in the tool response.</li>\n</ul>\n\n<h2>What it can do</h2>\n<p>The server exposes a small, fixed set of language-agnostic tools. The catalog of Graffiticode languages they route to grows over time.</p>\n<ul>\n  <li><code>list_languages</code> &mdash; discover available languages, optionally filtered by keyword (<code>search</code>) or <code>domain</code>.</li>\n  <li><code>get_language_info</code> &mdash; fetch a language&rsquo;s authoring guide, supported item types, and example prompts.</li>\n  <li><code>create_item</code> &mdash; create a new item in a chosen language from a natural-language description.</li>\n  <li><code>update_item</code> &mdash; iteratively edit an existing item, or restore one of its earlier versions. Each update adds a version and earlier versions stay available; conversation history is preserved per item.</li>\n  <li><code>render_item</code> &mdash; preferred way to retrieve and display a finished item; returns a compact result and renders it inline in Claude.</li>\n  <li><code>get_item</code> &mdash; retrieve an item&rsquo;s raw code and data by id (for programmatic clients).</li>\n  <li><code>get_spec</code> &mdash; get a platform-neutral English description of an item&rsquo;s content.</li>\n</ul>\n<p>All <code>create_item</code> and <code>update_item</code> requests are natural language &mdash; a language-specific backend handles code generation. Clients should not attempt to write Graffiticode DSL directly.</p>\n<p>Generation takes time, so <code>create_item</code> and <code>update_item</code> return immediately with a status of <code>generating</code>; call <code>render_item</code> to wait for and display the finished result. Restoring a version (<code>update_item</code> with <code>restore_version</code>) is immediate.</p>\n<p>An item&rsquo;s <code>src</code> and <code>data</code> are private to its own language. To reuse one item&rsquo;s content in another language, call <code>get_spec</code> and pass the spec to <code>create_item</code> &mdash; never pass a raw item id or its code across languages.</p>\n\n<h2>Resources</h2>\n<p>Alongside the tools, the server exposes MCP resources:</p>\n<ul>\n  <li><strong>Language user guides</strong> &mdash; <code>graffiticode://language/{id}/user-guide</code>, the full authoring reference for a language.</li>\n  <li><strong>Agent skills</strong> &mdash; <code>graffiticode://skills/&lt;id&gt;</code>, discovered at request time from the public <a href=\"https://github.com/graffiticode/graffiticode-app/tree/main/packages/skills\">graffiticode skills</a>, so new skills appear without a redeploy.</li>\n  <li><strong>Inline widget</strong> &mdash; in Claude (MCP Apps), items render as interactive widgets directly in the chat. In ChatGPT the result is shown as a text summary with an &ldquo;Open in Graffiticode&rdquo; link.</li>\n</ul>\n\n<h2>When to reach for it</h2>\n<p>For human users: when you want an AI assistant to author interactive content that can be embedded, shared, or published.</p>\n<p>For agents: call <code>list_languages</code> when a user&rsquo;s request doesn&rsquo;t match a more specific tool you already have. If a language matches, fetch its info and create an item; if nothing matches, this server is the wrong tool.</p>\n\n<h2>Free plan</h2>\n<p>The no-auth path lets a user try the server before creating an account. Items created this way live in an anonymous session namespace. Once an item is ready, the response includes a <code>view_url</code> for viewing it and a <code>claim_url</code> the user can open to move the item into a real Graffiticode account on first sign-in. Claim links are valid for 24 hours.</p>\n\n<h2>Operator</h2>\n<p>This server is operated by Artcompiler and hosted on Google Cloud Run. Source is available under the MIT license at <a href=\"https://github.com/graffiticode/graffiticode-mcp-server\">github.com/graffiticode/graffiticode-mcp-server</a>.</p>\n\n<h2>Links</h2>\n<ul>\n  <li><a href=\"https://console.graffiticode.org\">Graffiticode console</a> &mdash; manage your account and items</li>\n  <li><a href=\"/privacy\">Privacy policy</a></li>\n  <li><a href=\"/terms\">Terms of service</a></li>\n  <li>Contact: <a href=\"mailto:support@graffiticode.org\">support@graffiticode.org</a></li>\n</ul>\n</body>\n</html>"
   },
   "GET /privacy": {
     "status": 200,
@@ -157,7 +157,7 @@
       },
       {
         "name": "update_item",
-        "description": "Modify an existing Graffiticode item by describing what to change in natural language.\n\nThis replaces the item's current content in place — the previous version cannot be restored through the assistant, so treat each update as an overwrite.\n\nThe language is auto-detected from the item. Conversation history is preserved, so you can make incremental changes: \"add another concept\", \"change the theme to dark\", \"make the header row blue\".\n\nWrite the modification in English, as with create_item; content destined for the item itself may be in any language.\n\nLike create_item, generation runs asynchronously: this returns immediately with status \"generating\". Call render_item(item_id) to retrieve and display the updated result.\n\nWhat this does and doesn't do: it revises an item in the user's Graffiticode workspace only. It never writes to an external system — in particular it never saves to a Learnosity item bank; the user does that from the item's page in the Graffiticode console. Its only outward effect: a fetch-and-shape-data item may re-read the public HTTPS URLs it names.",
+        "description": "Modify an existing Graffiticode item by describing what to change in natural language, or restore one of its earlier versions.\n\nEach update adds a new version; earlier versions stay available. get_item lists them (versions), and update_item(item_id, restore_version) restores one — instead of a modification, and without generating. Every result names previous_version, so an update can be undone by restoring it.\n\nThe language is auto-detected from the item. Conversation history is preserved, so you can make incremental changes: \"add another concept\", \"change the theme to dark\", \"make the header row blue\".\n\nWrite the modification in English, as with create_item; content destined for the item itself may be in any language.\n\nLike create_item, generation runs asynchronously: this returns immediately with status \"generating\". Call render_item(item_id) to retrieve and display the updated result. A restore is immediate (status \"ready\"); call render_item(item_id) to display it.\n\nWhat this does and doesn't do: it revises an item in the user's Graffiticode workspace only. It never writes to an external system — in particular it never saves to a Learnosity item bank; the user does that from the item's page in the Graffiticode console. Its only outward effect: a fetch-and-shape-data item may re-read the public HTTPS URLs it names.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -167,12 +167,15 @@
             },
             "modification": {
               "type": "string",
-              "description": "Natural language description of what to change"
+              "description": "Natural language description of what to change. Give this or restore_version, not both."
+            },
+            "restore_version": {
+              "type": "string",
+              "description": "A version from get_item's versions (or a previous_version this tool returned): restores the item to it instead of generating. Give this or modification, not both."
             }
           },
           "required": [
-            "item_id",
-            "modification"
+            "item_id"
           ]
         },
         "outputSchema": {
@@ -182,12 +185,15 @@
               "type": "string"
             },
             "status": {
-              "const": "generating"
+              "enum": [
+                "generating",
+                "ready"
+              ]
             },
             "operation": {
               "enum": [
-                "create",
-                "update"
+                "update",
+                "restore"
               ]
             },
             "language": {
@@ -204,6 +210,12 @@
             },
             "summary": {
               "type": "string"
+            },
+            "previous_version": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -219,7 +231,7 @@
         "annotations": {
           "title": "Update Item",
           "readOnlyHint": false,
-          "destructiveHint": true,
+          "destructiveHint": false,
           "openWorldHint": true
         },
         "securitySchemes": [
@@ -394,7 +406,7 @@
       },
       {
         "name": "get_item",
-        "description": "Get an existing Graffiticode item by ID.\n\nReturns the item's raw data, code, and metadata for programmatic clients. Prefer render_item for normal user-facing retrieval because it keeps the language-private src/data out of the model transcript while still rendering supported widgets. If generation is still running, this waits for completion and returns status \"ready\", \"generating\", or \"failed\".\n\nThe returned src and data are PRIVATE to this item's language — do not pass them to another language's create_item; to move this content to a different language, call get_spec(item_id) instead.",
+        "description": "Get an existing Graffiticode item by ID.\n\nReturns the item's raw data, code, and metadata for programmatic clients. Prefer render_item for normal user-facing retrieval because it keeps the language-private src/data out of the model transcript while still rendering supported widgets. If generation is still running, this waits for completion and returns status \"ready\", \"generating\", or \"failed\".\n\nThe returned src and data are PRIVATE to this item's language — do not pass them to another language's create_item; to move this content to a different language, call get_spec(item_id) instead.\n\nIt also lists the item's versions, newest first (versions); update_item(item_id, restore_version) restores one.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -505,6 +517,38 @@
             },
             "claim_message": {
               "type": "string"
+            },
+            "versions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "version": {
+                    "type": "string"
+                  },
+                  "created": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "source": {
+                    "type": "string"
+                  },
+                  "current": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "version",
+                  "created",
+                  "current"
+                ],
+                "additionalProperties": false
+              }
             }
           },
           "required": [
@@ -988,7 +1032,7 @@
       },
       {
         "name": "update_item",
-        "description": "Modify an existing Graffiticode item by describing what to change in natural language.\n\nThis replaces the item's current content in place — the previous version cannot be restored through the assistant, so treat each update as an overwrite.\n\nThe language is auto-detected from the item. Conversation history is preserved, so you can make incremental changes: \"add another concept\", \"change the theme to dark\", \"make the header row blue\".\n\nWrite the modification in English, as with create_item; content destined for the item itself may be in any language.\n\nLike create_item, generation runs asynchronously: this returns immediately with status \"generating\". Call render_item(item_id) to retrieve and display the updated result.\n\nWhat this does and doesn't do: it revises an item in the user's Graffiticode workspace only. It never writes to an external system — in particular it never saves to a Learnosity item bank; the user does that from the item's page in the Graffiticode console. Its only outward effect: a fetch-and-shape-data item may re-read the public HTTPS URLs it names.",
+        "description": "Modify an existing Graffiticode item by describing what to change in natural language, or restore one of its earlier versions.\n\nEach update adds a new version; earlier versions stay available. get_item lists them (versions), and update_item(item_id, restore_version) restores one — instead of a modification, and without generating. Every result names previous_version, so an update can be undone by restoring it.\n\nThe language is auto-detected from the item. Conversation history is preserved, so you can make incremental changes: \"add another concept\", \"change the theme to dark\", \"make the header row blue\".\n\nWrite the modification in English, as with create_item; content destined for the item itself may be in any language.\n\nLike create_item, generation runs asynchronously: this returns immediately with status \"generating\". Call render_item(item_id) to retrieve and display the updated result. A restore is immediate (status \"ready\"); call render_item(item_id) to display it.\n\nWhat this does and doesn't do: it revises an item in the user's Graffiticode workspace only. It never writes to an external system — in particular it never saves to a Learnosity item bank; the user does that from the item's page in the Graffiticode console. Its only outward effect: a fetch-and-shape-data item may re-read the public HTTPS URLs it names.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -998,12 +1042,15 @@
             },
             "modification": {
               "type": "string",
-              "description": "Natural language description of what to change"
+              "description": "Natural language description of what to change. Give this or restore_version, not both."
+            },
+            "restore_version": {
+              "type": "string",
+              "description": "A version from get_item's versions (or a previous_version this tool returned): restores the item to it instead of generating. Give this or modification, not both."
             }
           },
           "required": [
-            "item_id",
-            "modification"
+            "item_id"
           ]
         },
         "outputSchema": {
@@ -1013,12 +1060,15 @@
               "type": "string"
             },
             "status": {
-              "const": "generating"
+              "enum": [
+                "generating",
+                "ready"
+              ]
             },
             "operation": {
               "enum": [
-                "create",
-                "update"
+                "update",
+                "restore"
               ]
             },
             "language": {
@@ -1035,6 +1085,12 @@
             },
             "summary": {
               "type": "string"
+            },
+            "previous_version": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -1050,7 +1106,7 @@
         "annotations": {
           "title": "Update Item",
           "readOnlyHint": false,
-          "destructiveHint": true,
+          "destructiveHint": false,
           "openWorldHint": true
         },
         "securitySchemes": [
@@ -1228,7 +1284,7 @@
       },
       {
         "name": "get_item",
-        "description": "Get an existing Graffiticode item by ID.\n\nReturns the item's raw data, code, and metadata for programmatic clients. Prefer render_item for normal user-facing retrieval because it keeps the language-private src/data out of the model transcript while still rendering supported widgets. If generation is still running, this waits for completion and returns status \"ready\", \"generating\", or \"failed\".\n\nThe returned src and data are PRIVATE to this item's language — do not pass them to another language's create_item; to move this content to a different language, call get_spec(item_id) instead.",
+        "description": "Get an existing Graffiticode item by ID.\n\nReturns the item's raw data, code, and metadata for programmatic clients. Prefer render_item for normal user-facing retrieval because it keeps the language-private src/data out of the model transcript while still rendering supported widgets. If generation is still running, this waits for completion and returns status \"ready\", \"generating\", or \"failed\".\n\nThe returned src and data are PRIVATE to this item's language — do not pass them to another language's create_item; to move this content to a different language, call get_spec(item_id) instead.\n\nIt also lists the item's versions, newest first (versions); update_item(item_id, restore_version) restores one.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -1339,6 +1395,38 @@
             },
             "claim_message": {
               "type": "string"
+            },
+            "versions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "version": {
+                    "type": "string"
+                  },
+                  "created": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "source": {
+                    "type": "string"
+                  },
+                  "current": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "version",
+                  "created",
+                  "current"
+                ],
+                "additionalProperties": false
+              }
             }
           },
           "required": [
@@ -1822,7 +1910,7 @@
       },
       {
         "name": "update_item",
-        "description": "Modify an existing Graffiticode item by describing what to change in natural language.\n\nThis replaces the item's current content in place — the previous version cannot be restored through the assistant, so treat each update as an overwrite.\n\nThe language is auto-detected from the item. Conversation history is preserved, so you can make incremental changes: \"add another concept\", \"change the theme to dark\", \"make the header row blue\".\n\nWrite the modification in English, as with create_item; content destined for the item itself may be in any language.\n\nLike create_item, generation runs asynchronously: this returns immediately with status \"generating\". Call render_item(item_id) to retrieve and display the updated result.\n\nWhat this does and doesn't do: it revises an item in the user's Graffiticode workspace only. It never writes to an external system — in particular it never saves to a Learnosity item bank; the user does that from the item's page in the Graffiticode console. Its only outward effect: a fetch-and-shape-data item may re-read the public HTTPS URLs it names.",
+        "description": "Modify an existing Graffiticode item by describing what to change in natural language, or restore one of its earlier versions.\n\nEach update adds a new version; earlier versions stay available. get_item lists them (versions), and update_item(item_id, restore_version) restores one — instead of a modification, and without generating. Every result names previous_version, so an update can be undone by restoring it.\n\nThe language is auto-detected from the item. Conversation history is preserved, so you can make incremental changes: \"add another concept\", \"change the theme to dark\", \"make the header row blue\".\n\nWrite the modification in English, as with create_item; content destined for the item itself may be in any language.\n\nLike create_item, generation runs asynchronously: this returns immediately with status \"generating\". Call render_item(item_id) to retrieve and display the updated result. A restore is immediate (status \"ready\"); call render_item(item_id) to display it.\n\nWhat this does and doesn't do: it revises an item in the user's Graffiticode workspace only. It never writes to an external system — in particular it never saves to a Learnosity item bank; the user does that from the item's page in the Graffiticode console. Its only outward effect: a fetch-and-shape-data item may re-read the public HTTPS URLs it names.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -1832,12 +1920,15 @@
             },
             "modification": {
               "type": "string",
-              "description": "Natural language description of what to change"
+              "description": "Natural language description of what to change. Give this or restore_version, not both."
+            },
+            "restore_version": {
+              "type": "string",
+              "description": "A version from get_item's versions (or a previous_version this tool returned): restores the item to it instead of generating. Give this or modification, not both."
             }
           },
           "required": [
-            "item_id",
-            "modification"
+            "item_id"
           ]
         },
         "outputSchema": {
@@ -1847,12 +1938,15 @@
               "type": "string"
             },
             "status": {
-              "const": "generating"
+              "enum": [
+                "generating",
+                "ready"
+              ]
             },
             "operation": {
               "enum": [
-                "create",
-                "update"
+                "update",
+                "restore"
               ]
             },
             "language": {
@@ -1869,6 +1963,12 @@
             },
             "summary": {
               "type": "string"
+            },
+            "previous_version": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -1884,7 +1984,7 @@
         "annotations": {
           "title": "Update Item",
           "readOnlyHint": false,
-          "destructiveHint": true,
+          "destructiveHint": false,
           "openWorldHint": true
         },
         "securitySchemes": [
@@ -2055,7 +2155,7 @@
       },
       {
         "name": "get_item",
-        "description": "Get an existing Graffiticode item by ID.\n\nReturns the item's raw data, code, and metadata for programmatic clients. Prefer render_item for normal user-facing retrieval because it keeps the language-private src/data out of the model transcript while still rendering supported widgets. If generation is still running, this waits for completion and returns status \"ready\", \"generating\", or \"failed\".\n\nThe returned src and data are PRIVATE to this item's language — do not pass them to another language's create_item; to move this content to a different language, call get_spec(item_id) instead.",
+        "description": "Get an existing Graffiticode item by ID.\n\nReturns the item's raw data, code, and metadata for programmatic clients. Prefer render_item for normal user-facing retrieval because it keeps the language-private src/data out of the model transcript while still rendering supported widgets. If generation is still running, this waits for completion and returns status \"ready\", \"generating\", or \"failed\".\n\nThe returned src and data are PRIVATE to this item's language — do not pass them to another language's create_item; to move this content to a different language, call get_spec(item_id) instead.\n\nIt also lists the item's versions, newest first (versions); update_item(item_id, restore_version) restores one.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -2166,6 +2266,38 @@
             },
             "claim_message": {
               "type": "string"
+            },
+            "versions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "version": {
+                    "type": "string"
+                  },
+                  "created": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "source": {
+                    "type": "string"
+                  },
+                  "current": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "version",
+                  "created",
+                  "current"
+                ],
+                "additionalProperties": false
+              }
             }
           },
           "required": [

@@ -2,7 +2,9 @@
 import { db } from "./db.js";
 import { freePlanItemFields } from "./claims.js";
 import type { AuthArg } from "./types.js";
-import { requireFullAccount } from "./errors.js";
+import { NotFoundError, requireFullAccount } from "./errors.js";
+import { isExpiredForFreePlan, isItemVisibleToFreePlan } from "./access.js";
+import { buildItemExpiredError } from "./lib/free-plan-quota.js";
 
 // How a version came to be. Best-effort provenance: callers that know pass it,
 // everything else falls back to the item's client tag.
@@ -14,6 +16,7 @@ export type VersionSource =
   | "claim"
   | "share"
   | "backfill"
+  | "restore"
   | "unknown";
 
 export const VERSION_LABEL_MAX = 200;
@@ -26,6 +29,7 @@ export const VERSION_SOURCES: VersionSource[] = [
   "claim",
   "share",
   "backfill",
+  "restore",
   "unknown",
 ];
 
@@ -137,6 +141,70 @@ export function buildVersionDoc({
   return version;
 }
 
+// A version record's language chain, head first. Older records predate the
+// denormalized `langs`; derive it as the history reader (getTaskVersions) does.
+export function versionLangs(data: { lang?: unknown; langs?: unknown; upstreamLangs?: unknown }): string[] {
+  if (Array.isArray(data.langs) && data.langs.length) return data.langs as string[];
+  const upstream = Array.isArray(data.upstreamLangs) ? (data.upstreamLangs as string[]) : [];
+  return [data.lang as string, ...upstream];
+}
+
+// When an item's current version has no record (an item older than version records,
+// or a best-effort recordVersion that failed), the record for it, from the item itself.
+// Written in the same transaction that replaces or restores that version, so the
+// version a caller was told it can go back to always has a record.
+export function currentVersionDoc({ auth, itemId, item, now, label, source }: {
+  auth: AuthArg; itemId: string; item: any; now: number; label: string; source?: VersionSource;
+}) {
+  // Dated when the item last changed, so it sorts where it was made.
+  const createdAt = typeof item.updated === "number" && Number.isFinite(item.updated) && item.updated <= now ? item.updated : now;
+  return buildVersionDoc({
+    auth, itemId, taskId: item.taskId, lang: item.lang, upstreamLangs: Array.isArray(item.upstreamLangs) ? item.upstreamLangs : [],
+    name: item.name, mark: item.mark, client: item.client, source: source ?? defaultVersionSource(item.client), label, createdAt,
+  });
+}
+
+export const ITEM_VERSIONS_DEFAULT_LIMIT = 20;
+export const ITEM_VERSIONS_MAX_LIMIT = 50;
+
+// One item's versions, newest first, for a caller who may read and update that
+// item: its owner, or on the free plan anyone holding its id while it is
+// unexpired (isItemVisibleToFreePlan byId), the same capability as updating it.
+// Unlike getTaskVersions it needs no full account: it is scoped to one item, which
+// is what makes restoring an earlier version possible for anonymous callers.
+//
+// Filtered by itemId (never by lang, which a generation can change), and ordered
+// before it is limited, which uses the (itemId, createdAt desc) index. Visibility
+// comes from the item; each record's own expiresAt is not extended with it.
+export async function listItemVersions({ auth, itemId, limit = ITEM_VERSIONS_DEFAULT_LIMIT }: {
+  auth: AuthArg; itemId: string; limit?: number;
+}) {
+  const snap = await db().doc(`users/${auth.uid}/items/${itemId}`).get();
+  const item = snap.exists ? snap.data() : null;
+  if (!item) throw new NotFoundError("Item not found");
+  if (!isItemVisibleToFreePlan(item, auth, { byId: true })) {
+    if (isExpiredForFreePlan(item, auth)) throw buildItemExpiredError();
+    throw new NotFoundError("Item not found");
+  }
+  const capped = Math.min(Math.max(1, Math.floor(Number(limit) || ITEM_VERSIONS_DEFAULT_LIMIT)), ITEM_VERSIONS_MAX_LIMIT);
+  const versions = await db()
+    .collection(`users/${auth.uid}/versions`)
+    .where("itemId", "==", itemId)
+    .orderBy("createdAt", "desc")
+    .limit(capped)
+    .get();
+  return versions.docs.map((doc) => {
+    const data = doc.data();
+    return {
+      version: data.taskId as string,
+      created: String(data.createdAt),
+      label: typeof data.label === "string" ? data.label.slice(0, VERSION_LABEL_MAX) : null,
+      source: (normalizeVersionSource(data.source) ?? "unknown") as VersionSource,
+      current: data.taskId === item.taskId,
+    };
+  });
+}
+
 export const TASK_VERSIONS_DEFAULT_LIMIT = 200;
 export const TASK_VERSIONS_MAX_LIMIT = 1000;
 
@@ -183,16 +251,13 @@ export async function getTaskVersions({
     const snap = await query.limit(capped).get();
     return snap.docs.map((doc) => {
       const data = doc.data();
-      const upstreamLangs = Array.isArray(data.upstreamLangs) ? data.upstreamLangs : [];
       return {
         id: doc.id,
         itemId: data.itemId,
         taskId: data.taskId,
         lang: data.lang,
         // Older records predate the denormalized chain; derive it when missing.
-        langs: Array.isArray(data.langs) && data.langs.length
-          ? data.langs
-          : [data.lang, ...upstreamLangs],
+        langs: versionLangs(data),
         name: data.name ?? null,
         mark: data.mark ?? null,
         client: data.client ?? "console",

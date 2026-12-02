@@ -32,7 +32,7 @@ import { freePlanItemTtlMs } from "./lib/free-plan-context.js";
 import { buildEventPayload, actor } from "./lib/funnel-events.js";
 import { contentScript } from "./lib/prompt-language.js";
 import { dailyDocRef } from "./lib/free-plan-quota.js";
-import { buildVersionDoc, versionPath, type VersionSource } from "./versions.js";
+import { buildVersionDoc, currentVersionDoc, versionPath, type VersionSource } from "./versions.js";
 import { accountFirstCompletion, billingRefs } from "./billing.js";
 import { newItemDoc } from "./items.js";
 import { bindClaim, readClaim, type IdempotencyClaim } from "./idempotency.js";
@@ -513,6 +513,11 @@ export async function completeJob(generationId: string, owner: string, auth: Pri
     // All reads before any write.
     const versionRef = db().doc(versionPath(env.uid, env.itemId, result.taskId));
     const versionSnap = taskIdChanged ? await tx.get(versionRef) : null;
+    // The version being replaced must stay restorable (update_item's previous_version):
+    // an item older than version records, or one whose best-effort record failed, gets its
+    // record here, in the same transaction as the replacement.
+    const predecessorRef = taskIdChanged && item.taskId ? db().doc(versionPath(env.uid, env.itemId, item.taskId)) : null;
+    const predecessorSnap = predecessorRef ? await tx.get(predecessorRef) : null;
     const refs = billing ? billingRefs({ uid: env.uid, lang }) : null;
     let reads: any = null;
     let trial: any = null;
@@ -551,6 +556,9 @@ export async function completeJob(generationId: string, owner: string, auth: Pri
     if (auth.freePlan) updates.expiresAt = (updates.updated || item.updated || now) + freePlanItemTtlMs();
 
     if (taskIdChanged) {
+      if (predecessorRef && !predecessorSnap?.exists) {
+        tx.create(predecessorRef, currentVersionDoc({ auth, itemId: env.itemId, item: { ...item, lang: item.lang ?? env.lang }, now, label: "Before update" }));
+      }
       if (versionSnap?.exists) {
         tx.update(versionRef, { lastSeenAt: now });
       } else {

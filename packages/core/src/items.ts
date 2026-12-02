@@ -18,10 +18,11 @@ import { assertItemCreateAllowed, isExpiredForFreePlan, isItemVisibleToFreePlan 
 import { recordBillableItem } from "./billing.js";
 import { freePlanClaimTokenFor, freePlanItemFields, freePlanTokens } from "./claims.js";
 import type { AuthArg } from "./types.js";
-import { defaultVersionSource, normalizeVersionSource, recordVersion } from "./versions.js";
+import { currentVersionDoc, defaultVersionSource, normalizeVersionSource, recordVersion, versionLangs, versionPath } from "./versions.js";
+import { appendHelpEntry } from "./generation-jobs.js";
 import type { VersionSource } from "./versions.js";
 import { itemConnectionFields, writeThroughCurrentConnection } from "./writes.js";
-import { ConflictError, NotFoundError, requireFullAccount } from "./errors.js";
+import { ConflictError, InvalidInputError, NotFoundError, UnavailableError, requireFullAccount } from "./errors.js";
 import { copyRespondentItem, shareRespondentItem } from "./respondent-copy.js";
 import { randomUUID } from "crypto";
 import { assertNoActiveGeneration, effectiveProtocol } from "./generation-protocol.js";
@@ -675,6 +676,150 @@ export async function updateItem({
     if (error instanceof ConflictError) throw error;
     throw new Error(`Failed to update item: ${error.message}`);
   }
+}
+
+export const RESTORE_HELP_TEXT = "Restored an earlier version";
+
+const hasGenerationFailure = (item: any) =>
+  item?.generationStatus === "failed" || Boolean(item?.generationError) || Boolean(item?.generationFailure);
+
+const unknownVersion = (itemId: string, version: string) =>
+  new InvalidInputError(`Version ${version} is not in the history of item ${itemId}.`, "unknown-version");
+
+/**
+ * Restore an item to one of its earlier versions (MCP update_item restore_version).
+ *
+ * Its own write path, not updateItem's: a restore makes no external write — no
+ * connection intent, effect or write-through — and every restore, including one
+ * to the current version (clearing a failed generation), commits in one
+ * transaction fenced against generation and continuation like a content write.
+ *
+ * `trusted.externalWrites` must be false: a caller that wants a restore to write
+ * through a connection has to add that deliberately.
+ *
+ * The target must be the item's current task or have a version record for this
+ * item; this is what keeps out a task of another item, or of another free-plan
+ * session under the shared trial uid. A missing record for the current task is
+ * synthesized from the item; an older record without `langs` is normalized as the
+ * history reader does. The version being replaced gets a record if it has none,
+ * so the `previousVersion` returned can always be restored in turn.
+ */
+// The restored version's program couldn't be read. Whatever the task service
+// answered — an outage, a refusal, or a body that isn't JSON — the caller gets
+// one fixed message and the log a classification, never the response or its
+// parser's error, which can quote it. Trying again can help only when the
+// failure was the service's (unreachable, 5xx, 429, or an unreadable body).
+function versionUnreadable(itemId: string, version: string, err: any): UnavailableError {
+  const status = typeof err?.statusCode === "number" ? err.statusCode : (typeof err?.status === "number" ? err.status : 0);
+  const network = /ECONNREFUSED|ENOTFOUND|ETIMEDOUT|ECONNRESET|EAI_AGAIN|ECONNABORTED|EPIPE|UND_ERR/i.test(String(err?.code ?? err?.cause?.code ?? ""));
+  const kind = !err ? "no-code" : err.unreadable === true ? "unreadable" : network ? "network" : status ? `status-${status}` : "refused";
+  const retry = kind === "unreadable" || kind === "network" || status >= 500 || status === 429;
+  console.warn("restoreItemVersion: version could not be read", { itemId, version, kind });
+  return new UnavailableError("That version couldn't be read, so nothing was restored.", { retry });
+}
+
+export async function restoreItemVersion({ auth, itemId, version, client }: {
+  auth: AuthArg; itemId: string; version: string; client?: string;
+}, trusted: { externalWrites?: false } = {}) {
+  if (trusted.externalWrites !== false) {
+    throw new Error("restoreItemVersion: a restore makes no external writes; the caller must pass { externalWrites: false }");
+  }
+  if (typeof version !== "string" || !version) throw unknownVersion(itemId, String(version));
+  const itemRef = db().doc(`users/${auth.uid}/items/${itemId}`);
+  const itemDoc = await itemRef.get();
+  const itemData = itemDoc.exists ? itemDoc.data() : null;
+  if (!itemData) throw new NotFoundError(`Item not found: ${itemId}`);
+  if (!isItemVisibleToFreePlan(itemData, auth, { byId: true })) {
+    if (isExpiredForFreePlan(itemData, auth)) throw buildItemExpiredError();
+    throw new NotFoundError(`Item not found: ${itemId}`);
+  }
+  // A respondent-bound program carries the item's session, which only updateItem's and
+  // the generation's commitGuard can establish; a restore doesn't try.
+  if (respondentSessionsEnabled() && isRespondentBound(itemData.lang)) {
+    throw new ConflictError("restore-unsupported", "This item's versions can't be restored here; open it in the console.");
+  }
+  adoptWorkspace(auth, itemData);
+  const targetRef = db().doc(versionPath(auth.uid, itemId, version));
+  // Fail fast on a target outside the item's history; the transaction decides.
+  if (version !== itemData.taskId) {
+    const pre = await targetRef.get();
+    if (!pre.exists || pre.data()?.itemId !== itemId) throw unknownVersion(itemId, version);
+  }
+  // The restored version's program, for the lazy re-post (claim, share), read strictly:
+  // a refusal or outage stops the restore with nothing written.
+  let apiTask: any;
+  try {
+    apiTask = await getApiTask({ id: version, auth });
+  } catch (err) {
+    throw versionUnreadable(itemId, version, err);
+  }
+  const code = (Array.isArray(apiTask) ? apiTask[0] : apiTask)?.code;
+  if (code === undefined || code === null) throw versionUnreadable(itemId, version, null);
+
+  const outcome = await db().runTransaction(async (tx) => {
+    const fresh = (await tx.get(itemRef)).data();
+    if (!fresh) throw new NotFoundError(`Item not found: ${itemId}`);
+    const now = Date.now();
+    if (!isItemVisibleToFreePlan(fresh, auth, { byId: true }, now)) {
+      if (isExpiredForFreePlan(fresh, auth, now)) throw buildItemExpiredError();
+      throw new NotFoundError(`Item not found: ${itemId}`);
+    }
+    assertNoActiveGeneration(fresh);
+    assertNotContinuing(fresh);
+    const previous: string | null = typeof fresh.taskId === "string" && fresh.taskId ? fresh.taskId : null;
+    const sameVersion = previous === version;
+    // All reads before any write. When the target is the current version the two
+    // references coincide, and the one document is read once.
+    const targetSnap = await tx.get(targetRef);
+    const predecessorRef = previous && !sameVersion ? db().doc(versionPath(auth.uid, itemId, previous)) : null;
+    const predecessorSnap = predecessorRef ? await tx.get(predecessorRef) : null;
+    const targetData = targetSnap.exists ? targetSnap.data() : null;
+    if (targetData && targetData.itemId !== itemId) throw unknownVersion(itemId, version);
+    if (!targetData && !sameVersion) throw unknownVersion(itemId, version);
+    const failed = hasGenerationFailure(fresh);
+    if (sameVersion && !failed) {
+      return { restored: false, previous, lang: fresh.lang, client: fresh.client };
+    }
+    // The target as one record: its stored chain, normalized, or the item's own
+    // for a current version that has no record yet.
+    const langs = targetData ? versionLangs(targetData) : [fresh.lang, ...(Array.isArray(fresh.upstreamLangs) ? fresh.upstreamLangs : [])];
+    const lang = langs[0] ?? fresh.lang;
+    const upstreamLangs = langs.slice(1);
+    const updates: Record<string, any> = {
+      help: appendHelpEntry(fresh.help ?? "[]", RESTORE_HELP_TEXT, version, new Date(now)),
+      generationStatus: "ready",
+      generationError: null,
+      generationFailure: null,
+    };
+    if (!sameVersion) {
+      updates.taskId = version;
+      updates.code = code;
+      updates.lang = lang;
+      updates.upstreamLangs = upstreamLangs;
+      updates.updated = now;
+      Object.assign(updates, nextContentRevision());
+    }
+    if (auth.freePlan) updates.expiresAt = (updates.updated || fresh.updated || now) + freePlanItemTtlMs();
+    // Each version reference is written once. The target: created from the item when
+    // it is the current version with no record, otherwise revisited.
+    if (targetData) {
+      tx.update(targetRef, { lastSeenAt: now });
+    } else {
+      tx.create(targetRef, currentVersionDoc({ auth, itemId, item: fresh, now, label: "Restored current version" }));
+    }
+    // The version being replaced keeps a record, so it can be restored in turn.
+    if (predecessorRef && !predecessorSnap?.exists) {
+      tx.create(predecessorRef, currentVersionDoc({ auth, itemId, item: fresh, now, label: "Before restore" }));
+    }
+    tx.update(itemRef, updates);
+    return { restored: true, previous, lang, client: fresh.client, changed: !sameVersion };
+  });
+  if (outcome.restored && (outcome as any).changed) {
+    // A restore moves the content, so it is the same edit signal as an update. It is
+    // not a trial revision: no model ran and no new content was made.
+    emitEvent("item_updated", { ...actor(auth), lang: outcome.lang, app: outcome.client ?? client ?? "console", source: "restore" });
+  }
+  return { itemId, version, previousVersion: outcome.previous, restored: outcome.restored };
 }
 
 // How many items the user has in each language, all clients, not counting

@@ -1,0 +1,247 @@
+{
+  "$comment": "The get_item, render_item and update_item outputSchemas as published before update_item restore (graffiticode-app#163): base ae4b765166a7cb122b89e9805c4e81a9c0a6138f, tools/list for openai-mcp, from tests/snapshots/graffiticode-surfaces.json. A client holding these (ChatGPT's frozen app metadata) rejects any undeclared field. Never edit: the compatibility regression for MCP_ITEM_VERSIONS reads it.",
+  "get_item": {
+    "type": "object",
+    "properties": {
+      "item_id": {
+        "type": "string"
+      },
+      "status": {
+        "enum": [
+          "ready",
+          "generating",
+          "failed"
+        ]
+      },
+      "language": {
+        "type": "string"
+      },
+      "name": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "message": {
+        "type": "string"
+      },
+      "error": {
+        "type": "string"
+      },
+      "summary": {
+        "type": "string"
+      },
+      "progress": {
+        "type": "string"
+      },
+      "failure": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "retryable": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "recovery": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "action": {
+                "type": "string"
+              },
+              "operation": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "code",
+          "retryable"
+        ],
+        "additionalProperties": false
+      },
+      "task_id": {
+        "type": "string"
+      },
+      "src": {
+        "type": "string"
+      },
+      "data": {},
+      "created": {
+        "type": "string"
+      },
+      "updated": {
+        "type": "string"
+      },
+      "view_url": {
+        "type": "string"
+      },
+      "claim_url": {
+        "type": "string"
+      },
+      "claim_message": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "item_id",
+      "status",
+      "language",
+      "name"
+    ],
+    "additionalProperties": false
+  },
+  "render_item": {
+    "type": "object",
+    "properties": {
+      "item_id": {
+        "type": "string"
+      },
+      "status": {
+        "enum": [
+          "ready",
+          "generating",
+          "failed"
+        ]
+      },
+      "language": {
+        "type": "string"
+      },
+      "name": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "message": {
+        "type": "string"
+      },
+      "error": {
+        "type": "string"
+      },
+      "summary": {
+        "type": "string"
+      },
+      "progress": {
+        "type": "string"
+      },
+      "failure": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "retryable": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "recovery": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "action": {
+                "type": "string"
+              },
+              "operation": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "code",
+          "retryable"
+        ],
+        "additionalProperties": false
+      },
+      "view_url": {
+        "type": "string"
+      },
+      "claim_url": {
+        "type": "string"
+      },
+      "claim_message": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "item_id",
+      "status",
+      "language",
+      "name"
+    ],
+    "additionalProperties": false
+  },
+  "update_item": {
+    "type": "object",
+    "properties": {
+      "item_id": {
+        "type": "string"
+      },
+      "status": {
+        "const": "generating"
+      },
+      "operation": {
+        "enum": [
+          "create",
+          "update"
+        ]
+      },
+      "language": {
+        "type": "string"
+      },
+      "name": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "message": {
+        "type": "string"
+      },
+      "summary": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "item_id",
+      "status",
+      "operation",
+      "language",
+      "name",
+      "message"
+    ],
+    "additionalProperties": false
+  }
+}

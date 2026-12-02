@@ -61,6 +61,8 @@ test("update_item on a generating item keeps core's structured conflict, on both
   assert.deepEqual(result._meta["graffiticode/error"], outcome.graphql.publicError);
 });
 
+const sansVersions = ({ versions, ...rest }: any) => rest;
+
 test("get_item reports a failed generation's structured failure on both backends when enabled; an older one has none", async () => {
   const id = await readyItem();
   const ref = h.db.doc(`users/alice/items/${id}`);
@@ -69,7 +71,21 @@ test("get_item reports a failed generation's structured failure on both backends
   // By default `failure` isn't emitted (a client with the previous schema
   // would reject it); the summary already follows it.
   const quiet = await both(() => tools.handleToolCall(ctx, "get_item", { item_id: id }));
+  // `versions` waits for MCP_ITEM_VERSIONS too, so by default the two answer alike.
+  assert.equal("versions" in quiet.core, false);
   assert.deepEqual(quiet.core, quiet.graphql);
+  // With it, the core backend (production's) also lists the versions a failed item
+  // can be restored to (update_item restore_version); otherwise still alike.
+  process.env.MCP_ITEM_VERSIONS = "on";
+  let listed: any;
+  try {
+    listed = await both(() => tools.handleToolCall(ctx, "get_item", { item_id: id }));
+  } finally {
+    delete process.env.MCP_ITEM_VERSIONS;
+  }
+  assert.deepEqual(listed.core.versions.map((v: any) => [v.version, v.current]), [[listed.core.versions[0].version, true]]);
+  assert.equal("versions" in listed.graphql, false);
+  assert.deepEqual(sansVersions(listed.core), listed.graphql);
   assert.equal("failure" in quiet.graphql, false);
   assert.match(quiet.graphql.summary, /Don't retry on your own\. The failure is temporary/);
   process.env.MCP_ITEM_FAILURE = "on";
@@ -79,7 +95,7 @@ test("get_item reports a failed generation's structured failure on both backends
   } finally {
     delete process.env.MCP_ITEM_FAILURE;
   }
-  assert.deepEqual(failed.core, failed.graphql);
+  assert.deepEqual(sansVersions(failed.core), failed.graphql);
   assert.equal(failed.graphql.status, "failed");
   assert.equal(failed.graphql.error, failure.message, "error is unchanged");
   assert.deepEqual(failed.graphql.failure, failure);
@@ -87,7 +103,7 @@ test("get_item reports a failed generation's structured failure on both backends
   // An item from before 3a: its message alone, and the advice it always had.
   await ref.update({ generationFailure: null });
   const older = await both(() => tools.handleToolCall(ctx, "get_item", { item_id: id }));
-  assert.deepEqual(older.core, older.graphql);
+  assert.deepEqual(sansVersions(older.core), older.graphql);
   assert.equal("failure" in older.graphql, false);
   assert.match(older.graphql.summary, /If that reads as a temporary failure/);
 });

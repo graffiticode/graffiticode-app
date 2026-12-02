@@ -14,7 +14,7 @@ import Ajv from "ajv";
 import { readFileSync } from "node:fs";
 
 delete process.env.GRAFFITICODE_BACKEND;
-const { handleToolCall, getItemTool, renderItemTool, createItemTool, updateItemTool, renderIdOf } = await import("../src/tools.js");
+const { handleToolCall, getItemTool, renderItemTool, createItemTool, updateItemTool, renderIdOf, buildRestoredResponse } = await import("../src/tools.js");
 const { formatToolResult } = await import("../src/tool-result.js");
 
 const ITEM = {
@@ -97,6 +97,9 @@ test("frame_url reaches render_item's widget hydration, signed in or not, and ne
   }
 });
 
+// update_item's output schema as published before restore (#163).
+const publishedUpdateItem = ajv.compile(JSON.parse(readFileSync(new URL("./snapshots/pre-restore-item-output-schemas.json", import.meta.url), "utf8")).update_item);
+
 // create_item / update_item return a "generating" result that carries `summary`;
 // their schema forbids undeclared properties, so an undeclared field made every
 // result invalid for a validating client.
@@ -108,13 +111,64 @@ for (const [who, auth] of [["free-plan", FREE], ["signed-in", SIGNED_IN]] as con
     assert.ok(validCreateItem(sc), JSON.stringify(validCreateItem.errors));
   });
 
-  test(`${who} update_item output validates against its outputSchema`, async () => {
+  test(`${who} update_item output validates against its outputSchema, and by default against the published one`, async () => {
     const res = await call("update_item", auth, { item_id: "item-1", modification: "Make it harder." });
     const sc = res.structuredContent as Record<string, unknown>;
     assert.equal(sc.status, "generating");
     assert.ok(validUpdateItem(sc), JSON.stringify(validUpdateItem.errors));
+    // Not emitted until the definitions declaring it are published (MCP_ITEM_VERSIONS).
+    assert.equal("previous_version" in sc, false);
+    assert.ok(publishedUpdateItem(sc), JSON.stringify(publishedUpdateItem.errors));
+  });
+
+  test(`${who} update_item with MCP_ITEM_VERSIONS=on names the version it replaces`, async () => {
+    process.env.MCP_ITEM_VERSIONS = "on";
+    try {
+      const res = await call("update_item", auth, { item_id: "item-1", modification: "Make it harder." });
+      const sc = res.structuredContent as Record<string, unknown>;
+      assert.ok(validUpdateItem(sc), JSON.stringify(validUpdateItem.errors));
+      // The version this update replaces, so it can be undone with restore_version.
+      assert.equal(sc.previous_version, ITEM.taskId);
+      assert.equal(publishedUpdateItem(sc), false, "which the published schema rejects: hence the flag");
+    } finally {
+      delete process.env.MCP_ITEM_VERSIONS;
+    }
   });
 }
+
+// A restore is immediate: "ready", operation "restore", naming the version it replaced.
+test("a restore's result validates against update_item's outputSchema", () => {
+  for (const [previous, restored] of [["task-0", true], ["task-1", false], [null, true]] as const) {
+    const r = buildRestoredResponse("item-1", "0176", "Quiz", previous, restored);
+    assert.ok(validUpdateItem(r), JSON.stringify(validUpdateItem.errors));
+    assert.equal(r.status, "ready");
+    assert.equal(r.operation, "restore");
+    assert.equal(r.previous_version, previous);
+    if (restored && previous) assert.match(String(r.message), new RegExp(`restore_version "${previous}"`));
+  }
+});
+
+// create_item's published definition is unchanged: its result never says "restore".
+test("create_item's output schema still allows only a generating create or update", () => {
+  const props = (createItemTool.outputSchema as { properties: Record<string, any> }).properties;
+  assert.deepEqual(props.status, { const: "generating" });
+  assert.deepEqual(props.operation, { enum: ["create", "update"] });
+  assert.equal("previous_version" in props, false);
+});
+
+test("get_item's versions validate against its outputSchema", () => {
+  const sc = {
+    item_id: "item-1", status: "ready", language: "L0176", name: "Quiz",
+    versions: [
+      { version: "task-2", created: "1796200000000", label: "Make it harder.", source: "generation-job", current: true },
+      { version: "task-1", created: "1796100000000", label: null, source: "unknown", current: false },
+    ],
+  };
+  assert.ok(validGetItem(sc), JSON.stringify(validGetItem.errors));
+  assert.equal(validGetItem({ ...sc, versions: [{ version: "task-1" }] }), false, "created and current are required");
+  // render_item stays compact: no history.
+  assert.equal("versions" in (renderItemTool.outputSchema as { properties: Record<string, unknown> }).properties, false);
+});
 
 // What the model is told to do with a ready item depends on the TOOL as well as
 // the host: only render_item mounts a widget. get_item has none, so it always

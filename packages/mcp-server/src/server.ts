@@ -379,13 +379,13 @@ const ABOUT_HTML = `<!DOCTYPE html>
   <li><code>list_languages</code> &mdash; discover available languages, optionally filtered by keyword (<code>search</code>) or <code>domain</code>.</li>
   <li><code>get_language_info</code> &mdash; fetch a language&rsquo;s authoring guide, supported item types, and example prompts.</li>
   <li><code>create_item</code> &mdash; create a new item in a chosen language from a natural-language description.</li>
-  <li><code>update_item</code> &mdash; iteratively edit an existing item. Conversation history is preserved per item.</li>
+  <li><code>update_item</code> &mdash; iteratively edit an existing item, or restore one of its earlier versions. Each update adds a version and earlier versions stay available; conversation history is preserved per item.</li>
   <li><code>render_item</code> &mdash; preferred way to retrieve and display a finished item; returns a compact result and renders it inline in Claude.</li>
   <li><code>get_item</code> &mdash; retrieve an item&rsquo;s raw code and data by id (for programmatic clients).</li>
   <li><code>get_spec</code> &mdash; get a platform-neutral English description of an item&rsquo;s content.</li>
 </ul>
 <p>All <code>create_item</code> and <code>update_item</code> requests are natural language &mdash; a language-specific backend handles code generation. Clients should not attempt to write Graffiticode DSL directly.</p>
-<p>Generation takes time, so <code>create_item</code> and <code>update_item</code> return immediately with a status of <code>generating</code>; call <code>render_item</code> to wait for and display the finished result.</p>
+<p>Generation takes time, so <code>create_item</code> and <code>update_item</code> return immediately with a status of <code>generating</code>; call <code>render_item</code> to wait for and display the finished result. Restoring a version (<code>update_item</code> with <code>restore_version</code>) is immediate.</p>
 <p>An item&rsquo;s <code>src</code> and <code>data</code> are private to its own language. To reuse one item&rsquo;s content in another language, call <code>get_spec</code> and pass the spec to <code>create_item</code> &mdash; never pass a raw item id or its code across languages.</p>
 
 <h2>Resources</h2>

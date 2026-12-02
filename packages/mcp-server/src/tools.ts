@@ -21,7 +21,8 @@ import {
 import { normalizeClientKind } from "./events.js";
 import { StructuredToolError, publicErrorOf } from "./structured-error.js";
 import { compileRequestFailureOf, dataTimeoutError } from "@graffiticode-app/core/lib/task-api";
-import { coreBackendEnabled, coreCreateItem, coreReviseItem } from "./core-backend.js";
+import { coreBackendEnabled, coreCreateItem, coreListItemVersions, coreRestoreItem, coreReviseItem } from "./core-backend.js";
+import { InvalidInputError } from "@graffiticode-app/core/errors";
 import { contentToMarkdown, describeItem, normalizeLang } from "./item-content.js";
 import { widgetResourceUris, framedLanguage } from "./widget/index.js";
 
@@ -258,6 +259,40 @@ const generationOutputSchema = {
   additionalProperties: false,
 } as const;
 
+// update_item's own result: a generation (status "generating", operation "update"),
+// or a restore, which is synchronous (status "ready", operation "restore"). Both name
+// the version they replaced, so the caller can undo with restore_version. Separate
+// from generationOutputSchema so create_item's published definition is unchanged.
+const updateItemOutputSchema = {
+  type: "object",
+  properties: {
+    ...generationOutputSchema.properties,
+    status: { enum: ["generating", "ready"] },
+    operation: { enum: ["update", "restore"] },
+    previous_version: nullableString,
+  },
+  required: ["item_id", "status", "operation", "language", "name", "message"],
+  additionalProperties: false,
+} as const;
+
+// An item's history, as get_item lists it (newest first). `version` is what
+// update_item's restore_version takes.
+const itemVersionsSchema = {
+  type: "array",
+  items: {
+    type: "object",
+    properties: {
+      version: { type: "string" },
+      created: { type: "string" },
+      label: nullableString,
+      source: { type: "string" },
+      current: { type: "boolean" },
+    },
+    required: ["version", "created", "current"],
+    additionalProperties: false,
+  },
+} as const;
+
 const itemStatusProperties = {
   item_id: { type: "string" },
   status: { enum: ["ready", "generating", "failed"] },
@@ -336,6 +371,7 @@ const rawItemOutputSchema = {
     view_url: { type: "string" },
     claim_url: { type: "string" },
     claim_message: { type: "string" },
+    versions: itemVersionsSchema,
   },
   required: ["item_id", "status", "language", "name"],
   additionalProperties: false,
@@ -398,15 +434,15 @@ What this does and doesn't do: it authors content in the user's Graffiticode wor
 
 export const updateItemTool = {
   name: "update_item",
-  description: `Modify an existing Graffiticode item by describing what to change in natural language.
+  description: `Modify an existing Graffiticode item by describing what to change in natural language, or restore one of its earlier versions.
 
-This replaces the item's current content in place — the previous version cannot be restored through the assistant, so treat each update as an overwrite.
+Each update adds a new version; earlier versions stay available. get_item lists them (versions), and update_item(item_id, restore_version) restores one — instead of a modification, and without generating. Every result names previous_version, so an update can be undone by restoring it.
 
 The language is auto-detected from the item. Conversation history is preserved, so you can make incremental changes: "add another concept", "change the theme to dark", "make the header row blue".
 
 Write the modification in English, as with create_item; content destined for the item itself may be in any language.
 
-Like create_item, generation runs asynchronously: this returns immediately with status "generating". Call render_item(item_id) to retrieve and display the updated result.
+Like create_item, generation runs asynchronously: this returns immediately with status "generating". Call render_item(item_id) to retrieve and display the updated result. A restore is immediate (status "ready"); call render_item(item_id) to display it.
 
 What this does and doesn't do: it revises an item in the user's Graffiticode workspace only. It never writes to an external system — in particular it never saves to a Learnosity item bank; the user does that from the item's page in the Graffiticode console. Its only outward effect: a fetch-and-shape-data item may re-read the public HTTPS URLs it names.`,
   inputSchema: {
@@ -418,26 +454,28 @@ What this does and doesn't do: it revises an item in the user's Graffiticode wor
       },
       modification: {
         type: "string",
-        description: "Natural language description of what to change",
+        description: "Natural language description of what to change. Give this or restore_version, not both.",
+      },
+      restore_version: {
+        type: "string",
+        description: "A version from get_item's versions (or a previous_version this tool returned): restores the item to it instead of generating. Give this or modification, not both.",
       },
     },
-    required: ["item_id", "modification"],
+    required: ["item_id"],
   },
-  outputSchema: generationOutputSchema,
+  outputSchema: updateItemOutputSchema,
   // Annotations locked for the OpenAI submission (a change forces resubmission):
   //  - readOnlyHint: false — it modifies an item.
-  //  - destructiveHint: TRUE — update_item overwrites the current item's src/data in
-  //    place. Platform revert exists but is NOT exposed through MCP, and the common
-  //    ChatGPT flow is anonymous, so a user cannot PRACTICALLY restore the prior
-  //    content through this surface. Marking destructive is the accurate, low-risk
-  //    choice (annotation mismatch is a documented rejection reason; a destructive
-  //    tool is acceptable, at most adding confirmation friction). Flip to false in a
-  //    reviewed update once revert is surfaced via MCP (see post-submission follow-up).
+  //  - destructiveHint: false — nothing is lost. Each update is a new content-addressed
+  //    task and a new version; the one replaced keeps a version record (written in the
+  //    same transaction), get_item lists the versions, and restore_version puts any of
+  //    them back — for anonymous callers too, scoped to their own item. Before this the
+  //    revert existed only in the console, so the tool was marked destructive.
   //  - openWorldHint: true — same public-view_url reasoning as create_item.
   annotations: {
     title: "Update Item",
     readOnlyHint: false,
-    destructiveHint: true,
+    destructiveHint: false,
     openWorldHint: true,
   },
   // NO widget (same reason as create_item): the "generating" result can't update
@@ -450,7 +488,9 @@ export const getItemTool = {
 
 Returns the item's raw data, code, and metadata for programmatic clients. Prefer render_item for normal user-facing retrieval because it keeps the language-private src/data out of the model transcript while still rendering supported widgets. If generation is still running, this waits for completion and returns status "ready", "generating", or "failed".
 
-The returned src and data are PRIVATE to this item's language — do not pass them to another language's create_item; to move this content to a different language, call get_spec(item_id) instead.`,
+The returned src and data are PRIVATE to this item's language — do not pass them to another language's create_item; to move this content to a different language, call get_spec(item_id) instead.
+
+It also lists the item's versions, newest first (versions); update_item(item_id, restore_version) restores one.`,
   inputSchema: {
     type: "object",
     properties: {
@@ -1397,6 +1437,15 @@ export function buildFailedSummary(
 // the previous schema rejects the result.
 export const itemFailureEnabled = (env: NodeJS.ProcessEnv = process.env) => env.MCP_ITEM_FAILURE === "on";
 
+// Whether get_item emits `versions` and update_item's update emits
+// `previous_version`. Off by default, for the same reason as MCP_ITEM_FAILURE:
+// both are declared in the new schemas, and a client holding the published
+// ones (additionalProperties: false; ChatGPT's frozen metadata) rejects an
+// undeclared field. Turn it on once the definitions that declare them are
+// published. A restore's own result isn't gated: only a client that read the
+// new definition can ask for one (restore_version isn't in the old input).
+export const versionOutputsEnabled = (env: NodeJS.ProcessEnv = process.env) => env.MCP_ITEM_VERSIONS === "on";
+
 // A generation failure as an item reports it (3a), checked again here: only
 // a code and a boolean `retryable` make one.
 export type GenerationFailure = { code: string; retryable: boolean; message: string | null; recovery: { action: string; operation: string | null } | null };
@@ -1545,12 +1594,64 @@ async function currentDataFor(ctx: ToolContext, taskId: string | undefined | nul
   return serialized;
 }
 
+const given = (v: unknown): v is string => typeof v === "string" && v.trim() !== "";
+
+/** update_item takes exactly one of modification and restore_version. */
+export function updateItemModeOf(args: { modification?: unknown; restore_version?: unknown }): "update" | "restore" {
+  const hasModification = given(args.modification);
+  const hasRestore = given(args.restore_version);
+  if (hasModification === hasRestore) {
+    const e = new InvalidInputError(
+      hasModification
+        ? "Give modification or restore_version, not both. See the update_item input schema."
+        : "Missing required argument: modification or restore_version. See the update_item input schema.",
+      "update-item-arguments",
+    );
+    throw new StructuredToolError(e.message, publicErrorOf(e.extensions)!);
+  }
+  return hasRestore ? "restore" : "update";
+}
+
+/** A restore's result: immediate, so "ready", naming the version it replaced. */
+export function buildRestoredResponse(
+  itemId: string,
+  lang: string,
+  name: string | null,
+  previousVersion: string | null,
+  restored: boolean,
+): Record<string, unknown> {
+  const label = name ? `"${name}"` : `your L${lang} item`;
+  const call = `render_item("${itemId}")`;
+  const what = restored ? `Restored ${label} to the version asked for.` : `${label} is already at that version; nothing changed.`;
+  return {
+    item_id: itemId,
+    status: "ready",
+    operation: "restore",
+    language: `L${lang}`,
+    name: name ?? null,
+    previous_version: previousVersion,
+    summary: `${what} Call ${call} to display it.`,
+    message: `${what} Call ${call} to display it.${restored && previousVersion ? ` To undo, call update_item with restore_version "${previousVersion}".` : ""}`,
+  };
+}
+
 export async function handleUpdateItem(
   ctx: ToolContext,
-  args: { item_id: string; modification: string }
+  args: { item_id: string; modification?: string; restore_version?: string }
 ): Promise<unknown> {
-  const { item_id, modification } = args;
+  const { item_id } = args;
+  const mode = updateItemModeOf(args);
+  const modification = args.modification as string;
   assertAuthoringBackend();
+
+  if (mode === "restore") {
+    // In-process only: core's restore is the write path that makes no external
+    // write, fenced like a content write (items.ts restoreItemVersion).
+    if (!coreBackendEnabled()) throw new Error("Restoring a version needs this server's core backend (GRAFFITICODE_BACKEND=core).");
+    const restored = await coreRestoreItem(ctx.auth, { itemId: item_id, version: (args.restore_version as string).trim(), client: "mcp" });
+    const item = await apiGetItemWithTask({ auth: ctx.auth, id: item_id });
+    return buildRestoredResponse(restored.itemId, item?.lang ?? "", item?.name ?? null, restored.previousVersion, restored.restored);
+  }
 
   if (coreBackendEnabled()) {
     // The shared preparation in core: the same contextual prompt, source and
@@ -1564,7 +1665,10 @@ export async function handleUpdateItem(
     });
     captureWorkspaceNamespace(ctx.auth, job);
     const item = await apiGetItemWithTask({ auth: ctx.auth, id: item_id });
-    return buildGeneratingResponse(job.itemId, item?.lang ?? "", item?.name ?? null, "update", clientMountsWidget(ctx.clientKind, ctx.declaresUi));
+    return {
+      ...buildGeneratingResponse(job.itemId, item?.lang ?? "", item?.name ?? null, "update", clientMountsWidget(ctx.clientKind, ctx.declaresUi)),
+      ...(versionOutputsEnabled() ? { previous_version: job.previousVersion ?? null } : {}),
+    };
   }
 
   // Fetch existing item + task src to build the contextual prompt.
@@ -1617,7 +1721,10 @@ export async function handleUpdateItem(
     currentData,
   });
 
-  return buildGeneratingResponse(job.itemId, existingItem.lang, existingItem.name, "update", clientMountsWidget(ctx.clientKind, ctx.declaresUi));
+  return {
+    ...buildGeneratingResponse(job.itemId, existingItem.lang, existingItem.name, "update", clientMountsWidget(ctx.clientKind, ctx.declaresUi)),
+    ...(versionOutputsEnabled() ? { previous_version: existingItem.taskId ?? null } : {}),
+  };
 }
 
 const GET_ITEM_POLL_DEADLINE_MS = 45_000; // under codex's ~60s tool-call cap
@@ -1863,6 +1970,8 @@ async function handleItemResult(
         language: `L${item.lang}`,
         name: item.name,
         ...(failure && itemFailureEnabled() ? { failure } : {}),
+        // get_item lists the versions a failed item can be restored to.
+        ...(mode === "raw" ? await versionsField(ctx, item.id) : {}),
         summary: buildFailedSummary(item.name, `L${item.lang}`, error, item.id, failure),
       };
     }
@@ -2038,7 +2147,21 @@ async function handleItemResult(
         _meta: { graffiticode: hydration },
       };
     }
-    return { ...compact, ...hydration, message, summary };
+    return { ...compact, ...hydration, ...(await versionsField(ctx, item.id)), message, summary };
+  }
+}
+
+// get_item's `versions`, when this server reads core in-process and
+// MCP_ITEM_VERSIONS=on (versionOutputsEnabled). Best-effort: the
+// item is the answer and its history decorates it, so a failed read omits the field
+// (logged) rather than failing the call.
+async function versionsField(ctx: ToolContext, itemId: string): Promise<{ versions?: unknown[] }> {
+  if (!versionOutputsEnabled() || !coreBackendEnabled()) return {};
+  try {
+    return { versions: await coreListItemVersions(ctx.auth, itemId) };
+  } catch (err) {
+    console.error("get_item: could not list versions for item", itemId, (err as Error)?.message ?? err);
+    return {};
   }
 }
 
@@ -2194,7 +2317,7 @@ export async function handleToolCall(
     case "create_item":
       return handleCreateItem(ctx, args as { language: string; description: string; name?: string });
     case "update_item":
-      return handleUpdateItem(ctx, args as { item_id: string; modification: string });
+      return handleUpdateItem(ctx, args as { item_id: string; modification?: string; restore_version?: string });
     case "render_item":
       return handleRenderItem(ctx, args as { item_id: string });
     case "get_item":
