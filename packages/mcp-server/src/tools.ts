@@ -19,6 +19,8 @@ import {
   mcpEndpoint,
 } from "./api.js";
 import { normalizeClientKind } from "./events.js";
+import { StructuredToolError, publicErrorOf } from "./structured-error.js";
+import { compileRequestFailureOf, dataTimeoutError } from "@graffiticode-app/core/lib/task-api";
 import { coreBackendEnabled, coreCreateItem, coreReviseItem } from "./core-backend.js";
 import { contentToMarkdown, describeItem, normalizeLang } from "./item-content.js";
 import { widgetResourceUris, framedLanguage } from "./widget/index.js";
@@ -1512,24 +1514,35 @@ const MAX_CURRENT_DATA_CHARS = 8000;
 const CURRENT_DATA_TIMEOUT_MS = 5_000;
 
 /**
- * The item's compiled record, serialized, or null — never a throw.
+ * The item's compiled record, serialized, or null (app#154, as core's revise).
  *
- * Every failure mode lands on null and the update proceeds exactly as it did
- * before this existed: no task to read, a slow or failed fetch, an error
- * envelope (the same 404-during-generation blob isErrorDataPayload guards
- * elsewhere), or a record too large to be worth sending.
+ * null when there is nothing to read or nothing worth sending: no task, null
+ * data, an error envelope (the 404-during-generation blob isErrorDataPayload
+ * guards elsewhere), or a record too large to be worth sending. A program's own
+ * diagnostics are data, so a broken program can still be edited. A request that
+ * failed throws before the generation starts: the console's data query reports
+ * it as a structured GraphQL error (kept by graphqlRequest), a compile the
+ * language refused or lost is one too, and no answer in time is a structured
+ * timeout that may be retried.
  */
 async function currentDataFor(ctx: ToolContext, taskId: string | undefined | null): Promise<string | null> {
   if (!taskId) return null;
+  let data: unknown;
   try {
-    const data = await getData({ auth: ctx.auth, taskId, timeoutMs: CURRENT_DATA_TIMEOUT_MS });
-    if (data == null || isErrorDataPayload(data)) return null;
-    const serialized = JSON.stringify(data);
-    if (!serialized || serialized.length > MAX_CURRENT_DATA_CHARS) return null;
-    return serialized;
-  } catch {
-    return null;
+    data = await getData({ auth: ctx.auth, taskId, timeoutMs: CURRENT_DATA_TIMEOUT_MS });
+  } catch (err) {
+    if (err instanceof Error && err.message === "Request timed out") {
+      const timeout = dataTimeoutError(CURRENT_DATA_TIMEOUT_MS / 1000);
+      throw new StructuredToolError(`GraphQL error: ${timeout.message}`, publicErrorOf(timeout.extensions)!);
+    }
+    throw err;
   }
+  const failure = compileRequestFailureOf(data);
+  if (failure) throw new StructuredToolError(`GraphQL error: ${failure.message}`, publicErrorOf(failure.extensions)!);
+  if (data == null || isErrorDataPayload(data)) return null;
+  const serialized = JSON.stringify(data);
+  if (!serialized || serialized.length > MAX_CURRENT_DATA_CHARS) return null;
+  return serialized;
 }
 
 export async function handleUpdateItem(

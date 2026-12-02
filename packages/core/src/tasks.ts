@@ -1,6 +1,6 @@
 // Moved from pages/api/resolvers.ts (Phase 1: untangle inside the console).
 import type { AuthArg } from "./types.js";
-import { getData, readCompiledData } from "./lib/task-api.js";
+import { readCompiledData } from "./lib/task-api.js";
 import { getApiTask, getLanguageLexicon } from "./lib/api.js";
 import { unparse } from "@graffiticode/parser";
 
@@ -30,15 +30,9 @@ export async function getTask({ auth, id }) {
 
 // A task's compiled data. A connection is a full-account feature, so a
 // free-plan caller's connectionId is ignored: it previews like any other item.
-// A failed request reads as no data (undefined): MCP, REST and revise rely on
-// that today; they move to readItemDataOrFail separately.
-export async function readItemData({ auth, id, connectionId = null }: { auth: AuthArg; id: string; connectionId?: string | null }) {
-  return getData({ authToken: auth.token, id, connectionId: auth.freePlan ? null : connectionId });
-}
-
-// The same, but a failed request throws a DataRequestError (error handling
-// 3d, review of #153), with the public fields as its GraphQL extensions, so
-// the console can say the request failed; null data is a successful answer.
+// A failed request throws a DataRequestError (error handling 3d) with the
+// public fields, never reads as no data; null data is a successful answer.
+// Every caller reads this way: the console, MCP, REST and revise (app#154).
 export async function readItemDataOrFail({ auth, id, connectionId = null }: { auth: AuthArg; id: string; connectionId?: string | null }) {
   return readCompiledData({ authToken: auth.token, id, connectionId: auth.freePlan ? null : connectionId });
 }

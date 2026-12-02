@@ -107,11 +107,11 @@ test("full-account operations refuse a free-plan principal themselves", async ()
   await refused(core.shareItem({ auth: principal, itemId: a.id, targetUserId: "bob" }), /Sharing requires a full account/);
 });
 
-test("readItemData ignores a free-plan caller's connection", async () => {
+test("readItemDataOrFail ignores a free-plan caller's connection", async () => {
   const principal = await core.resolveAuth({ freePlan: true, sessionNamespace: "ns" });
-  await core.readItemData({ auth: principal, id: "t1", connectionId: "conn-1" });
+  await core.readItemDataOrFail({ auth: principal, id: "t1", connectionId: "conn-1" });
   const user = await core.resolveAuth({ token: userToken("alice") });
-  await core.readItemData({ auth: user, id: "t1", connectionId: "conn-1" });
+  await core.readItemDataOrFail({ auth: user, id: "t1", connectionId: "conn-1" });
   const reads = h.calls.filter(c => c.path.startsWith("/data?id=t1")).map(c => c.path);
   assert.ok(!reads[0].includes("connection="), reads[0]);
   assert.ok(reads[1].includes("connection=conn-1"), reads[1]);

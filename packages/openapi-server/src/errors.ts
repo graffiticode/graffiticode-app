@@ -1,6 +1,6 @@
 // Core's typed errors, as problems. Each keeps the code core gives it.
 import { ApiProblem } from "./problems.js";
-import { categoryOf, PUBLIC_ERROR_VERSION, recoveryOf } from "@graffiticode-app/core/lib/public-error";
+import { categoryOf, isReason, PUBLIC_ERROR_VERSION, recoveryOf } from "@graffiticode-app/core/lib/public-error";
 
 // A typed core error's structured extensions (error handling 3a/3c), checked:
 // its code, category and recovery, and a conflict's own reason.
@@ -11,7 +11,14 @@ const structuredOf = (e: any) => {
   const category = categoryOf(ext.category);
   const recovery = recoveryOf(ext.recovery);
   if (!category || !recovery || typeof ext.code !== "string") return null;
-  return { code: ext.code as string, category, recovery, conflictReason: typeof ext.conflictReason === "string" ? ext.conflictReason as string : null };
+  return {
+    code: ext.code as string,
+    category,
+    recovery,
+    // The api's reason, validated, when it sent one (review of #162).
+    reason: isReason(ext.reason) ? ext.reason as string : null,
+    conflictReason: typeof ext.conflictReason === "string" ? ext.conflictReason as string : null,
+  };
 };
 
 export function fromCoreError(err: any): ApiProblem {
@@ -25,8 +32,8 @@ export function fromCoreError(err: any): ApiProblem {
   // and payload are its own).
   const structured = structuredOf(e);
   if (structured && !structured.code.startsWith("free_plan_")) {
-    const { code, category, recovery, conflictReason } = structured;
-    const publicFields = { category, recovery };
+    const { code, category, recovery, reason: apiReason, conflictReason } = structured;
+    const publicFields = { ...(apiReason ? { reason: apiReason } : {}), category, recovery };
     if (code === "conflict") {
       const reason = conflictReason ?? e.reason ?? "conflict";
       return new ApiProblem(409, reason, "Conflict", {

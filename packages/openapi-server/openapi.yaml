@@ -237,7 +237,10 @@ paths:
           schema: { type: string, maxLength: 200 }
         - name: include
           in: query
-          description: Also return the item's `src` and/or compiled `data` (comma-separated).
+          description: |
+            Also return the item's `src` and/or compiled `data` (comma-separated).
+            A `data` that can't be read is an error (`code: data_request_failed`),
+            never an empty or missing `data`.
           schema: { type: string, pattern: "^(src|data)(,(src|data))?$" }
       responses:
         "200":
@@ -250,8 +253,11 @@ paths:
               schema: { $ref: "#/components/schemas/Item" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
         "410": { $ref: "#/components/responses/Gone" }
+        "503": { $ref: "#/components/responses/DataRequestFailed" }
     patch:
       operationId: rename_item
       tags: [items]
@@ -381,6 +387,10 @@ paths:
       operationId: get_item_data
       tags: [items]
       summary: Get an item's compiled data
+      description: |
+        The compiled data, which may be `null`. A read that fails is an error
+        with `code: data_request_failed`, and `category` and `recovery` saying
+        what may be done next, never an empty answer.
       security: [{ bearerAuth: [] }, { oauth2: [graffiticode] }, { workspaceToken: [] }]
       responses:
         "200":
@@ -388,9 +398,12 @@ paths:
           content:
             application/json:
               schema: {}
+        "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
+        "503": { $ref: "#/components/responses/DataRequestFailed" }
 
   /items/{id}/spec:
     parameters:
@@ -691,6 +704,15 @@ components:
       content:
         application/problem+json:
           schema: { $ref: "#/components/schemas/Problem" }
+    DataRequestFailed:
+      description: |
+        The item's compiled data couldn't be read: the data service didn't
+        answer, its answer was lost, or the compile was refused or lost.
+        `code` is `data_request_failed`; `recovery.action` is `retry-same-key`
+        when reading again may succeed.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
     Unavailable:
       description: Temporarily unavailable; retry after `Retry-After` seconds.
       headers:
@@ -712,6 +734,22 @@ components:
         detail: { type: string }
         instance: { type: string }
         code: { type: string, description: "Stable machine-readable reason." }
+        reason:
+          type: string
+          description: The upstream service's registered reason, when it sent one (for example `not-granted`).
+        category:
+          type: string
+          enum: [authentication, permission, malformed, conflict, unavailable]
+          description: The kind of failure (error handling 3c).
+        recovery:
+          type: object
+          description: What may be done next (error handling 3c).
+          required: [action]
+          properties:
+            action:
+              type: string
+              enum: [retry-same-key, read-existing, reauthenticate, change-connection, edit-source, supply-input, reconcile, repair, none]
+            operation: { type: [string, "null"] }
         errors:
           type: array
           description: For validation problems, where the request failed.

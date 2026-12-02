@@ -7,6 +7,7 @@
 // importer keep working unchanged.
 import bent from "bent";
 import { categoryForStatus, categoryOf, errorExtensions, isReason, recoveryOf, type FailureCategory, type Recovery } from "./public-error.js";
+import { diagnosticOrigin } from "./code-generation/repair-gate.js";
 import { parser } from "@graffiticode/parser";
 import {
   getBaseUrlForApi,
@@ -222,6 +223,35 @@ export function dataRequestErrorOf(answered: { status: number; body: any; bodyLo
       : typeof error.message === "string" && error.message ? error.message.slice(0, 500)
         : `The data service refused the request (${answered.status}).`;
   return new DataRequestError({ message, status: answered.status, reason: !unanswered && isReason(error.reason) ? error.reason : null, category, recovery });
+}
+
+// A data read that took longer than the caller can wait (revise's five
+// seconds, app#154): unanswered, so reading again is safe.
+export function dataTimeoutError(seconds: number): DataRequestError {
+  return new DataRequestError({ message: `The item's compiled data didn't arrive within ${seconds} seconds.`, status: 0, category: "unavailable", recovery: DATA_RETRY });
+}
+
+// A 200 whose compile the language refused or whose answer was lost (the
+// envelope's `refused` / `responseLost` flags, error handling 1c): a request
+// failure, not the program's own diagnostics (code generation's repair gate
+// reads the same flags first, 3e). null for anything else, diagnostics
+// included. Its reason, category and recovery come only from a diagnostic
+// the repair gate calls a request's (diagnosticOrigin), never from the
+// program's own: a source diagnostic would say edit-source for a failure no
+// edit can fix (review of #162). Without one, a lost answer may be read again
+// and a refusal is final.
+export function compileRequestFailureOf(data: unknown): DataRequestError | null {
+  if (!data || typeof data !== "object") return null;
+  const envelope = data as { refused?: unknown; responseLost?: unknown; errors?: unknown };
+  const lost = envelope.responseLost === true;
+  if (!lost && envelope.refused !== true) return null;
+  const diagnostics = Array.isArray(envelope.errors) ? envelope.errors.filter((d): d is Record<string, unknown> => !!d && typeof d === "object") : [];
+  const request: any = diagnostics.find(d => diagnosticOrigin(d) === "request") ?? {};
+  const category: FailureCategory = categoryOf(request.category) ?? (lost ? "unavailable" : "permission");
+  const recovery = recoveryOf(request.recovery) ?? (lost ? DATA_RETRY : { action: "none", operation: null } as Recovery);
+  const reason = isReason(request.reason) ? request.reason : isReason(request.code) ? request.code : null;
+  const message = lost ? "The item's compile didn't answer, so its data isn't available." : "The item's compile was refused, so its data isn't available.";
+  return new DataRequestError({ message, status: 200, reason, category, recovery });
 }
 
 // An item's compiled data: the envelope's `data` (null is a valid answer) on

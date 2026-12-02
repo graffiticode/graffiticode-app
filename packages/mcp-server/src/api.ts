@@ -9,6 +9,7 @@ import { coreBackendEnabled, coreHandles, coreExecute } from "./core-backend.js"
 
 import { installationHosts } from "@graffiticode-app/core/profile/runtime";
 import { publicErrorOf, StructuredToolError } from "./structured-error.js";
+import { dataRequestErrorOf } from "@graffiticode-app/core/lib/task-api";
 
 // Hosts are resolved at use time, after the installation profile is loaded
 // (core/src/profile/hosts.ts), so every surface agrees on where it lives.
@@ -99,6 +100,24 @@ function recordUpstream(startedAt: number): void {
 }
 
 /**
+ * A console request that failed before any GraphQL answer: no answer, a non-2xx
+ * that isn't a free-plan refusal, or an answer that wasn't readable JSON. Its
+ * message names the status only, never the body, which can quote the response
+ * into logs (review of #162). Data reads turn it into a structured error
+ * (getData); other callers see a plain Error, as before.
+ */
+export class ConsoleRequestFailure extends Error {
+  readonly status: number;
+  readonly lost: boolean;
+  constructor(status: number, lost = false) {
+    super(status === 0 ? "GraphQL request failed: no answer" : lost ? `GraphQL request failed: unreadable answer (${status})` : `GraphQL request failed: HTTP ${status}`);
+    this.name = "ConsoleRequestFailure";
+    this.status = status;
+    this.lost = lost;
+  }
+}
+
+/**
  * @param opts.timeoutMs Abort the request after this many ms. OMIT IT unless the
  *   caller has a fallback for the failure. There is deliberately NO default: this
  *   function also carries `create_item`/`update_item` generation, which legitimately
@@ -142,27 +161,41 @@ async function graphqlRequest<T>(
     : null;
 
   try {
-    const response = await fetch(consoleApiUrl(), {
-      method: "POST",
-      headers: {
-        ...buildAuthHeaders(auth),
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ query, variables }),
-      ...(controller ? { signal: controller.signal } : {}),
-    });
+    let response: Response;
+    try {
+      response = await fetch(consoleApiUrl(), {
+        method: "POST",
+        headers: {
+          ...buildAuthHeaders(auth),
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ query, variables }),
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+    } catch (err) {
+      // A timeout stays what it was; anything else is no answer.
+      if (controller?.signal.aborted) throw err;
+      throw new ConsoleRequestFailure(0);
+    }
 
     // recordUpstream after fetch completes (even on body-read failure)
     recordUpstream(startedAt);
 
     if (!response.ok) {
-      const error = await response.text();
+      const error = await response.text().catch(() => "");
       // A free-plan refusal from the request gate (e.g. the API burst guard)
       // comes back as a non-2xx JSON body; surface it typed, not as a blob.
-      throw parseFreePlanErrorBody(error) ?? new Error(`GraphQL request failed: ${error}`);
+      // Anything else names its status, not its body.
+      throw parseFreePlanErrorBody(error) ?? new ConsoleRequestFailure(response.status);
     }
 
-    const result = await response.json() as GraphQLResponse<T>;
+    let result: GraphQLResponse<T>;
+    try {
+      result = await response.json() as GraphQLResponse<T>;
+    } catch (err) {
+      if (controller?.signal.aborted) throw err;
+      throw new ConsoleRequestFailure(response.status, true);
+    }
 
     if (result.errors && result.errors.length > 0) {
       // Quota and generation-burst refusals inside resolvers carry the same
@@ -349,14 +382,35 @@ export async function getData(options: {
     }
   `;
 
-  const result = await graphqlRequest<{ data: string }>(
-    auth,
-    query,
-    { id: taskId },
-    timeoutMs ? { timeoutMs } : undefined
-  );
+  let result: { data: string };
+  try {
+    result = await graphqlRequest<{ data: string }>(
+      auth,
+      query,
+      { id: taskId },
+      timeoutMs ? { timeoutMs } : undefined
+    );
+  } catch (err) {
+    // A request that failed before the console answered is a data request
+    // that failed (app#154, review of #162), as core reports one: structured,
+    // its message naming the status only. A typed refusal, a structured
+    // GraphQL error and a timeout pass through as they are.
+    if (err instanceof ConsoleRequestFailure) {
+      const failure = dataRequestErrorOf({ status: err.status, body: null, ...(err.lost ? { bodyLost: true as const } : {}) });
+      throw new StructuredToolError(`GraphQL error: ${failure.message}`, publicErrorOf(failure.extensions)!);
+    }
+    throw err;
+  }
 
-  return JSON.parse(result.data);
+  // The answer arrived, but the data it carries isn't readable JSON: an
+  // unreadable answer, structured like any other, its message fixed. The
+  // parser's own error quotes the content, so it never escapes (review of #162).
+  try {
+    return JSON.parse(result.data);
+  } catch {
+    const failure = dataRequestErrorOf({ status: 200, body: null, bodyLost: true });
+    throw new StructuredToolError(`GraphQL error: ${failure.message}`, publicErrorOf(failure.extensions)!);
+  }
 }
 
 // --- Get Task ---

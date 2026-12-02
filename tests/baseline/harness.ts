@@ -178,6 +178,7 @@ function fakeBackend(calls: Calls, state: BackendState) {
     if (req.method === "GET" && url.pathname === "/data") {
       const id = url.searchParams.get("id");
       const r = state.data({ id: String(id) });
+      if (r.delayMs) await new Promise(resolve => setTimeout(resolve, r.delayMs));
       if (typeof r.raw === "string") {
         res.writeHead(r.status, { "content-type": "application/json" });
         return res.end(r.raw);
@@ -221,7 +222,8 @@ export type AccountLookupResponder = (accountId: string) => { status: number; bo
 const defaultAccountLookup: AccountLookupResponder = () => ({ status: 200, body: { status: "success", data: { exists: false } } });
 // `raw`: send this text as the whole body, as it is (an answer that isn't JSON).
 export type PolicyResponder = (req: { method: string; path: string; body: any }) => { status: number; body?: unknown; raw?: string } | undefined;
-export type DataResponder = (req: { id: string }) => { status: number; body: unknown; cutAfter?: string; raw?: string };
+// `delayMs`: answer only after this long (a data service slower than its caller waits).
+export type DataResponder = (req: { id: string }) => { status: number; body: unknown; cutAfter?: string; raw?: string; delayMs?: number };
 
 function sseOf(text: string) {
   const lines = [
