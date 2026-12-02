@@ -173,7 +173,7 @@ test("REST: a failed data read is a documented problem on both routes, never emp
 // fail before any GraphQL answer. A proxy in front of the real console fails
 // only the data query, as `mode` says; everything else reaches the console.
 const SENTINEL = "SNTL162-console-body";
-async function withConsoleFailing(mode: "drop" | "unreadable" | "503" | "401" | "free-plan", fn: () => Promise<void>) {
+async function withConsoleFailing(mode: "drop" | "unreadable" | "bad-data" | "503" | "401" | "free-plan", fn: () => Promise<void>) {
   const http = await import("node:http");
   const upstream = `${h.consoleOrigin}/api`;
   const server = http.createServer(async (req, res) => {
@@ -183,6 +183,8 @@ async function withConsoleFailing(mode: "drop" | "unreadable" | "503" | "401" | 
     if (body.includes("GetData")) {
       if (mode === "drop") return req.socket.destroy();
       if (mode === "unreadable") { res.writeHead(200, { "content-type": "application/json" }); return res.end(`<html>${SENTINEL}</html>`); }
+      // A valid GraphQL answer whose serialized data isn't JSON.
+      if (mode === "bad-data") { res.writeHead(200, { "content-type": "application/json" }); return res.end(JSON.stringify({ data: { data: `${SENTINEL} {not json` } })); }
       if (mode === "free-plan") { res.writeHead(429, { "content-type": "application/json" }); return res.end(JSON.stringify({ error: "free_plan_rate_limited", message: "Slow down.", retry_after_seconds: 3 })); }
       res.writeHead(mode === "503" ? 503 : 401, { "content-type": "text/plain" });
       return res.end(`${SENTINEL} upstream detail`);
@@ -229,6 +231,7 @@ test("the GraphQL backend's own failures reaching the console are structured, sa
   for (const [mode, publicError, message] of [
     ["drop", failed("unavailable", RETRY), /didn't answer/],
     ["unreadable", failed("unavailable", RETRY), /cut off/],
+    ["bad-data", failed("unavailable", RETRY), /cut off/],
     ["503", failed("unavailable", RETRY), /refused the request \(503\)/],
     ["401", failed("authentication", { action: "reauthenticate", operation: null }), /refused the request \(401\)/],
   ] as const) {

@@ -402,7 +402,15 @@ export async function getData(options: {
     throw err;
   }
 
-  return JSON.parse(result.data);
+  // The answer arrived, but the data it carries isn't readable JSON: an
+  // unreadable answer, structured like any other, its message fixed. The
+  // parser's own error quotes the content, so it never escapes (review of #162).
+  try {
+    return JSON.parse(result.data);
+  } catch {
+    const failure = dataRequestErrorOf({ status: 200, body: null, bodyLost: true });
+    throw new StructuredToolError(`GraphQL error: ${failure.message}`, publicErrorOf(failure.extensions)!);
+  }
 }
 
 // --- Get Task ---
