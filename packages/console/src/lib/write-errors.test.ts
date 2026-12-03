@@ -322,3 +322,34 @@ test("an outcome not of the set is ignored: the record reads as one without", ()
   // A success never carries one, whatever an older record kept.
   assert.equal(itemWriteFields({ status: "ok", taskId: "t", at: 1, outcome: "partial" } as any)!.outcome, null);
 });
+
+// Review of #169: a valid outcome decides even without a recovery, and the
+// message is then never read for what the item bank holds.
+test("each outcome decides without a recovery; failed never reads 'partial' from its message", () => {
+  const w = (outcome: string, message = "Error: the command is partial") => ({ status: "failed", message, outcome });
+  const text = (outcome: string, message?: string) => describeWriteProblem(w(outcome, message), "Graffiticode")!.text;
+  assert.match(text("partial", "Error: stopped part way"), /Only part of this save/);
+  assert.match(text("uncertain"), /uncertain/);
+  assert.match(text("pending"), /hasn't finished yet/);
+  // Failed: the message is shown as it is, never explained as partial, and not retryable.
+  const failedProblem = describeWriteProblem(w("failed"), "Graffiticode")!;
+  assert.doesNotMatch(failedProblem.text, /Only part of this save/);
+  assert.equal(failedProblem.text, "Error: the command is partial");
+  assert.equal(failedProblem.retryable, false);
+  // Failed with a reason we explain: the reason's wording.
+  assert.match(describeWriteProblem({ ...w("failed"), reason: "connection-disabled" }, "Graffiticode")!.text, /disabled/);
+  // Completed on a failed record (not expected from the api): no outcome guidance, no parse.
+  assert.doesNotMatch(text("completed"), /Only part of this save/);
+  // Checkability agrees with the explanation for every outcome.
+  assert.deepEqual(["partial", "uncertain", "pending", "failed", "completed"].map(o => isCheckableWrite(w(o))), [true, true, false, false, false]);
+});
+
+test("every lastWrite selection in the console's fetchers asks for outcome", async () => {
+  const { readFileSync } = await import("node:fs");
+  const source = readFileSync(new URL("../utils/swr/fetchers.ts", import.meta.url), "utf8");
+  const { LAST_WRITE_SELECTION } = await import("../utils/swr/fetchers");
+  assert.match(LAST_WRITE_SELECTION, /\boutcome\b/);
+  // No query spells its own lastWrite selection: each uses the shared one.
+  assert.equal((source.match(/lastWrite \{/g) ?? []).length, 1, "only LAST_WRITE_SELECTION selects lastWrite");
+  assert.ok((source.match(/\$\{LAST_WRITE_SELECTION\}/g) ?? []).length >= 4);
+});

@@ -112,7 +112,11 @@ export function describeWriteProblem(write: LastWriteLike, brandName: string): W
   const byOutcome = outcome ? outcomeProblem(outcome) : null;
   if (byOutcome) return byOutcome;
   const structured = structuredOf(write);
-  return structured ? structuredWriteProblem(structured, message, brandName, outcome) : legacyWriteProblem(message, brandName);
+  if (structured) return structuredWriteProblem(structured, message, brandName, outcome);
+  // A valid outcome decides even without a recovery: the message is never
+  // read for what the item bank holds (review of #169).
+  if (outcome) return outcomeReasonProblem(isReason(write.reason) ? write.reason : null, message, brandName);
+  return legacyWriteProblem(message, brandName);
 }
 
 // A record with the api's recovery (error handling 3b): what the item bank
@@ -132,6 +136,16 @@ function structuredWriteProblem({ recovery, reason }: { recovery: NonNullable<Re
   const underlying = reason ? underlyingReason(reason) : null;
   const known = underlying ? REASON_PROBLEMS.find(entry => entry.codes.includes(underlying)) : undefined;
   return failedWith(known ? known.problem(brandName).text : (message || "unknown error"), retryable);
+}
+
+// A failed or completed outcome with no recovery: its reason, when it names
+// one we explain, picks the wording; otherwise the message is shown as it is,
+// never parsed for an outcome. The command ended, so retrying its key only
+// returns the same result: not retryable (Recompile writes again).
+function outcomeReasonProblem(reason: string | null, message: string, brandName: string): WriteProblem {
+  const underlying = reason ? underlyingReason(reason) : null;
+  const known = underlying ? REASON_PROBLEMS.find(entry => entry.codes.includes(underlying)) : undefined;
+  return failedWith(known ? known.problem(brandName).text : (message || "unknown error"), false);
 }
 
 // An older record, with only its message (before error handling 3a): the

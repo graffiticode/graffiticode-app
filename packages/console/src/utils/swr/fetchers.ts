@@ -64,9 +64,14 @@ export const setCurrentConnection = async ({ user, lang, connectionId }: { user:
   return client.request(mutation, { lang, connectionId }).then((data: any) => data.setCurrentConnection);
 };
 
+// Every lastWrite this client reads, so each query asks for the same fields.
+// `outcome` (error handling step 4b): the command's recorded outcome, which,
+// not the message, tells a partial save from a pending one.
+export const LAST_WRITE_SELECTION = "lastWrite { taskId connectionId status message at confirmed checkable reconcile { verdict text at } reason recovery { action operation } outcome }";
+
 const ITEM_CONNECTION_FIELDS = `
   id taskId connectionId publicationId publicationConnectionId publishedTaskId
-  lastWrite { taskId connectionId status message at confirmed checkable reconcile { verdict text at } reason recovery { action operation } }
+  ${LAST_WRITE_SELECTION}
 `;
 
 // Writes the item's current version through the current connection again,
@@ -485,7 +490,7 @@ export const loadItems = async ({ user, lang, mark, client: clientId }) => {
         publicationId
         publicationConnectionId
         publishedTaskId
-        lastWrite { taskId connectionId status message at confirmed checkable reconcile { verdict text at } reason recovery { action operation } }
+        ${LAST_WRITE_SELECTION}
       }
     }
   `;
@@ -533,7 +538,7 @@ export const createItem = async ({ user, lang, name, taskId, mark, help, isPubli
         client
         upstreamLangs
         connectionId
-        lastWrite { taskId connectionId status message at confirmed checkable reconcile { verdict text at } reason recovery { action operation } }
+        ${LAST_WRITE_SELECTION}
       }
     }
   `;
@@ -568,7 +573,7 @@ export const updateItem = async ({ user, id, name, taskId, mark, help, isPublic,
         publicationId
         publicationConnectionId
         publishedTaskId
-        lastWrite { taskId connectionId status message at confirmed checkable reconcile { verdict text at } reason recovery { action operation } }
+        ${LAST_WRITE_SELECTION}
       }
     }
   `;

@@ -162,3 +162,20 @@ test("a pending outcome is never checkable, whatever its recovery or message", a
   const write = await bothSay(item.id);
   assert.deepEqual([write.outcome, write.checkable], ["pending", false]);
 });
+
+// Review of #169: the console's own queries ask for the outcome, and what the
+// UI shows (ItemConnection: describeWriteProblem's text; the check button,
+// from checkable) follows it.
+test("the console's lastWrite selection asks for outcome; the UI's explanation and check follow it", async () => {
+  const { LAST_WRITE_SELECTION } = await import("../../packages/console/src/utils/swr/fetchers.ts");
+  assert.match(LAST_WRITE_SELECTION, /\boutcome\b/);
+  h.setCommand(notACommand);
+  h.setCompile(bridged("partial", "Error: the save stopped part way"));
+  const item = await createItem(h, alice, { lang: "0176" });
+  const write = ok(await h.gql(`query($id:String!){ item(id:$id){ ${LAST_WRITE_SELECTION} } }`, { id: item.id }, alice)).item.lastWrite;
+  assert.equal(write.outcome, "partial");
+  assert.doesNotMatch(write.message, /partial/);
+  const { describeWriteProblem } = await import("@graffiticode-app/core/lib/write-errors");
+  assert.match(describeWriteProblem(write, "Graffiticode")!.text, /Only part of this save/);
+  assert.equal(write.checkable, true, "the check button shows");
+});
