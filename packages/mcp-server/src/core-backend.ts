@@ -196,21 +196,22 @@ export async function coreExecute(auth: AuthContext, query: string, variables: R
 // console action). Passed as core's separate trusted argument, which only this
 // in-process backend can set; the worker then records and sends no connection
 // write, whatever language the router picks.
-const MCP_AUTHORING = { externalWrites: false } as const;
+// `internal` (our own test traffic) travels the same way.
+const mcpAuthoring = (internal?: boolean) => ({ externalWrites: false as const, internal: internal === true });
 
-export async function coreCreateItem(auth: AuthContext, args: Parameters<typeof createFromDescription>[1]) {
+export async function coreCreateItem(auth: AuthContext, args: Parameters<typeof createFromDescription>[1], internal?: boolean) {
   const ctx = await contextFor(auth);
   try {
-    return job(await createFromDescription(ctx, args, MCP_AUTHORING));
+    return job(await createFromDescription(ctx, args, mcpAuthoring(internal)));
   } catch (err) {
     throw asGraphqlError(err);
   }
 }
 
-export async function coreReviseItem(auth: AuthContext, args: Parameters<typeof reviseItem>[1]) {
+export async function coreReviseItem(auth: AuthContext, args: Parameters<typeof reviseItem>[1], internal?: boolean) {
   const ctx = await contextFor(auth);
   try {
-    const revised = await reviseItem(ctx, args, MCP_AUTHORING);
+    const revised = await reviseItem(ctx, args, mcpAuthoring(internal));
     // The version this update replaces, which update_item reports so it can be undone.
     return { ...job(revised), previousVersion: str((revised as any).previousVersion) };
   } catch (err) {
@@ -222,10 +223,10 @@ export async function coreReviseItem(auth: AuthContext, args: Parameters<typeof 
 
 // update_item restore_version: in-process only, with the same trusted no-external-writes
 // argument as authoring, which core's restore requires.
-export async function coreRestoreItem(auth: AuthContext, args: { itemId: string; version: string; client?: string }) {
+export async function coreRestoreItem(auth: AuthContext, args: { itemId: string; version: string; client?: string }, internal?: boolean) {
   const ctx = await contextFor(auth);
   try {
-    const r = await restoreItem(ctx, args, MCP_AUTHORING);
+    const r = await restoreItem(ctx, args, mcpAuthoring(internal));
     return {
       itemId: nonNull(str(r.itemId), "Restore.itemId"),
       version: nonNull(str(r.version), "Restore.version"),

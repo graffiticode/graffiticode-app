@@ -56,6 +56,10 @@ interface BaseEvent {
   // the edge provides it. Derived from request headers, never from a logged IP.
   geo_country?: string;
   geo_region?: string;
+  // Our own test traffic: the session presented the X-GC-Internal secret. Only
+  // ever `true` or absent; the header's value is never logged. The funnel
+  // reports and the render-outcome check skip these events.
+  internal?: true;
 }
 
 interface ToolEvent extends BaseEvent {
@@ -243,6 +247,8 @@ export interface SessionMeta {
   geoRegion?: string;
   /** Stable transport-scoped namespace; see `tns` on BaseEvent. */
   transportNamespace?: string;
+  /** The session presented the X-GC-Internal secret (server.ts). */
+  internal?: boolean;
 }
 
 /**
@@ -401,6 +407,7 @@ function applyMeta(event: Event, meta?: SessionMeta): void {
   if (meta.geoCountry) event.geo_country = meta.geoCountry;
   if (meta.geoRegion) event.geo_region = meta.geoRegion;
   if (meta.transportNamespace) event.tns = meta.transportNamespace;
+  if (meta.internal) event.internal = true;
 }
 
 export function logConnect(

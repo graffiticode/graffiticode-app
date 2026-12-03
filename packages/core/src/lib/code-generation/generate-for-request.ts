@@ -126,6 +126,8 @@ export async function generateCodeForRequest({
   // like "no non-English traffic". Scripts pass nothing and land as "console",
   // correctly dropping out of the MCP-scoped report.
   client = undefined,
+  // Our own test traffic (JobEnvelope.internal): marks the events emitted here.
+  internal = undefined,
   // Pin the request to `language` and skip GUARDRAIL 1 (the scope gate) for this call only.
   //
   // For REPLAYING A CORPUS PROMPT, not for user traffic. The corpus is generated with the gate
@@ -405,6 +407,7 @@ export async function generateCodeForRequest({
             script: plr.script,
             plang: plr.plang,
             blocked,
+            internal,
           });
           if (blocked) {
             // A wall in the taxonomy sense, recorded for consistency with the
@@ -456,6 +459,7 @@ export async function generateCodeForRequest({
               ...actor(auth),
               app: client ?? "console",
               lang: langLog,
+              internal,
             });
             emitEvent("wall_hit", { ...actor(auth), wall: "out_of_scope", lang: langLog });
             // `code` is additive and nothing branches on it today. It exists so a

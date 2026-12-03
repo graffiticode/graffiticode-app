@@ -1,7 +1,7 @@
 // node:test via tsx: `npm test`.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { correlate, formatAlert, parseBeacon, shouldAlert, syntheticRenders, type Render } from "./render-outcomes";
+import { correlate, formatAlert, parseBeacon, renderOf, shouldAlert, syntheticRenders, type Render } from "./render-outcomes";
 
 // Verbatim from production (mcp-service, 2026-10-27).
 const LINES = {
@@ -63,4 +63,11 @@ test("a test run's synthetic renders are unconfirmed, never real ids, and trip t
   const c = correlate([render("7dc232eb-c795-4b0e-a868-817c42bfdd6b"), ...fake], [parseBeacon(LINES.mounted)!]);
   assert.deepEqual([c.renders, c.confirmed, c.unconfirmed], [4, 1, 3]);
   assert.equal(shouldAlert(c, false), true);
+});
+
+test("our own marked test renders are not expected to produce a beacon; a real one is", () => {
+  const p = { client_kind: "openai-mcp", render: "00000000-0000-4000-8000-000000000005", item: "abc" };
+  assert.equal(renderOf({ ...p, internal: true }), null);
+  assert.equal(renderOf({ ...p, client_kind: "claude-code" }), null);
+  assert.equal(renderOf(p, "2026-12-02T22:26:34Z")?.rid, p.render);
 });

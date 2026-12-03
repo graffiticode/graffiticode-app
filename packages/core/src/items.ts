@@ -720,7 +720,7 @@ function versionUnreadable(itemId: string, version: string, err: any): Unavailab
 
 export async function restoreItemVersion({ auth, itemId, version, client }: {
   auth: AuthArg; itemId: string; version: string; client?: string;
-}, trusted: { externalWrites?: false } = {}) {
+}, trusted: { externalWrites?: false; internal?: boolean } = {}) {
   if (trusted.externalWrites !== false) {
     throw new Error("restoreItemVersion: a restore makes no external writes; the caller must pass { externalWrites: false }");
   }
@@ -817,7 +817,7 @@ export async function restoreItemVersion({ auth, itemId, version, client }: {
   if (outcome.restored && (outcome as any).changed) {
     // A restore moves the content, so it is the same edit signal as an update. It is
     // not a trial revision: no model ran and no new content was made.
-    emitEvent("item_updated", { ...actor(auth), lang: outcome.lang, app: outcome.client ?? client ?? "console", source: "restore" });
+    emitEvent("item_updated", { ...actor(auth), lang: outcome.lang, app: outcome.client ?? client ?? "console", source: "restore", internal: trusted.internal || undefined });
   }
   return { itemId, version, previousVersion: outcome.previous, restored: outcome.restored };
 }

@@ -132,20 +132,21 @@ async function listEntries(filter: string, maxPages = 10): Promise<Entry[]> {
 
 const range = (from: Date, to: Date) => `timestamp >= "${from.toISOString()}" AND timestamp < "${to.toISOString()}"`;
 
+// A ready render the check expects a beacon for: a host that mounts the widget,
+// and not our own test script, which may name such a host but mounts nothing.
+export function renderOf(p: Record<string, unknown>, timestamp?: string): Render | null {
+  const clientKind = String(p.client_kind ?? "");
+  if (p.internal === true || !RENDERING_HOSTS.has(clientKind) || typeof p.render !== "string") return null;
+  return { rid: p.render, at: String(timestamp ?? p.t ?? ""), clientKind, lang: typeof p.lang === "string" ? p.lang : undefined, item: typeof p.item === "string" ? p.item : undefined };
+}
+
 export async function fetchReadyRenders(from: Date, to: Date): Promise<Render[]> {
   const entries = await listEntries([
     range(from, to),
     `resource.labels.service_name="${MCP_SERVICE}"`,
     `jsonPayload.ev="mcp_tool"`, `jsonPayload.tool="render_item"`, `jsonPayload.status="ready"`, `jsonPayload.render:*`,
   ].join(" AND "));
-  const renders: Render[] = [];
-  for (const e of entries) {
-    const p = e.jsonPayload ?? {};
-    const clientKind = String(p.client_kind ?? "");
-    if (!RENDERING_HOSTS.has(clientKind) || typeof p.render !== "string") continue;
-    renders.push({ rid: p.render, at: String(e.timestamp ?? p.t ?? ""), clientKind, lang: typeof p.lang === "string" ? p.lang : undefined, item: typeof p.item === "string" ? p.item : undefined });
-  }
-  return renders;
+  return entries.map((e) => renderOf(e.jsonPayload ?? {}, e.timestamp)).filter((r): r is Render => !!r);
 }
 
 export async function fetchOutcomeBeacons(from: Date, to: Date): Promise<Beacon[]> {

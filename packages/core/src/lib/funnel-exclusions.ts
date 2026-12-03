@@ -25,6 +25,8 @@ const EXCLUDED_SESSIONS = new Set([
   "c7b82fb7e78e342ae0fbe73158f0574a90992852fd90acf4e51d668838b6e5d7",
   // Eval harness (EVAL_UID) — scripts/model-eval.ts, create-eval-items.ts.
   "3fe1525d7590f241b8df5fdd5e4d01ab355bd4663c182890278bae3cf7049ed9",
+  // Release tests — the bronze account the post-deploy MCP checks sign in with.
+  "5b59e375c119fce70c744fcfa534596c5a3900bbcadaf70121325fb547dc8d04",
 ]);
 
 /**
@@ -51,6 +53,17 @@ const INTERNAL_NAMESPACES = () => coreConfig().funnel.internalNamespaces;
  */
 const INTERNAL_TOKEN = () => coreConfig().funnel.internalToken;
 
+/**
+ * Whether the request presented the internal secret. The header must MATCH it,
+ * never merely be present (see isInternalRequest); with no secret configured,
+ * nothing matches.
+ */
+export function hasInternalToken(header: string | string[] | undefined): boolean {
+  const value = Array.isArray(header) ? header[0] : header;
+  const token = INTERNAL_TOKEN();
+  return !!token && value === token;
+}
+
 /** Whether this session key belongs to an account the reports ignore. */
 export function isExcludedSession(key: string | undefined | null): boolean {
   if (typeof key !== "string" || !key) return false;
@@ -70,10 +83,7 @@ export function isInternalRequest(input: {
   uidHash?: string;
   sessionNamespace?: string;
 }): boolean {
-  const header = Array.isArray(input.internalHeader)
-    ? input.internalHeader[0]
-    : input.internalHeader;
-  if (INTERNAL_TOKEN() && header && header === INTERNAL_TOKEN()) return true;
+  if (hasInternalToken(input.internalHeader)) return true;
   if (isExcludedSession(input.uidHash)) return true;
   if (input.sessionNamespace && INTERNAL_NAMESPACES().includes(input.sessionNamespace)) {
     return true;

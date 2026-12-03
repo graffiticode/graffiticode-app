@@ -129,6 +129,9 @@ export type JobEnvelope = {
   // saving to a Learnosity item bank is a console action). Absent on older
   // envelopes and every other caller's: today's behaviour.
   externalWrites?: boolean;
+  // true: our own test traffic (X-GC-Internal matched), stamped on the funnel
+  // events this job records. Absent for everyone else and on older envelopes.
+  internal?: true;
 };
 
 export type GenerationJobDoc = { envelope: JobEnvelope; dispatch: JobDispatch };
@@ -191,7 +194,7 @@ function pointerFields(generationId: string, state: GenerationPointer["state"], 
  */
 export async function reserveGeneration({
   auth, itemId, lang, name, client, prompt, modification, currentSrc, currentData, baseTaskId,
-  sessionNamespace, sessionUuid, workspaceKey, idempotency, externalWrites = true, now = Date.now(),
+  sessionNamespace, sessionUuid, workspaceKey, idempotency, externalWrites = true, internal = false, now = Date.now(),
 }: {
   auth: Principal;
   itemId?: string | null;
@@ -212,6 +215,8 @@ export async function reserveGeneration({
   // false only from the in-process MCP backend's trusted argument, never from
   // request input (see JobEnvelope.externalWrites).
   externalWrites?: boolean;
+  // Our own test traffic (see JobEnvelope.internal).
+  internal?: boolean;
   now?: number;
 }): Promise<{ itemId: string; generationId: string }> {
   const generationId = randomUUID();
@@ -248,6 +253,7 @@ export async function reserveGeneration({
     deadlineAt,
     actAsGrant,
     externalWrites: externalWrites !== false,
+    ...(internal ? { internal: true as const } : {}),
   });
   const dispatch: JobDispatch = {
     state: "reserved",
@@ -352,7 +358,7 @@ export function failInTx(tx: admin.firestore.Transaction, generationId: string, 
   }
   const who = auth ?? { uid: env.uid, freePlan: env.principal.kind === "freePlan", sessionNamespace: env.effectiveWorkspace ?? undefined };
   recordEvent(tx, generationId, "item_generation_failed", {
-    ...actor(who as any), lang: env.lang, app: env.client ?? "console", err: failure.message, code: failure.code,
+    ...actor(who as any), lang: env.lang, app: env.client ?? "console", err: failure.message, code: failure.code, internal: env.internal,
   }, now);
   if (env.workspaceKey) {
     recordEffect(tx, `${generationId}:first_outcome`, {
@@ -576,7 +582,7 @@ export async function completeJob(generationId: string, owner: string, auth: Pri
           now: new Date(now), refs, reads, trial,
         });
         for (const e of accounted.events) {
-          recordEvent(tx, generationId, e.ev, e.ev === "item_created" ? { ...e.fields, content_script: contentScriptOf } : e.fields, now);
+          recordEvent(tx, generationId, e.ev, e.ev === "item_created" ? { ...e.fields, content_script: contentScriptOf, internal: env.internal } : e.fields, now);
         }
         for (const e of accounted.effects) {
           recordEffect(tx, e.id, { kind: e.kind, sourceId: generationId, uid: env.uid, itemId: env.itemId, payload: e.payload, now });
@@ -584,7 +590,7 @@ export async function completeJob(generationId: string, owner: string, auth: Pri
       } else if (!firstTaskId) {
         // A real revision: the edit signal, and one of the trial's revisions.
         recordEvent(tx, generationId, "item_updated", {
-          ...actor(auth), lang, app: item.client ?? "console", source, content_script: contentScriptOf,
+          ...actor(auth), lang, app: item.client ?? "console", source, content_script: contentScriptOf, internal: env.internal,
         }, now);
         if (auth.freePlan) updates.trialRevisions = admin.firestore.FieldValue.increment(1);
       }
@@ -668,6 +674,7 @@ export async function runJobV2(generationId: string): Promise<{ status: number; 
       currentData: parseCurrentData(env.currentData),
       itemId: env.itemId,
       client: env.client ?? undefined,
+      internal: env.internal,
       respondentSession: respondentSession ?? undefined,
     });
     holding();
@@ -809,6 +816,8 @@ export async function retryGeneration({ auth, itemId, idempotency, now = Date.no
     idempotency,
     // A retry of MCP authoring stays write-free.
     externalWrites: env.externalWrites !== false,
+    // …and a retry of our own test traffic stays marked.
+    internal: env.internal === true,
     now,
   });
 }
