@@ -85,8 +85,6 @@ const MESSAGES: Record<string, string> = {
     "This survey response's program isn't one survey in the supported form, so a fresh copy can't be made from it. Nothing was copied.",
   "respondent-copy-not-applicable":
     "Fresh copies are only for survey responses; this item is copied as before. Nothing was copied here.",
-  "respondent-session-continuing":
-    "This survey response is being continued under another owner, or already was, so it can't be changed here. Nothing was saved.",
 };
 
 export const refusal = (reason: string) => new RespondentSessionRefused(reason, MESSAGES[reason] ?? reason);

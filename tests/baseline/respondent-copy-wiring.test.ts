@@ -198,14 +198,10 @@ test("a Copy refusal reaches the menu with its reason: the GraphQL error carries
 
 // --- review regressions (404c2039) ---------------------------------------------------
 
-test("a source-named Copy whose source is missing or hidden is refused, never taken as ordinary", async () => {
-  // A hidden continuation destination, labelled as a survey.
-  await seedResponse("item-h");
-  await ref("alice", "item-h").update({ continuation: { state: "pending", opId: "op", namespace: "production" } });
+test("a source-named Copy whose source is missing is refused, never taken as ordinary", async () => {
   const n = (await itemsOf("alice")).length;
   for (const vars of [
     { lang: "0182", sourceItemId: "item-gone" },
-    { lang: "0182", sourceItemId: "item-h" },
     { lang: "0182", taskId: null, sourceItemId: "item-gone" },
   ]) {
     assert.match(errorOf(await copyMenu(vars)).message, /not found/i, JSON.stringify(vars));
