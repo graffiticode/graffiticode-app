@@ -1,5 +1,4 @@
-// The respondent-session foundation and the respondent-authority route
-// (core/src/respondent-session.ts, console/src/lib/respondent-authority.ts), against the
+// The respondent-session foundation (core/src/respondent-session.ts), against the
 // Firestore emulator, with L0182 parsed from the offline fixture (fixtures/l0182) and every
 // other dependency faked by the harness. Nothing is generated for real.
 import { test, before, after, beforeEach, afterEach } from "node:test";
@@ -9,7 +8,6 @@ import { errorOf, ok, session } from "./helpers";
 
 let h: Harness;
 let core: any;
-let authority: any;
 let parseCode: any;
 before(async () => {
   h = await start();
@@ -18,7 +16,6 @@ before(async () => {
     ...(await import("@graffiticode-app/core/claims")),
     ...(await import("@graffiticode-app/core/respondent-session")),
   };
-  authority = await import("../../packages/console/src/lib/respondent-authority");
   ({ parseCode } = await import("@graffiticode-app/core/lib/task-api"));
 });
 after(async () => { await h?.stop(); });
@@ -268,81 +265,6 @@ test("no client path writes respondentSession", async () => {
   const r = await h.gql(`mutation{ updateItem(id:"item-W", name:"x", respondentSession:"S"){ id } }`, {}, ALICE);
   assert.ok(r.body.errors?.length);
   assert.equal((await itemDoc("alice", "item-W")).respondentSession, "item-W");
-});
-
-// --- respondent authority, over the emulator -------------------------------
-
-const answer = (session: string) => authority.respondentAuthorityAnswer({ session, findItems: authority.firestoreRespondentRecords(h.db), freePlanUid: TRIAL_UID });
-
-test("respondent authority: the exact contract, from the item whose id is the session", async () => {
-  await h.db.doc("users/alice/items/s-user").set({ id: "s-user", lang: "0182" });
-  await h.db.doc(`users/${TRIAL_UID}/items/s-ws-a`).set({ id: "s-ws-a", lang: "0182", freePlan: true, sessionNamespace: "ws-a" });
-  await h.db.doc(`users/${TRIAL_UID}/items/s-ws-b`).set({ id: "s-ws-b", lang: "0182", freePlan: true, sessionNamespace: "ws-b" });
-  assert.deepEqual(await answer("s-user"), { bound: false, principal: { kind: "user", uid: "alice", installation: "graffiticode" } });
-  // Workspace isolation: each session answers its own workspace, under the one shared uid.
-  assert.deepEqual(await answer("s-ws-a"), { bound: false, principal: { kind: "freePlan", uid: TRIAL_UID, workspace: "ws-a", installation: "graffiticode" } });
-  assert.deepEqual(await answer("s-ws-b"), { bound: false, principal: { kind: "freePlan", uid: TRIAL_UID, workspace: "ws-b", installation: "graffiticode" } });
-  assert.deepEqual(await answer("nobody"), { unknown: true });
-});
-
-test("respondent authority: duplicate holders are ambiguous; archive and expiry keep authority", async () => {
-  await h.db.doc("users/alice/items/dup").set({ id: "dup", lang: "0182" });
-  await h.db.doc("users/bob/items/dup").set({ id: "dup", lang: "0182" });
-  assert.deepEqual(await answer("dup"), { ambiguous: true });
-  await h.db.doc("users/alice/items/archived").set({ id: "archived", lang: "0182", mark: 5 });
-  assert.deepEqual(await answer("archived"), { bound: false, principal: { kind: "user", uid: "alice", installation: "graffiticode" } });
-  await h.db.doc(`users/${TRIAL_UID}/items/expired`).set({ id: "expired", lang: "0182", freePlan: true, sessionNamespace: "ws-a", expiresAt: 1 });
-  assert.deepEqual(await answer("expired"), { bound: false, principal: { kind: "freePlan", uid: TRIAL_UID, workspace: "ws-a", installation: "graffiticode" } });
-  // A trial item without its workspace: unknown, never a user.
-  await h.db.doc(`users/${TRIAL_UID}/items/bare`).set({ id: "bare", lang: "0182" });
-  assert.deepEqual(await answer("bare"), { unknown: true });
-});
-
-test("the route: off by default, the listed caller only, the exact body", async () => {
-  const { OAuth2Client } = await import("google-auth-library");
-  const AUD = "urn:graffiticode-app:respondent-authority";
-  const API = "api-run@graffiticode.iam.gserviceaccount.com";
-  (OAuth2Client.prototype as any).verifyIdToken = async ({ idToken, audience }: any) => {
-    const [email, aud] = String(idToken).split("|");
-    if (aud !== audience) throw new Error("Wrong recipient");
-    return { getPayload: () => ({ iss: "https://accounts.google.com", email, email_verified: true, aud }) };
-  };
-  const handler = (await import("../../packages/console/src/pages/api/internal/respondent-authority")).default;
-  const call = async (body: any, identity?: string) => {
-    let status = 0;
-    let json: any;
-    const res: any = { setHeader() {}, status(s: number) { status = s; return res; }, json(j: any) { json = j; return res; } };
-    await handler({ method: "POST", headers: identity ? { "x-caller-identity": identity } : {}, body } as any, res);
-    return { status, json };
-  };
-  await h.db.doc("users/alice/items/s-route").set({ id: "s-route", lang: "0182" });
-  delete process.env.RESPONDENT_AUTHORITY_AUDIENCE;
-  delete process.env.RESPONDENT_AUTHORITY_CALLERS;
-  assert.equal((await call({ session: "s-route" }, `${API}|${AUD}`)).status, 404);
-  process.env.RESPONDENT_AUTHORITY_AUDIENCE = AUD;
-  process.env.RESPONDENT_AUTHORITY_CALLERS = API;
-  try {
-    // Without the trial uid the shared account can't be classified: no answers at all.
-    const trialUid = process.env.FREE_PLAN_UID;
-    delete process.env.FREE_PLAN_UID;
-    await h.db.doc(`users/${TRIAL_UID}/items/legacy`).set({ id: "legacy", lang: "0182" });
-    try {
-      assert.equal((await call({ session: "legacy" }, `${API}|${AUD}`)).status, 404);
-    } finally {
-      process.env.FREE_PLAN_UID = trialUid;
-    }
-    assert.deepEqual((await call({ session: "legacy" }, `${API}|${AUD}`)).json, { unknown: true });
-    assert.equal((await call({ session: "s-route" })).status, 403);
-    assert.equal((await call({ session: "s-route" }, `${API}|urn:other`)).status, 403);
-    assert.equal((await call({ session: "s-route" }, `someone@x.iam.gserviceaccount.com|${AUD}`)).status, 403);
-    assert.equal((await call({}, `${API}|${AUD}`)).status, 400);
-    const r = await call({ session: "s-route" }, `${API}|${AUD}`);
-    assert.equal(r.status, 200);
-    assert.deepEqual(r.json, { bound: false, principal: { kind: "user", uid: "alice", installation: "graffiticode" } });
-  } finally {
-    delete process.env.RESPONDENT_AUTHORITY_AUDIENCE;
-    delete process.env.RESPONDENT_AUTHORITY_CALLERS;
-  }
 });
 
 // --- review regressions (app#142 at 9ec2acfa) -------------------------------

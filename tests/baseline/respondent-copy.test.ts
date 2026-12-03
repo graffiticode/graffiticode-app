@@ -171,15 +171,13 @@ test("Share: a fresh copy in the recipient's items, its task posted on their fir
   assert.equal((await itemsOf("carol")).length, 1);
 });
 
-test("off with the flag off; a hidden or missing source is not found", async () => {
+test("off with the flag off; a missing source is not found", async () => {
   await seed("item-off", { code: await fold(ANSWERED(), "item-off") });
   delete process.env.RESPONDENT_SESSIONS;
   await assert.rejects(core.copyRespondentItem({ auth: alice, itemId: "item-off" }), (e: any) => e.reason === "respondent-copy-not-applicable");
   process.env.RESPONDENT_SESSIONS = "on";
-  await seed("item-dest", { code: await fold(ANSWERED(), "item-dest"), extra: { continuation: { state: "pending", opId: "op", namespace: "production" } } });
-  await assert.rejects(core.copyRespondentItem({ auth: alice, itemId: "item-dest" }), /not found/i);
   await assert.rejects(core.copyRespondentItem({ auth: alice, itemId: "item-none" }), /not found/i);
-  assert.equal((await itemsOf("alice")).length, 2);
+  assert.equal((await itemsOf("alice")).length, 1);
 });
 
 // Review regressions (cab43557).

@@ -1,6 +1,6 @@
 # Respondent sessions: the console's transition contract
 
-**Status:** implemented behind `RESPONDENT_SESSIONS=on` (default off), 2026-12-01. It follows the accepted compile-only plan for L0182 (graffiticode repo, `docs/c4-identity-alternative.md`, #506). That plan keeps L0182 on its compiler's deterministic draw and retires the C4 continuation protocol. This contract replaces the continuation parts of [respondent-sessions-proposal.md](respondent-sessions-proposal.md) §4.4 for the console. The merged C4 continuation code (claim and transfer actions, console steps, recovery) stays inactive until its separately reviewed retirement.
+**Status:** implemented behind `RESPONDENT_SESSIONS=on` (default off), 2026-12-01. It follows the accepted compile-only plan for L0182 (graffiticode repo, `docs/c4-identity-alternative.md`, #506). That plan keeps L0182 on its compiler's deterministic draw and retires the C4 continuation protocol. This contract replaces the continuation parts of [respondent-sessions-proposal.md](respondent-sessions-proposal.md) §4.4 for the console. The merged C4 continuation code (the respondent-authority route, claim and transfer actions, console steps, locks and destination hiding, recovery) was removed 2026-12-03.
 
 ## The session
 
@@ -38,8 +38,6 @@ The console stores it on the item as `respondentSession`. Only the server writes
   - an unreadable task;
   - a label and task that disagree about being a survey;
   - a cached program with no task to prove it.
-
-A claim never depends on a continuation action, and nothing waits for one.
 
 **Copy and Share** make a fresh, unanswered response, as wired in #157. They never carry the source's session or answers.
 
