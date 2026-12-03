@@ -64,9 +64,14 @@ export const setCurrentConnection = async ({ user, lang, connectionId }: { user:
   return client.request(mutation, { lang, connectionId }).then((data: any) => data.setCurrentConnection);
 };
 
+// Every lastWrite this client reads, so each query asks for the same fields.
+// `outcome` (error handling step 4b): the command's recorded outcome, which,
+// not the message, tells a partial save from a pending one.
+export const LAST_WRITE_SELECTION = "lastWrite { taskId connectionId status message at confirmed checkable reconcile { verdict text at } reason recovery { action operation } outcome }";
+
 const ITEM_CONNECTION_FIELDS = `
   id taskId connectionId publicationId publicationConnectionId publishedTaskId
-  lastWrite { taskId connectionId status message at confirmed checkable reconcile { verdict text at } reason recovery { action operation } }
+  ${LAST_WRITE_SELECTION}
 `;
 
 // Writes the item's current version through the current connection again,
@@ -485,7 +490,7 @@ export const loadItems = async ({ user, lang, mark, client: clientId }) => {
         publicationId
         publicationConnectionId
         publishedTaskId
-        lastWrite { taskId connectionId status message at confirmed checkable reconcile { verdict text at } reason recovery { action operation } }
+        ${LAST_WRITE_SELECTION}
       }
     }
   `;
@@ -533,7 +538,7 @@ export const createItem = async ({ user, lang, name, taskId, mark, help, isPubli
         client
         upstreamLangs
         connectionId
-        lastWrite { taskId connectionId status message at confirmed checkable reconcile { verdict text at } reason recovery { action operation } }
+        ${LAST_WRITE_SELECTION}
       }
     }
   `;
@@ -568,7 +573,7 @@ export const updateItem = async ({ user, id, name, taskId, mark, help, isPublic,
         publicationId
         publicationConnectionId
         publishedTaskId
-        lastWrite { taskId connectionId status message at confirmed checkable reconcile { verdict text at } reason recovery { action operation } }
+        ${LAST_WRITE_SELECTION}
       }
     }
   `;
@@ -740,37 +745,4 @@ export const generateCode = async ({ user, prompt, language, options, currentSrc
     throw new Error(`Failed to generate code: ${result?.message || result?.error || response.status}`);
   }
   return result;
-};
-
-// A new id for one survey claim or transfer action. The caller keeps it for every retry of that
-// action (a retry with a new id would be another action); the server scopes it to the signed-in
-// user.
-export const newContinuationActionId = () => crypto.randomUUID();
-
-const SURVEY_ITEM_FIELDS = "itemId outcome reason destination lastError";
-
-// Continue a free-plan workspace's survey responses (L0182) to the signed-in user.
-export const claimSurveyResponses = async ({ user, token, actionId }: { user: any; token: string; actionId: string }) => {
-  const client = new GraphQLClient("/api", { headers: { authorization: await user.getToken() } });
-  const mutation = gql`
-    mutation claimSurveyResponses($token: String!, $actionId: String!) {
-      claimSurveyResponses(token: $token, actionId: $actionId) {
-        status reason error actionId scope note workspace items { ${SURVEY_ITEM_FIELDS} }
-      }
-    }
-  `;
-  return client.request(mutation, { token, actionId }).then((data: any) => data.claimSurveyResponses);
-};
-
-// Continue one of the signed-in user's survey responses to another account.
-export const transferSurveyResponse = async ({ user, itemId, recipientId, actionId }: { user: any; itemId: string; recipientId: string; actionId: string }) => {
-  const client = new GraphQLClient("/api", { headers: { authorization: await user.getToken() } });
-  const mutation = gql`
-    mutation transferSurveyResponse($itemId: String!, $recipientId: String!, $actionId: String!) {
-      transferSurveyResponse(itemId: $itemId, recipientId: $recipientId, actionId: $actionId) {
-        status reason error actionId item { ${SURVEY_ITEM_FIELDS} }
-      }
-    }
-  `;
-  return client.request(mutation, { itemId, recipientId, actionId }).then((data: any) => data.transferSurveyResponse);
 };

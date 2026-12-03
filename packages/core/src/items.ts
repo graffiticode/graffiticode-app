@@ -33,7 +33,7 @@ import {
   RespondentSessionRefused, assertCopyAllowed, commitGuard, gatherEvidence, isRespondentBound, refusal, respondentSessionsEnabled,
   taskHead, withoutRespondentSession, type TaskHead,
 } from "./respondent-session.js";
-import { HIDDEN_DESTINATION_STATES, HIDDEN_STATE_PATH, assertMetadataWriteAllowed, assertNotContinuing, continuationOf, isHiddenDestination, nextContentRevision } from "./continuation-locks.js";
+import { nextContentRevision } from "./content-revision.js";
 import { recoveryOf } from "./lib/public-error.js";
 
 // An item's structured generation failure (error handling 3a), as stored by
@@ -48,8 +48,6 @@ const storedGenerationFailure = (value: unknown) => {
   const reason = isRegisteredReason(v.reason) ? v.reason : generationReasonOf(v.code);
   return { code: v.code, retryable: v.retryable, message: typeof v.message === "string" ? v.message : null, recovery: recoveryOf(v.recovery), reason };
 };
-
-const CONTINUATION = "continuation";
 
 // A new item document before it has content. Shared by createItem and the v2
 // generation reservation, which writes the shell inside its transaction.
@@ -78,12 +76,12 @@ export function newItemDoc({ auth, id, lang, name, mark, help, isPublic, client,
 // The Copy menu's copy of `sourceItemId`, if that item is a survey response: a fresh copy
 // (respondent-copy.ts), or a refusal. Null only once the item is established to be ordinary, which
 // is then copied as before. Decided from the caller's own item: its label, and its canonical
-// task. A source that isn't available (missing, hidden, not the caller's to see) is refused, never
+// task. A source that isn't available (missing, not the caller's to see) is refused, never
 // taken as ordinary. A copy must carry the task the menu saw (`taskId`); none, or another, is
 // refused, as is a survey response with no program.
 async function copyIfSurveyResponse({ auth, sourceItemId, taskId, name }: { auth: AuthArg; sourceItemId: string; taskId?: string; name?: string }) {
   const source = (await db().doc(`users/${auth.uid}/items/${sourceItemId}`).get()).data();
-  if (!source || isHiddenDestination(source) || !isItemVisibleToFreePlan(source, auth, { byId: true })) throw new NotFoundError("Item not found");
+  if (!source || !isItemVisibleToFreePlan(source, auth, { byId: true })) throw new NotFoundError("Item not found");
   let survey: boolean;
   if (typeof source.taskId === "string" && source.taskId) {
     try {
@@ -388,10 +386,6 @@ export async function updateItem({
       if (isExpiredForFreePlan(itemData, auth)) throw buildItemExpiredError();
       throw new Error("Item not found");
     }
-    // An item in a continuation (continuation-locks.ts) takes no change but a completed
-    // source's archive state; refused here, before anything else is done for the update.
-    const requested = Object.fromEntries(Object.entries({ name, taskId, mark, help, isPublic, client, upstreamLangs, lang }).filter(([, v]) => v !== undefined));
-    if (continuationOf(itemData)) await assertMetadataWriteAllowed(itemData, requested, ref => ref.get().then(snap => snap.data()));
     // This is a mutation on an existing item, so the item's workspace wins over
     // whatever ephemeral session the request arrived on.
     adoptWorkspace(auth, itemData);
@@ -526,8 +520,7 @@ export async function updateItem({
     if (taskIdChanged) {
       updates.updated = Date.now();
     }
-    // A locked item (only a completed source's archive gets this far) keeps its expiry.
-    if (auth.freePlan && !continuationOf(itemData)) {
+    if (auth.freePlan) {
       const ttlBase = updates.updated || itemData.updated || Date.now();
       updates.expiresAt = ttlBase + freePlanItemTtlMs();
     }
@@ -542,7 +535,6 @@ export async function updateItem({
       await db().runTransaction(async (tx) => {
         const fresh = (await tx.get(itemRef)).data();
         assertNoActiveGeneration(fresh);
-        assertNotContinuing(fresh);
         // A respondent-bound program carries the item's session, as this transaction reads
         // it (respondent-session.ts); a refusal writes nothing.
         if (respondentSessionsEnabled()) {
@@ -557,10 +549,9 @@ export async function updateItem({
           });
         }
       });
-    } else if (continuationOf(itemData) || (respondentSessionsEnabled() && isRespondentBound(itemData.lang))) {
-      // A respondent-bound item could be locked by a continuation's C1 since it was read:
-      // the update lands only on the version checked, else it is refused unchanged.
-      await assertMetadataWriteAllowed(itemData, updates, ref => ref.get().then(snap => snap.data()));
+    } else if (respondentSessionsEnabled() && isRespondentBound(itemData.lang)) {
+      // A respondent-bound item's update lands only on the version checked, else it is
+      // refused unchanged.
       try {
         await itemRef.update(updates, { lastUpdateTime: itemDoc.updateTime });
       } catch (err: any) {
@@ -697,7 +688,7 @@ const unknownVersion = (itemId: string, version: string) =>
  * Its own write path, not updateItem's: a restore makes no external write — no
  * connection intent, effect or write-through — and every restore, including one
  * to the current version (clearing a failed generation), commits in one
- * transaction fenced against generation and continuation like a content write.
+ * transaction fenced against generation like a content write.
  *
  * `trusted.externalWrites` must be false: a caller that wants a restore to write
  * through a connection has to add that deliberately.
@@ -770,7 +761,6 @@ export async function restoreItemVersion({ auth, itemId, version, client }: {
       throw new NotFoundError(`Item not found: ${itemId}`);
     }
     assertNoActiveGeneration(fresh);
-    assertNotContinuing(fresh);
     const previous: string | null = typeof fresh.taskId === "string" && fresh.taskId ? fresh.taskId : null;
     const sameVersion = previous === version;
     // All reads before any write. When the target is the current version the two
@@ -839,14 +829,8 @@ export async function countItems({ auth, langs }: { auth: AuthArg; langs: string
     if (auth.freePlan) {
       query = query.where("sessionNamespace", "==", auth.sessionNamespace);
     }
-    // The listed items: not archived, and not a destination hidden by its continuation
-    // (continuation-locks.ts), as getItems and listItemSummaries list them. Equality filters
-    // only. Only the item list's counts use this; billing and quotas count elsewhere.
-    const destinations = query.where(HIDDEN_STATE_PATH, "in", [...HIDDEN_DESTINATION_STATES]);
-    const [all, archived, hiddenDestinations, archivedDestinations] = await Promise.all([
-      count(query), count(query.where("mark", "==", 5)), count(destinations), count(destinations.where("mark", "==", 5)),
-    ]);
-    return { lang, count: all - archived - hiddenDestinations + archivedDestinations };
+    const [all, hidden] = await Promise.all([count(query), count(query.where("mark", "==", 5))]);
+    return { lang, count: all - hidden };
   }));
 }
 
@@ -862,21 +846,18 @@ export async function getItemNames({ auth, lang, mark }: { auth: AuthArg; lang: 
   if (auth.freePlan) {
     query = query.where("sessionNamespace", "==", auth.sessionNamespace);
   }
-  const snap = await query.select("name", CONTINUATION).get();
-  return snap.docs
-    .filter(doc => !isHiddenDestination(doc.data()))
-    .map(doc => doc.get("name")).filter(name => typeof name === "string" && name !== "");
+  const snap = await query.select("name").get();
+  return snap.docs.map(doc => doc.get("name")).filter(name => typeof name === "string" && name !== "");
 }
 
 // A lazy re-post's commit (getItem, getItems): the task posted under the reader's uid is
 // written only onto the item as it was read: still without a task, at the same content
-// revision, and not in a continuation. A read that lost a race to another write (another
-// read's re-post, a save, a continuation's lock) writes nothing and answers with the item's
-// current taskId.
+// revision. A read that lost a race to another write (another read's re-post, a save) writes
+// nothing and answers with the item's current taskId.
 export async function commitRepostedTask(ref: FirebaseFirestore.DocumentReference, read: any, taskId: string): Promise<{ written: boolean; taskId: string | null }> {
   return db().runTransaction(async (tx) => {
     const fresh = (await tx.get(ref)).data();
-    if (!fresh || fresh.taskId || continuationOf(fresh) || (fresh.contentRevision ?? 0) !== (read?.contentRevision ?? 0)) {
+    if (!fresh || fresh.taskId || (fresh.contentRevision ?? 0) !== (read?.contentRevision ?? 0)) {
       return { written: false, taskId: fresh?.taskId ?? null };
     }
     tx.update(ref, { taskId, ...nextContentRevision() });
@@ -927,8 +908,6 @@ export async function getItems({ auth, lang, mark, client }) {
     // avoids an N-item network waterfall. Order is restored by the sort below.
     const settled = await Promise.all(docs.map(async (doc) => {
       const data = doc.data();
-      // A destination hidden by its continuation isn't listed, and nothing is done for it.
-      if (isHiddenDestination(data)) return null;
       // Listing path — stays session-gated (no byId): a session must not enumerate
       // another session's items. `now` moves to the 4th arg after the new `opts`.
       if (!isItemVisibleToFreePlan(data, auth, {}, now)) return null;
@@ -936,8 +915,7 @@ export async function getItems({ auth, lang, mark, client }) {
       let taskId = data.taskId;
 
       // If item doesn't have a taskId (e.g., shared item), post the task to create one
-      // Not while the item is in a continuation (see getItem).
-      if (!taskId && data.code && !continuationOf(data)) {
+      if (!taskId && data.code) {
         try {
           const taskData = await postTask({
             auth,
@@ -1055,12 +1033,11 @@ export async function getItemClientTags({ auth, lang }) {
     if (auth.freePlan) {
       query = query.where("sessionNamespace", "==", auth.sessionNamespace);
     }
-    const snapshot = await query.select("client", "expiresAt", CONTINUATION).get();
+    const snapshot = await query.select("client", "expiresAt").get();
     const now = Date.now();
     const tags = new Set<string>();
     for (const doc of snapshot.docs) {
       const data = doc.data();
-      if (isHiddenDestination(data)) continue;
       if (auth.freePlan && typeof data.expiresAt === "number" && data.expiresAt <= now) continue;
       // Items with no client field are considered 'console'.
       tags.add(data.client ?? 'console');
@@ -1093,11 +1070,6 @@ export async function getItem({ auth, id, includeSpec = false, connectionFields 
     }
 
     const data = itemDoc.data();
-    // A destination hidden by its continuation reads as not found, before anything else is
-    // done for the read (no re-post, no version record).
-    if (isHiddenDestination(data)) {
-      return null;
-    }
     // By-id read: the item id is the capability (mirrors the public form page), so a
     // stateless MCP client can retrieve an item it created under a prior session.
     if (!isItemVisibleToFreePlan(data, auth, { byId: true })) {
@@ -1110,8 +1082,7 @@ export async function getItem({ auth, id, includeSpec = false, connectionFields 
     // If the item has no taskId (e.g., copied via shareItem or claim flow),
     // post the task under the current uid to bind it. Mirrors the guard in
     // getItems().
-    // Not while the item is in a continuation: a destination is posted once it is unlocked.
-    if (!taskId && data.code && !continuationOf(data)) {
+    if (!taskId && data.code) {
       try {
         const taskData = await postTask({
           auth,
@@ -1209,8 +1180,7 @@ export async function shareItem({ auth, itemId, targetUserId }) {
     const itemRef = db().doc(`users/${auth.uid}/items/${itemId}`);
     const itemDoc = await itemRef.get();
 
-    // A destination hidden by its continuation is not found here either.
-    if (!itemDoc.exists || isHiddenDestination(itemDoc.data())) {
+    if (!itemDoc.exists) {
       return {
         success: false,
         message: "Item not found",
@@ -1351,12 +1321,12 @@ export async function listItemSummaries({ auth, lang, offset = 0, limit = 25, no
   const snap = await query.select(
     "name", "lang", "mark", "taskId", "created", "updated", "generationStatus", "generationError", "generationFailure",
     "generationStartedAt", "generationDeadlineAt", "generationChars", "generation", "lastWrite",
-    "sessionNamespace", "expiresAt", "freePlan", CONTINUATION,
+    "sessionNamespace", "expiresAt", "freePlan",
   ).get();
   // Hidden destinations are left out before paging, so they take no slot and no count.
   const rows = snap.docs
     .map(d => ({ id: d.id, ...d.data() } as any))
-    .filter(d => d.mark !== 5 && !isHiddenDestination(d) && isItemVisibleToFreePlan(d, auth, {}, now))
+    .filter(d => d.mark !== 5 && isItemVisibleToFreePlan(d, auth, {}, now))
     .sort((a, b) => (Number(b.updated || b.created) || 0) - (Number(a.updated || a.created) || 0));
   return {
     total: rows.length,

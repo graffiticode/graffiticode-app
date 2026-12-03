@@ -35,27 +35,19 @@ const SHARE_ITEM = `mutation($i:String!,$t:String!){ shareItem(itemId:$i, target
 const SHARE_CONNECTION = `mutation($c:String!,$e:String,$a:String,$p:[PermissionInput!]!){ shareConnection(connectionId:$c, email:$e, accountId:$a, permissions:$p) }`;
 const CREATE_CONNECTION = `mutation{ createConnection(backend:"learnosity", label:"x", key:"k", secret:"s"){ connectionId } }`;
 const CLAIM = `mutation($t:String!){ claimFreePlanSession(token:$t){ transferred } }`;
-const CLAIM_RESPONSES = `mutation($t:String!,$a:String!){ claimSurveyResponses(token:$t, actionId:$a){ status } }`;
-const TRANSFER = `mutation($i:String!,$r:String!,$a:String!){ transferSurveyResponse(itemId:$i, recipientId:$r, actionId:$a){ status } }`;
 
 test("a free-plan caller is refused connections and sharing as core refuses them: permission, no recovery", async () => {
   assert.deepEqual(await refusal(RETRY_WRITE, { id: "item-x" }, freePlan),
     { message: "Connections require a full account.", extensions: fields("forbidden", "permission") });
   assert.deepEqual(await refusal(SHARE_ITEM, { i: "item-x", t: OWNER }, freePlan),
     { message: "Sharing requires a full account.", extensions: fields("forbidden", "permission") });
-  assert.deepEqual(await refusal(TRANSFER, { i: "item-x", r: OWNER, a: "act-1" }, freePlan),
-    { message: "Transfers require a full account.", extensions: fields("forbidden", "permission") });
   assert.deepEqual(await refusal(CLAIM, { t: "x" }, freePlan),
-    { message: "Claim requires a real account, not a free-plan session.", extensions: fields("forbidden", "permission") });
-  assert.deepEqual(await refusal(CLAIM_RESPONSES, { t: "x", a: "act-1" }, freePlan),
     { message: "Claim requires a real account, not a free-plan session.", extensions: fields("forbidden", "permission") });
 });
 
 test("a missing credential says to sign in: authentication, reauthenticate", async () => {
   const signIn = fields("unauthenticated", "authentication", { action: "reauthenticate", operation: null });
   assert.deepEqual(await refusal(CLAIM, { t: "x" }, null), { message: "Authentication required.", extensions: signIn });
-  assert.deepEqual(await refusal(CLAIM_RESPONSES, { t: "x", a: "act-1" }, null), { message: "Authentication required.", extensions: signIn });
-  assert.deepEqual(await refusal(TRANSFER, { i: "item-x", r: OWNER, a: "act-1" }, null), { message: "Authentication required.", extensions: signIn });
 });
 
 test("an invalid claim link is refused: permission, no recovery", async () => {
@@ -68,7 +60,6 @@ test("arguments that can't be used as given: malformed, no recovery", async () =
   const bad = fields("invalid_input", "malformed");
   const id40 = "An account ID is 40 hexadecimal characters, with or without 0x.";
   assert.deepEqual(await refusal(SHARE_ITEM, { i: "item-x", t: "nope" }, alice), { message: id40, extensions: bad });
-  assert.deepEqual(await refusal(TRANSFER, { i: "item-x", r: "nope", a: "act-1" }, alice), { message: id40, extensions: bad });
   assert.deepEqual(await refusal(SHARE_CONNECTION, { c: "conn-1", a: "nope", p: [{ lang: "0176", fn: "save" }] }, alice), { message: id40, extensions: bad });
   assert.deepEqual(await refusal(SHARE_CONNECTION, { c: "conn-1", p: [{ lang: "0176", fn: "save" }] }, alice),
     { message: "Enter an email address or an account ID.", extensions: bad });

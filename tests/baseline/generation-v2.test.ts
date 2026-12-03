@@ -217,7 +217,8 @@ test("an act-as refusal fails the job, retryably, without generating", async () 
   assert.equal(j.dispatch.failure.code, "credentials_refused");
   assert.equal(j.dispatch.failure.retryable, true);
   assert.equal((await item(g.itemId)).generationStatus, "failed");
-  assert.deepEqual((await item(g.itemId)).generationFailure, { code: "credentials_refused", retryable: true, message: "This generation's authorization was refused. Try again.", recovery: { action: "none", operation: null } });
+  // Step 4d: the canonical reason (graffiticode#526) beside the unchanged code, message and retryable.
+  assert.deepEqual((await item(g.itemId)).generationFailure, { code: "credentials_refused", retryable: true, message: "This generation's authorization was refused. Try again.", recovery: { action: "none", operation: null }, reason: "credentials-refused" });
   assert.equal(h.llmRequests.length, 0, "nothing generated without credentials");
 });
 

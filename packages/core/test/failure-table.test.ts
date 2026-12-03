@@ -38,7 +38,7 @@ test("every registered reason is a reason the app accepts", () => {
 });
 
 test("the app reproduces every shared fixture's reason, category and recovery", () => {
-  assert.ok(FIXTURES.cases.length >= 33);
+  assert.ok(FIXTURES.cases.length >= 37);
   for (const { name, error, options, expected } of FIXTURES.cases) {
     const { requestRef: _ref, ...decided } = options ?? {};
     assert.deepEqual(publicFieldsOf(error, decided), {
@@ -96,8 +96,16 @@ test("generation codes: explicit aliases to registered reasons; codes without on
   }
   // A code that is itself a registered reason is its own reason.
   assert.equal(generationReasonOf("compile-response-lost"), "compile-response-lost");
-  assert.equal(generationReasonOf("respondent-credential-missing"), "respondent-credential-missing");
+  assert.equal(generationReasonOf("not-granted"), "not-granted");
+  // C4's respondent reasons left common with its retirement (graffiticode
+  // fdd9b9a4): a respondent refusal's code now carries no canonical reason.
+  assert.equal(generationReasonOf("respondent-credential-missing"), null);
   assert.equal(generationReasonOf("not-a-reason"), null);
+  // graffiticode#526 registered the four codes that had none.
+  assert.deepEqual(
+    ["credentials_refused", "generation_failed", "compiler-output-invalid", "verification-failed"].map(generationReasonOf),
+    ["credentials-refused", "generation-failed", "compiler-output-invalid", "verification-failed"]);
+  assert.deepEqual(GENERATION_CODES_WITHOUT_REASON, []);
 });
 
 test("a generation failure keeps its public code, message and retryable, and carries its reason beside them", () => {
@@ -110,7 +118,11 @@ test("a generation failure keeps its public code, message and retryable, and car
   const lost = generationFailureOf({ code: "compile-response-lost", retryable: true, message: "lost", recovery: { action: "retry-same-key", operation: "read" } });
   assert.equal(lost.recovery.action, "none");
   assert.equal(lost.reason, "compile-response-lost");
-  assert.equal("reason" in generationFailureOf({ code: "generation_failed", retryable: false, message: "x" }), false);
+  // Public code, message and retryable unchanged; terminal: recovery none.
+  for (const [code, retryable, reason] of [["credentials_refused", true, "credentials-refused"], ["generation_failed", false, "generation-failed"], ["compiler-output-invalid", true, "compiler-output-invalid"], ["verification-failed", false, "verification-failed"]] as const) {
+    assert.deepEqual(generationFailureOf({ code, retryable, message: "m" }), { code, retryable, message: "m", recovery: { action: "none", operation: null }, reason });
+  }
+  assert.equal("reason" in generationFailureOf({ code: "an_app_code_with_no_reason", retryable: false, message: "x" }), false);
 });
 
 test("an older write record's Retry follows the shared table, not a flag of its own", () => {

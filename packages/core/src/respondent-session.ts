@@ -85,8 +85,6 @@ const MESSAGES: Record<string, string> = {
     "This survey response's program isn't one survey in the supported form, so a fresh copy can't be made from it. Nothing was copied.",
   "respondent-copy-not-applicable":
     "Fresh copies are only for survey responses; this item is copied as before. Nothing was copied here.",
-  "respondent-session-continuing":
-    "This survey response is being continued under another owner, or already was, so it can't be changed here. Nothing was saved.",
 };
 
 export const refusal = (reason: string) => new RespondentSessionRefused(reason, MESSAGES[reason] ?? reason);
@@ -266,24 +264,16 @@ export const assertProgramSession = (code: unknown, session: string) => {
   if (sessions === null || sessions.length !== 1 || sessions[0] !== session) throw refusal("respondent-session-mismatch");
 };
 
-// Whether a write of a program is respondent-bound, from the item's label and the canonical
-// language of the program being written. They must agree, except on a new item, whose label
-// follows its first program. With the flag on, a write whose program language is unknown is
-// refused: it can't be shown not to be a survey response.
-export const governedWrite = ({ item, label, canonical }: { item: ItemLike; label: unknown; canonical: unknown }): boolean => {
-  if (!respondentSessionsEnabled()) return false;
-  if (canonical === undefined || canonical === null || canonical === "") throw refusal("respondent-session-program-unavailable");
-  const byLabel = isRespondentBound(label) || hasSession(item);
-  const byTask = isRespondentBound(canonical);
-  if (byLabel !== byTask && !isNew(item)) throw refusal("respondent-session-language-mismatch");
-  return byTask;
-};
-
 // At commit, inside the write's transaction, with the item as that transaction read it.
 // Decides the session again from that read and checks the program being written against it.
 // `evidence` is the canonical task the plan was demonstrated from: the item must still hold
 // that task. Returns the fields to add to the write: the session, when this write establishes
 // it. Not respondent-bound: nothing to add.
+//
+// Whether the write is respondent-bound comes from the item's label and the canonical language
+// of the program being written. They must agree, except on a new item, whose label follows its
+// first program. With the flag on, a write whose program language is unknown is refused: it
+// can't be shown not to be a survey response.
 export const commitGuard = ({ item, itemId, label, canonical, code, expected, evidence = null }: {
   item: ItemLike;
   itemId: string;
@@ -293,7 +283,12 @@ export const commitGuard = ({ item, itemId, label, canonical, code, expected, ev
   expected?: string | null;
   evidence?: TaskHead | null;
 }): Record<string, string> => {
-  if (!governedWrite({ item, label, canonical })) return {};
+  if (!respondentSessionsEnabled()) return {};
+  if (canonical === undefined || canonical === null || canonical === "") throw refusal("respondent-session-program-unavailable");
+  const byLabel = isRespondentBound(label) || hasSession(item);
+  const byTask = isRespondentBound(canonical);
+  if (byLabel !== byTask && !isNew(item)) throw refusal("respondent-session-language-mismatch");
+  if (!byTask) return {};
   const plan = planSession(item, itemId, evidence);
   if (expected !== undefined && expected !== null && expected !== plan.session) throw refusal("respondent-session-changed");
   assertProgramSession(code, plan.session);

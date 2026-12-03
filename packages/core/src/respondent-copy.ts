@@ -41,7 +41,6 @@ import { newItemDoc } from "./items.js";
 import {
   RESPONDENT_SESSION_FIELD, RespondentSessionRefused, isRespondentBound, refusal, respondentSessionsEnabled, surveyForm, taskHead,
 } from "./respondent-session.js";
-import { isHiddenDestination } from "./continuation-locks.js";
 import type { AuthArg } from "./types.js";
 
 const bare = (lang: unknown) => String(lang ?? "").replace(/^L/i, "").padStart(4, "0");
@@ -95,7 +94,7 @@ async function readSource(auth: AuthArg, itemId: string) {
   if (!respondentSessionsEnabled()) throw refusal("respondent-copy-not-applicable");
   const snap = await db().doc(`users/${auth.uid}/items/${itemId}`).get();
   const data = snap.data();
-  if (!data || isHiddenDestination(data) || !isItemVisibleToFreePlan(data, auth, { byId: true })) throw new NotFoundError("Item not found");
+  if (!data || !isItemVisibleToFreePlan(data, auth, { byId: true })) throw new NotFoundError("Item not found");
   return data;
 }
 
