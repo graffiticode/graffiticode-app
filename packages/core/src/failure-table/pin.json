@@ -1,0 +1,14 @@
+{
+  "repository": "graffiticode/graffiticode",
+  "commit": "8511396a8cc0a3d3b49da297eebd2b313de52839",
+  "files": {
+    "failures.json": {
+      "path": "languages/l0000/crates/core/src/failures.json",
+      "sha256": "4c36ee528e1b8e6b18674ce3b3d8446d95a007d5adfbd3e86d9b15734703d18d"
+    },
+    "public-errors.json": {
+      "path": "packages/common/fixtures/public-errors.json",
+      "sha256": "8ec6eae7beba5d8240652106e9fad4df602b61d2b3311d5ffceb06e915596968"
+    }
+  }
+}

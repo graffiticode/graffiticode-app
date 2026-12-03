@@ -12,6 +12,7 @@ import { getTask, readItemDataOrFail } from "@graffiticode-app/core/tasks";
 import { getTaskVersions } from "@graffiticode-app/core/versions";
 import { jobFailure, retryGeneration } from "@graffiticode-app/core/generation-jobs";
 import { reconcileTarget } from "@graffiticode-app/core/lib/write-errors";
+import { generationReasonOf } from "@graffiticode-app/core/lib/generation-reasons";
 import { callerFor, workspaceHandleIfMoved, type Caller } from "../auth.js";
 import { fromCoreError } from "../errors.js";
 import { ApiProblem, notFound } from "../problems.js";
@@ -61,6 +62,8 @@ async function representation(g: any, caller: Caller, extra: Record<string, unkn
       message: g.generationError || failure?.message || "Generation failed",
       code: failure?.code ?? null,
       retryable: failure?.retryable ?? false,
+      // Step 4d: the registered reason the code means, beside it.
+      reason: generationReasonOf(failure?.code),
     };
   }
   if (status === "ready") {

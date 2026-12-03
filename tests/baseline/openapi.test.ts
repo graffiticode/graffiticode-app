@@ -227,7 +227,8 @@ test("retry: a retryable failure starts again; anything else is a 409", async ()
   await h.db.doc(`generation-jobs/${generationId}`).update({ "dispatch.state": "failed", "dispatch.failure": { code: "deadline_exceeded", retryable: true, message: "late" } });
   await h.db.doc(`users/alice/items/${item.id}`).update({ "generation.state": "failed", generationStatus: "failed", generationError: "late", taskId: null, code: null, billed: false });
   const failed = await conforms(await call("GET", `/items/${item.id}`, alice), "get_item");
-  assert.deepEqual(failed.error, { message: "late", code: "deadline_exceeded", retryable: true });
+  // Step 4d: the registered reason its code means, beside the unchanged code.
+  assert.deepEqual(failed.error, { message: "late", code: "deadline_exceeded", retryable: true, reason: "deadline-exceeded" });
   const res = await call("POST", `/items/${item.id}/retry`, alice);
   const retried = await conforms(res, "retry_item");
   assert.equal(retried.status, "generating", JSON.stringify(retried));

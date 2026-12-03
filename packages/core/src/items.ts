@@ -1,4 +1,6 @@
 // Moved from pages/api/resolvers.ts (Phase 1: untangle inside the console).
+import { isRegisteredReason } from "./lib/failure-table.js";
+import { generationReasonOf } from "./lib/generation-reasons.js";
 import admin from "firebase-admin";
 import { getApiTask } from "./lib/api.js";
 import { generateCodeForRequest } from "./lib/code-generation/generate-for-request.js";
@@ -36,12 +38,15 @@ import { recoveryOf } from "./lib/public-error.js";
 
 // An item's structured generation failure (error handling 3a), as stored by
 // generation-jobs.ts, checked field by field. Older items, which have only
-// generationError, read as null.
+// generationError, read as null. `reason` (step 4d) is the registered reason
+// its code means: as stored when it is registered, else from the code, so a
+// failure stored before 4d reads the same (lib/generation-reasons.ts).
 const storedGenerationFailure = (value: unknown) => {
   if (!value || typeof value !== "object") return null;
-  const v = value as { code?: unknown; retryable?: unknown; message?: unknown; recovery?: unknown };
+  const v = value as { code?: unknown; retryable?: unknown; message?: unknown; recovery?: unknown; reason?: unknown };
   if (typeof v.code !== "string" || typeof v.retryable !== "boolean") return null;
-  return { code: v.code, retryable: v.retryable, message: typeof v.message === "string" ? v.message : null, recovery: recoveryOf(v.recovery) };
+  const reason = isRegisteredReason(v.reason) ? v.reason : generationReasonOf(v.code);
+  return { code: v.code, retryable: v.retryable, message: typeof v.message === "string" ? v.message : null, recovery: recoveryOf(v.recovery), reason };
 };
 
 const CONTINUATION = "continuation";

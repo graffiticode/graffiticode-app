@@ -183,7 +183,9 @@ test("a job past its deadline fails durably, whoever touches it", async () => {
   assert.equal(it.generation.state, "failed");
   // Error handling 3a: the structured failure beside generationError, which is unchanged.
   assert.equal(it.generationError, "Generation did not finish in time. Try again.");
-  assert.deepEqual(it.generationFailure, { code: "deadline_exceeded", retryable: true, message: "Generation did not finish in time. Try again.", recovery: { action: "none", operation: null } });
+  // Step 4d: the item's failure carries its canonical reason beside the code;
+  // the job's own record (above) is unchanged.
+  assert.deepEqual(it.generationFailure, { code: "deadline_exceeded", retryable: true, message: "Generation did not finish in time. Try again.", recovery: { action: "none", operation: null }, reason: "deadline-exceeded" });
   assert.ok(await doc(`funnel-events/${generationId}:item_generation_failed`));
 });
 

@@ -881,6 +881,7 @@ components:
         message: { type: string }
         code: { type: [string, "null"] }
         retryable: { type: boolean, description: "True when `POST /items/{id}/retry` can start it again." }
+        reason: { type: [string, "null"], description: "The registered failure reason the code means, or null when it has none. It decides nothing: `retryable` does." }
 
     LastWrite:
       type: object
