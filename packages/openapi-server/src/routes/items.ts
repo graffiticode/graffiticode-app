@@ -11,7 +11,7 @@ import { getItem, listItemSummaries, updateItem } from "@graffiticode-app/core/i
 import { getTask, readItemDataOrFail } from "@graffiticode-app/core/tasks";
 import { getTaskVersions } from "@graffiticode-app/core/versions";
 import { jobFailure, retryGeneration } from "@graffiticode-app/core/generation-jobs";
-import { reconcileTarget } from "@graffiticode-app/core/lib/write-errors";
+import { itemWriteFields, reconcileTarget } from "@graffiticode-app/core/lib/write-errors";
 import { callerFor, workspaceHandleIfMoved, type Caller } from "../auth.js";
 import { fromCoreError } from "../errors.js";
 import { ApiProblem, notFound } from "../problems.js";
@@ -71,7 +71,8 @@ async function representation(g: any, caller: Caller, extra: Record<string, unkn
     }
   }
   const w = g.lastWrite;
-  if (w?.taskId) {
+  const fields = itemWriteFields(w);
+  if (w?.taskId && fields) {
     item.last_write = {
       task_id: w.taskId,
       connection_id: w.connectionId ?? null,
@@ -81,6 +82,12 @@ async function representation(g: any, caller: Caller, extra: Record<string, unkn
       confirmed: w.confirmed ?? null,
       checkable: Boolean(reconcileTarget(w)),
       reconcile: w.reconcile ? { verdict: w.reconcile.verdict, text: w.reconcile.text, at: iso(w.reconcile.at) } : null,
+      // As GraphQL's ItemWrite reports them (itemWriteFields): a failed
+      // write's reason and recovery (3a) and recorded outcome (4b), each
+      // only when of its shape; null otherwise.
+      reason: fields.reason,
+      recovery: fields.recovery,
+      outcome: fields.outcome,
     };
   }
   return { ...item, ...extra };

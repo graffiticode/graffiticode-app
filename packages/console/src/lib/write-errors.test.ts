@@ -289,3 +289,36 @@ test("a structured record is checkable when its recovery is to reconcile, or to 
   assert.equal(isCheckableWrite({ status: "failed", message: "Error: Item bank save partial: items" }), true);
   assert.equal(reconcileTarget({ status: "failed", message: "Error: lost", recovery: recovery("reconcile"), connectionId: "c1", idempotencyKey: "k1" } as any)?.idempotencyKey, "k1");
 });
+
+// Error handling step 4b: the command's recorded outcome decides, not the
+// message's wording; only a record without a valid outcome is read from it.
+test("a recorded outcome tells partial from pending, whatever the message says", () => {
+  const rx = recovery("read-existing");
+  const partial = describeWriteProblem({ status: "failed", message: "Error: the save stopped part way", recovery: rx, outcome: "partial" }, "Graffiticode");
+  assert.match(partial!.text, /Only part of this save/);
+  assert.equal(partial!.retryable, false);
+  const pending = describeWriteProblem({ status: "failed", message: "Error: the command is partial", recovery: rx, outcome: "pending" }, "Graffiticode");
+  assert.match(pending!.text, /hasn't finished yet/);
+  assert.equal(isCheckableWrite({ status: "failed", message: "Error: the save stopped part way", recovery: rx, outcome: "partial" }), true);
+  assert.equal(isCheckableWrite({ status: "failed", message: "Error: the command is partial", recovery: rx, outcome: "pending" }), false);
+  // Uncertain is checkable by its outcome, even with a recovery that wouldn't say so.
+  assert.equal(isCheckableWrite({ status: "failed", message: "Error: lost", recovery: rx, outcome: "uncertain" }), true);
+  assert.match(describeWriteProblem({ status: "failed", message: "Error: lost", recovery: rx, outcome: "uncertain" }, "Graffiticode")!.text, /uncertain/);
+});
+
+test("a failed outcome is explained by its reason, never by the message's wording", () => {
+  const problem = describeWriteProblem({ status: "failed", message: "Error: the command is partial (not-granted)", reason: "not-granted", recovery: recovery("read-existing"), outcome: "failed" }, "Graffiticode");
+  assert.doesNotMatch(problem!.text, /Only part of this save/);
+  assert.match(problem!.text, /access doesn't include saving/);
+  assert.equal(isCheckableWrite({ status: "failed", message: "Error: the command is partial", recovery: recovery("read-existing"), outcome: "failed" }), false);
+});
+
+test("an outcome not of the set is ignored: the record reads as one without", () => {
+  const write = { status: "failed", message: "Error: the command is partial", recovery: recovery("read-existing"), outcome: "exploded" };
+  assert.match(describeWriteProblem(write, "Graffiticode")!.text, /Only part of this save/);
+  assert.equal(isCheckableWrite(write), true);
+  assert.equal(itemWriteFields({ ...write, taskId: "t", at: 1 })!.outcome, null);
+  assert.equal(itemWriteFields({ ...write, taskId: "t", at: 1, outcome: "partial" })!.outcome, "partial");
+  // A success never carries one, whatever an older record kept.
+  assert.equal(itemWriteFields({ status: "ok", taskId: "t", at: 1, outcome: "partial" } as any)!.outcome, null);
+});
