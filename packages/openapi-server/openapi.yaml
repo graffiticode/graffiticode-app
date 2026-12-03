@@ -900,6 +900,22 @@ components:
             verdict: { type: string }
             text: { type: string }
             at: { type: string, format: date-time }
+        reason:
+          type: [string, "null"]
+          description: Why a failed write failed, as the api reported it (a registered reason). Null for successes, skips and older records.
+        recovery:
+          type: [object, "null"]
+          description: What may safely be done next for a failed write. Null for successes, skips and older records.
+          required: [action]
+          properties:
+            action:
+              type: string
+              enum: [retry-same-key, read-existing, reauthenticate, change-connection, edit-source, supply-input, reconcile, repair, none]
+            operation: { type: [string, "null"] }
+        outcome:
+          type: [string, "null"]
+          enum: [completed, partial, uncertain, failed, pending, null]
+          description: The write's recorded command outcome, on a failed write that ran a command. It, not `message`, tells a partial write from one still running. Null otherwise.
 
     Item:
       type: object

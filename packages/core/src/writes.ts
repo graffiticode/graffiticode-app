@@ -10,7 +10,7 @@ import { db } from "./db.js";
 import { getItem } from "./items.js";
 import type { AuthArg } from "./types.js";
 import { requireFullAccount } from "./errors.js";
-import { firstPublicFailure, isReason, publicFailureOf, recoveryOf, type PublicFailure, type Recovery } from "./lib/public-error.js";
+import { firstPublicFailure, isReason, outcomeOf, publicFailureOf, recoveryOf, type CommandOutcome, type PublicFailure, type Recovery } from "./lib/public-error.js";
 
 export type LastWrite = {
   taskId: string;
@@ -32,6 +32,11 @@ export type LastWrite = {
   // failed writes only; older records have neither, and `message` stays.
   reason?: string;
   recovery?: Recovery;
+  // Error handling step 4b: the command's recorded outcome (Policy's status),
+  // when the api reported one for this write. It, not the message, tells a
+  // partial save from a pending one. Failed writes only; older records and
+  // writes that ran no command (a legacy compile) have none.
+  outcome?: CommandOutcome;
 };
 
 // A stored message is display text, not a log: keep the item doc small.
@@ -115,8 +120,8 @@ export async function performWrite({ auth, itemId, taskId, connectionId, idempot
   connectionId: string;
   idempotencyKey: string;
 }): Promise<LastWrite> {
-  const { message, reason, recovery } = await sendWriteOutcome({ token: auth.token, taskId, connectionId, idempotencyKey });
-  return recordLastWrite({ auth, itemId, taskId, connectionId, message, idempotencyKey, reason, recovery });
+  const { message, reason, recovery, outcome } = await sendWriteOutcome({ token: auth.token, taskId, connectionId, idempotencyKey });
+  return recordLastWrite({ auth, itemId, taskId, connectionId, message, idempotencyKey, reason, recovery, outcome });
 }
 
 // Refusals of POST /command that mean "this isn't a command": a chain with no
@@ -170,7 +175,9 @@ export async function sendWrite(args: {
 // error body, a command's `failure` (or, still pending after the polls, its
 // `pendingReason`), or a compile's first diagnostic that carries them. A
 // transport failure reports neither.
-export type WriteOutcome = { message: string | null } & PublicFailure;
+// `outcome` is the command's recorded outcome when the api reported one: a
+// command's answer, or a bridged compile's `command.outcome`.
+export type WriteOutcome = { message: string | null; outcome?: CommandOutcome } & PublicFailure;
 export async function sendWriteOutcome({ token, taskId, connectionId, idempotencyKey }: {
   token: string;
   taskId: string;
@@ -198,8 +205,13 @@ export async function sendWriteOutcome({ token, taskId, connectionId, idempotenc
     }
     const message = commandMessage(answer ?? { outcome: "uncertain" });
     if (message === null) return { message };
+    const outcome = outcomeOf(answer?.outcome);
     // A refused admission names only its reason, as before 2f.
-    return { message, ...firstPublicFailure([answer?.failure, answer?.pendingReason, isReason(answer?.reason) ? { reason: answer.reason } : null]) };
+    return {
+      message,
+      ...firstPublicFailure([answer?.failure, answer?.pendingReason, isReason(answer?.reason) ? { reason: answer.reason } : null]),
+      ...(outcome ? { outcome } : {}),
+    };
   } catch (err) {
     return { message: `Write failed: ${err?.message ?? err}` };
   }
@@ -220,13 +232,17 @@ async function sendCompile({ token, taskId, connectionId, idempotencyKey }: {
   if (resp?.status !== "success" && errors.length === 0) {
     errors.push(resp?.error ?? `compile ${resp?.status ?? "failed"}`);
   }
-  return errors.length ? { message: errorMessages(errors), ...firstPublicFailure(errors) } : { message: null };
+  if (!errors.length) return { message: null };
+  // A compile the api ran as a command (the bridge) names the command's
+  // recorded outcome; a legacy compile names none.
+  const outcome = outcomeOf(resp?.data?.command?.outcome);
+  return { message: errorMessages(errors), ...firstPublicFailure(errors), ...(outcome ? { outcome } : {}) };
 }
 
 // A failed write keeps its reason and recovery when the api reported them in
 // their shape (checked again here: nothing else is stored). A success or a
 // skip has neither.
-export function buildLastWrite({ taskId, connectionId, message, status, idempotencyKey, reason, recovery, at = Date.now() }: {
+export function buildLastWrite({ taskId, connectionId, message, status, idempotencyKey, reason, recovery, outcome, at = Date.now() }: {
   taskId: string;
   connectionId: string | null;
   message: string | null;
@@ -234,10 +250,13 @@ export function buildLastWrite({ taskId, connectionId, message, status, idempote
   idempotencyKey?: string | null;
   reason?: string;
   recovery?: Recovery;
+  outcome?: unknown;
   at?: number;
 }): LastWrite {
   const resolved = status ?? (message === null ? "ok" : "failed");
   const checkedRecovery = resolved === "failed" ? recoveryOf(recovery) : null;
+  // Only a failure records an outcome, and only one of the shape.
+  const checkedOutcome = resolved === "failed" ? outcomeOf(outcome) : null;
   return {
     taskId,
     connectionId,
@@ -246,6 +265,7 @@ export function buildLastWrite({ taskId, connectionId, message, status, idempote
     ...(idempotencyKey ? { idempotencyKey } : {}),
     ...(resolved === "failed" && isReason(reason) ? { reason } : {}),
     ...(checkedRecovery ? { recovery: checkedRecovery } : {}),
+    ...(checkedOutcome ? { outcome: checkedOutcome } : {}),
     at,
   };
 }
@@ -264,7 +284,7 @@ export function applyLastWrite(prev: LastWrite | null | undefined, next: LastWri
 }
 
 // Stores the outcome on the item, by applyLastWrite's rules.
-export async function recordLastWrite({ auth, itemId, taskId, connectionId, message, status, idempotencyKey, reason, recovery }: {
+export async function recordLastWrite({ auth, itemId, taskId, connectionId, message, status, idempotencyKey, reason, recovery, outcome }: {
   auth: AuthArg;
   itemId: string;
   taskId: string;
@@ -274,8 +294,9 @@ export async function recordLastWrite({ auth, itemId, taskId, connectionId, mess
   idempotencyKey?: string;
   reason?: string;
   recovery?: Recovery;
+  outcome?: CommandOutcome;
 }): Promise<LastWrite> {
-  const lastWrite = buildLastWrite({ taskId, connectionId, message, status, idempotencyKey, reason, recovery });
+  const lastWrite = buildLastWrite({ taskId, connectionId, message, status, idempotencyKey, reason, recovery, outcome });
   if (lastWrite.status === "failed") {
     console.error("writeThroughCurrentConnection(): write failed for item", itemId, message);
   }
@@ -358,9 +379,9 @@ export async function reconcileItemWrite({ auth, id }: { auth: AuthArg; id: stri
     // A newer save since the check started: it decides, not this check.
     if (!now || now.idempotencyKey !== target.idempotencyKey || now.taskId !== write.taskId) return;
     const reconcile = { verdict: summary.verdict, text: summary.text, at: Date.now() };
-    // A confirmed save is a success: its failure's message, reason and
-    // recovery (error handling 3a) go with the failure.
-    const { message: _failure, reason: _reason, recovery: _recovery, ...rest } = now;
+    // A confirmed save is a success: its failure's message, reason, recovery
+    // (error handling 3a) and outcome (4b) go with the failure.
+    const { message: _failure, reason: _reason, recovery: _recovery, outcome: _outcome, ...rest } = now;
     tx.update(itemRef, {
       lastWrite: summary.verdict === "applied"
         ? { ...rest, status: "ok", confirmed: true, reconcile }

@@ -55,6 +55,16 @@ export const categoryForStatus = (status: number): FailureCategory => {
   return "unavailable";
 };
 
+// A command's recorded outcome, as Policy records it and the api reports it
+// (`outcome` on POST/GET /command, `command.outcome` in a bridged compile's
+// envelope): authoritative for what a write did (error handling step 4b).
+// Partial and pending both recover as read-existing; only the outcome tells
+// them apart. Anything else is no outcome at all.
+export const COMMAND_OUTCOMES = ["completed", "partial", "uncertain", "failed", "pending"] as const;
+export type CommandOutcome = typeof COMMAND_OUTCOMES[number];
+export const outcomeOf = (value: unknown): CommandOutcome | null =>
+  (typeof value === "string" && (COMMAND_OUTCOMES as readonly string[]).includes(value) ? value as CommandOutcome : null);
+
 // What a failure the api reported says, checked: its reason and recovery. From
 // an error body (`{ reason, recovery }`), a command's `failure` or
 // `pendingReason`, or a diagnostic. Each field only when it is of its shape.

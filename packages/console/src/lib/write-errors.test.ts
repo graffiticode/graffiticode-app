@@ -289,3 +289,103 @@ test("a structured record is checkable when its recovery is to reconcile, or to 
   assert.equal(isCheckableWrite({ status: "failed", message: "Error: Item bank save partial: items" }), true);
   assert.equal(reconcileTarget({ status: "failed", message: "Error: lost", recovery: recovery("reconcile"), connectionId: "c1", idempotencyKey: "k1" } as any)?.idempotencyKey, "k1");
 });
+
+// Error handling step 4b: the command's recorded outcome decides, not the
+// message's wording; only a record without a valid outcome is read from it.
+test("a recorded outcome tells partial from pending, whatever the message says", () => {
+  const rx = recovery("read-existing");
+  const partial = describeWriteProblem({ status: "failed", message: "Error: the save stopped part way", recovery: rx, outcome: "partial" }, "Graffiticode");
+  assert.match(partial!.text, /Only part of this save/);
+  assert.equal(partial!.retryable, false);
+  const pending = describeWriteProblem({ status: "failed", message: "Error: the command is partial", recovery: rx, outcome: "pending" }, "Graffiticode");
+  assert.match(pending!.text, /hasn't finished yet/);
+  assert.equal(isCheckableWrite({ status: "failed", message: "Error: the save stopped part way", recovery: rx, outcome: "partial" }), true);
+  assert.equal(isCheckableWrite({ status: "failed", message: "Error: the command is partial", recovery: rx, outcome: "pending" }), false);
+  // Uncertain is checkable by its outcome, even with a recovery that wouldn't say so.
+  assert.equal(isCheckableWrite({ status: "failed", message: "Error: lost", recovery: rx, outcome: "uncertain" }), true);
+  assert.match(describeWriteProblem({ status: "failed", message: "Error: lost", recovery: rx, outcome: "uncertain" }, "Graffiticode")!.text, /uncertain/);
+});
+
+test("a failed outcome is explained by its reason, never by the message's wording", () => {
+  const problem = describeWriteProblem({ status: "failed", message: "Error: the command is partial (not-granted)", reason: "not-granted", recovery: recovery("read-existing"), outcome: "failed" }, "Graffiticode");
+  assert.doesNotMatch(problem!.text, /Only part of this save/);
+  assert.match(problem!.text, /access doesn't include saving/);
+  assert.equal(isCheckableWrite({ status: "failed", message: "Error: the command is partial", recovery: recovery("read-existing"), outcome: "failed" }), false);
+});
+
+test("an outcome not of the set is ignored: the record reads as one without", () => {
+  const write = { status: "failed", message: "Error: the command is partial", recovery: recovery("read-existing"), outcome: "exploded" };
+  assert.match(describeWriteProblem(write, "Graffiticode")!.text, /Only part of this save/);
+  assert.equal(isCheckableWrite(write), true);
+  assert.equal(itemWriteFields({ ...write, taskId: "t", at: 1 })!.outcome, null);
+  assert.equal(itemWriteFields({ ...write, taskId: "t", at: 1, outcome: "partial" })!.outcome, "partial");
+  // A success never carries one, whatever an older record kept.
+  assert.equal(itemWriteFields({ status: "ok", taskId: "t", at: 1, outcome: "partial" } as any)!.outcome, null);
+});
+
+// Review of #169: a valid outcome decides even without a recovery, and the
+// message is then never read for what the item bank holds.
+test("each outcome decides without a recovery; failed never reads 'partial' from its message", () => {
+  const w = (outcome: string, message = "Error: the command is partial") => ({ status: "failed", message, outcome });
+  const text = (outcome: string, message?: string) => describeWriteProblem(w(outcome, message), "Graffiticode")!.text;
+  assert.match(text("partial", "Error: stopped part way"), /Only part of this save/);
+  assert.match(text("uncertain"), /uncertain/);
+  assert.match(text("pending"), /hasn't finished yet/);
+  // Failed: the message is shown as it is, never explained as partial, and not retryable.
+  const failedProblem = describeWriteProblem(w("failed"), "Graffiticode")!;
+  assert.doesNotMatch(failedProblem.text, /Only part of this save/);
+  assert.equal(failedProblem.text, "Error: the command is partial");
+  assert.equal(failedProblem.retryable, false);
+  // Failed with a reason we explain: the reason's wording.
+  assert.match(describeWriteProblem({ ...w("failed"), reason: "connection-disabled" }, "Graffiticode")!.text, /disabled/);
+  // Completed on a failed record (not expected from the api): no outcome guidance, no parse.
+  assert.doesNotMatch(text("completed"), /Only part of this save/);
+  // Checkability agrees with the explanation for every outcome.
+  assert.deepEqual(["partial", "uncertain", "pending", "failed", "completed"].map(o => isCheckableWrite(w(o))), [true, true, false, false, false]);
+});
+
+test("every lastWrite selection in the console's fetchers asks for outcome", async () => {
+  const { readFileSync } = await import("node:fs");
+  const source = readFileSync(new URL("../utils/swr/fetchers.ts", import.meta.url), "utf8");
+  const { LAST_WRITE_SELECTION } = await import("../utils/swr/fetchers");
+  assert.match(LAST_WRITE_SELECTION, /\boutcome\b/);
+  // No query spells its own lastWrite selection: each uses the shared one.
+  assert.equal((source.match(/lastWrite \{/g) ?? []).length, 1, "only LAST_WRITE_SELECTION selects lastWrite");
+  assert.ok((source.match(/\$\{LAST_WRITE_SELECTION\}/g) ?? []).length >= 4);
+});
+
+// Review of #169, round 2: every outcome with every recovery (and none). A
+// terminal outcome (failed, completed) is never retried with its spent key and
+// never worded as uncertain, partial or pending; the explanation and
+// checkability agree in every combination.
+test("each outcome decides over each recovery; terminal outcomes are never retried or worded as in progress", () => {
+  const RECOVERIES = ["retry-same-key", "reconcile", "read-existing", "none", null];
+  const IN_PROGRESS = /uncertain|Only part of this save|hasn't finished yet/;
+  for (const outcome of ["failed", "completed", "partial", "uncertain", "pending"]) {
+    for (const action of RECOVERIES) {
+      const write = { status: "failed", message: "Error: the command is partial and uncertain", reason: "policy-unavailable", outcome, ...(action ? { recovery: recovery(action, "write") } : {}) };
+      const problem = describeWriteProblem(write, "Graffiticode")!;
+      const checkable = isCheckableWrite(write);
+      const at = `${outcome} + ${action ?? "no recovery"}`;
+      if (outcome === "failed" || outcome === "completed") {
+        assert.equal(problem.retryable, false, at);
+        assert.doesNotMatch(problem.text, IN_PROGRESS, at);
+        assert.match(problem.text, /didn't respond in time/, `${at}: explained by its reason`);
+        assert.equal(checkable, false, at);
+        assert.equal(canRetryWrite(problem, { connectionId: "c1" }, "c1"), false, `${at}: no same-key Retry`);
+      } else {
+        assert.equal(problem.retryable, false, at);
+        assert.equal(checkable, outcome !== "pending", at);
+        assert.match(problem.text, { partial: /Only part of this save/, uncertain: /uncertain/, pending: /hasn't finished yet/ }[outcome]!, at);
+      }
+    }
+  }
+});
+
+test("a terminal outcome whose reason isn't one we explain shows its message as it is, never parsed", () => {
+  for (const action of ["retry-same-key", "reconcile", "read-existing", "none", null]) {
+    const write = { status: "failed", message: "Error: the command is partial", outcome: "failed", ...(action ? { recovery: recovery(action) } : {}) };
+    const problem = describeWriteProblem(write, "Graffiticode")!;
+    assert.deepEqual([problem.text, problem.retryable, isCheckableWrite(write)], ["Error: the command is partial", false, false], String(action));
+  }
+});

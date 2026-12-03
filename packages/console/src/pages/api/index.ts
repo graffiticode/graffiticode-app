@@ -210,6 +210,11 @@ const typeDefs = `
     # failed writes only; null for older records and successes.
     reason: String
     recovery: Recovery
+    # Error handling step 4b: the command's recorded outcome, on a failed
+    # write that ran one: completed, partial, uncertain, failed or pending.
+    # It, not the message, tells a partial save from one still running.
+    # Null for successes, skips, older records and writes that ran no command.
+    outcome: String
   }
 
   # What may safely be done next (error handling proposal): action is one of

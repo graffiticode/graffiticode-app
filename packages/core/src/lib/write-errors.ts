@@ -4,7 +4,7 @@
 // "permission denied (system-connection)". Browser-safe, with no installation
 // state of its own: the caller passes the installation's name (in a browser,
 // from its public configuration).
-import { isReason, recoveryOf } from "./public-error.js";
+import { isReason, outcomeOf, recoveryOf, type CommandOutcome } from "./public-error.js";
 
 export type WriteProblem = {
   // "Not saved to …", to lead the reason with.
@@ -25,7 +25,8 @@ export const canRetryWrite = (
 
 // `reason` and `recovery` (error handling 3a/3b): what the api reported for a
 // failed write, recorded on new writes. An older record has only `message`.
-type LastWriteLike = { status?: string | null; message?: string | null; reason?: unknown; recovery?: unknown } | null | undefined;
+// `outcome` (step 4b): the command's recorded outcome, on writes that ran one.
+type LastWriteLike = { status?: string | null; message?: string | null; reason?: unknown; recovery?: unknown; outcome?: unknown } | null | undefined;
 
 const has = (message: string, ...codes: string[]) =>
   codes.some(code => new RegExp(`(^|[^A-Za-z-])${code}([^A-Za-z-]|$)`).test(message));
@@ -82,13 +83,39 @@ const underlyingReason = (reason: string): string => {
 };
 
 // The partial outcome has no recovery of its own (a partial command reads
-// existing, as a pending one does): its command's message names it.
+// existing, as a pending one does). A record with its command's recorded
+// outcome (step 4b) is told apart by that; only an older record, or one whose
+// write ran no command, is read from its message (the legacy reader).
 const saysPartial = (message: string) => has(message, "partial");
+
+// What a write's recorded outcome alone establishes about the item bank: an
+// uncertain save may or may not have been written, a partial one was written
+// in part, and a pending one hasn't finished. A failed or completed outcome
+// says nothing more than the failure's own reason, which explains it.
+// Retrying reuses the save's idempotency key, which only returns the same
+// outcome; Recompile writes again under a new one.
+const outcomeProblem = (outcome: CommandOutcome): WriteProblem | null => {
+  switch (outcome) {
+  case "uncertain": return failedWith(UNCERTAIN_TEXT, false);
+  case "partial": return failedWith(PARTIAL_TEXT, false);
+  case "pending": return failedWith(PENDING_TEXT, false);
+  default: return null;
+  }
+};
 
 export function describeWriteProblem(write: LastWriteLike, brandName: string): WriteProblem | null {
   if (!write || (write.status !== "failed" && write.status !== "skipped")) return null;
   const message = write.message || "";
   if (write.status === "skipped" || message === "no-connection") return SKIPPED;
+  // A validated outcome overrides the message's wording.
+  const outcome = outcomeOf(write.outcome);
+  const byOutcome = outcome ? outcomeProblem(outcome) : null;
+  if (byOutcome) return byOutcome;
+  // A terminal outcome (failed, completed) decides, whatever the recovery or
+  // message says (review of #169): it is explained by its reason, never as
+  // uncertain, partial or pending, and never retried with its key, which is
+  // spent (it only returns the same result; Recompile writes again).
+  if (outcome) return outcomeReasonProblem(isReason(write.reason) ? write.reason : null, message, brandName);
   const structured = structuredOf(write);
   return structured ? structuredWriteProblem(structured, message, brandName) : legacyWriteProblem(message, brandName);
 }
@@ -98,6 +125,8 @@ export function describeWriteProblem(write: LastWriteLike, brandName: string): W
 // partial, or still running). Otherwise the reason (the one it wraps, for
 // Broker's) picks the explanation's wording, and the recovery alone decides
 // whether Retry can help: only retry-same-key sends the same write again.
+// Only for a record without a valid outcome (describeWriteProblem decides any
+// record with one first).
 function structuredWriteProblem({ recovery, reason }: { recovery: NonNullable<ReturnType<typeof recoveryOf>>; reason: string | null }, message: string, brandName: string): WriteProblem {
   // Retrying reuses the save's idempotency key, which only returns the same
   // outcome; Recompile writes again under a new one.
@@ -107,6 +136,16 @@ function structuredWriteProblem({ recovery, reason }: { recovery: NonNullable<Re
   const underlying = reason ? underlyingReason(reason) : null;
   const known = underlying ? REASON_PROBLEMS.find(entry => entry.codes.includes(underlying)) : undefined;
   return failedWith(known ? known.problem(brandName).text : (message || "unknown error"), retryable);
+}
+
+// A failed or completed outcome, with or without a recovery: its reason, when it names
+// one we explain, picks the wording; otherwise the message is shown as it is,
+// never parsed for an outcome. The command ended, so retrying its key only
+// returns the same result: not retryable (Recompile writes again).
+function outcomeReasonProblem(reason: string | null, message: string, brandName: string): WriteProblem {
+  const underlying = reason ? underlyingReason(reason) : null;
+  const known = underlying ? REASON_PROBLEMS.find(entry => entry.codes.includes(underlying)) : undefined;
+  return failedWith(known ? known.problem(brandName).text : (message || "unknown error"), false);
 }
 
 // An older record, with only its message (before error handling 3a): the
@@ -139,8 +178,12 @@ export function legacyWriteProblem(message: string, brandName: string): WritePro
 // A record with a recovery (3b) is checkable when that recovery is to
 // reconcile (uncertain), or to read the existing outcome of a partial save; an
 // older record, when its message names either.
+// A record with its command's recorded outcome (step 4b) is checkable exactly
+// when that outcome is uncertain or partial, whatever its message says.
 export const isCheckableWrite = (write: LastWriteLike) => {
   if (!write || write.status !== "failed") return false;
+  const outcome = outcomeOf(write.outcome);
+  if (outcome) return outcome === "uncertain" || outcome === "partial";
   const recovery = recoveryOf(write.recovery);
   const message = write.message || "";
   if (recovery) return recovery.action === "reconcile" || (recovery.action === "read-existing" && saysPartial(message));
@@ -184,6 +227,9 @@ export const itemWriteFields = (write: StoredLastWrite | null | undefined) =>
       // record, or a value not of its shape, reads as null.
       reason: write.status === "failed" && isReason((write as { reason?: unknown }).reason) ? (write as { reason: string }).reason : null,
       recovery: write.status === "failed" ? recoveryOf((write as { recovery?: unknown }).recovery) : null,
+      // Step 4b: the command's recorded outcome, on a failed write that ran
+      // one; null otherwise, or for a value not of its shape.
+      outcome: write.status === "failed" ? outcomeOf((write as { outcome?: unknown }).outcome) : null,
     }
     : null;
 
