@@ -94,8 +94,6 @@ type BackendState = {
   accountLookup: AccountLookupResponder;
   connections: any[];
   tasks: Map<string, any>;
-  // Holds each POST /task until it resolves (setTaskPostGate).
-  taskPostGate?: (() => Promise<void>) | null;
   // Runs before each GET /task is answered (setTaskGetGate). A response it
   // returns is sent instead of the task, as is (a raw body).
   taskGetGate?: TaskGetGate | null;
@@ -166,7 +164,6 @@ function fakeBackend(calls: Calls, state: BackendState) {
       return res.end(readFileSync(file));
     }
     if (req.method === "POST" && url.pathname === "/task") {
-      if (state.taskPostGate) await state.taskPostGate();
       const task = body?.task;
       const id = createHash("sha256").update(JSON.stringify(task)).digest("hex").slice(0, 20);
       state.tasks.set(id, task);
@@ -272,8 +269,6 @@ export type Harness = {
   setAccountLookup(fn: AccountLookupResponder): void;
   setConnections(connections: any[]): void;
   addTask(task: { lang: string; code: unknown }): string;
-  // While set, every POST /task waits on the gate before it is answered; null lets them through.
-  setTaskPostGate(gate: (() => Promise<void>) | null): void;
   // While set, every GET /task runs the gate before it is answered; null removes it.
   setTaskGetGate(gate: TaskGetGate | null): void;
   enablePolicy(): void;
@@ -451,9 +446,6 @@ export async function start(): Promise<Harness> {
     setPolicy(fn) { state.policy = fn; },
     setAccountLookup(fn) { state.accountLookup = fn; },
     setConnections(connections) { state.connections = connections; },
-    setTaskPostGate(gate) {
-      state.taskPostGate = gate;
-    },
     setTaskGetGate(gate) {
       state.taskGetGate = gate;
     },

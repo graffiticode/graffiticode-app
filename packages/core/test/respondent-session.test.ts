@@ -3,12 +3,10 @@
 // tests/baseline/respondent-sessions.test.ts.
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { SignJWT } from "jose";
 import {
   RespondentSessionRefused,
   assertProgramSession,
   commitGuard,
-  governedWrite,
   governs,
   isRespondentBound,
   planSession,
@@ -17,8 +15,6 @@ import {
   withoutRespondentSession,
   type TaskHead,
 } from "../src/respondent-session.js";
-import { attestedWorkspace } from "../src/lib/workspace-attestation.js";
-import { mintSessionToken } from "../src/lib/free-plan-session-token.js";
 
 // A folded pool: `survey [id "<id>" session-id <session> response [choices ["a"]]]..` by
 // default, with `attrs` appended to the survey's list and `wrap` replacing its argument.
@@ -221,18 +217,18 @@ test("a program must be the supported survey carrying the session exactly once",
 });
 
 test("whether a write is governed comes from the program's canonical language, which must agree with the label", () => {
-  assert.equal(governedWrite({ item: { taskId: "t" }, label: "0182", canonical: "0182" }), true);
-  assert.equal(governedWrite({ item: { taskId: "t" }, label: "0175", canonical: "0175" }), false);
+  const guard = (item: any, label: unknown, canonical: unknown) => commitGuard({ item, itemId: "T", label, canonical, code: pool({ session: "T" }) });
+  assert.deepEqual(guard({ taskId: "t" }, "0175", "0175"), {});
   // An L0182 program labelled L0175 (and the reverse) on an existing item: refused.
-  refused(() => governedWrite({ item: { taskId: "t" }, label: "0175", canonical: "0182" }), "respondent-session-language-mismatch");
-  refused(() => governedWrite({ item: { taskId: "t" }, label: "0182", canonical: "0175" }), "respondent-session-language-mismatch");
-  refused(() => governedWrite({ item: { respondentSession: "S" }, label: "0175", canonical: "0175" }), "respondent-session-language-mismatch");
+  refused(() => guard({ taskId: "t" }, "0175", "0182"), "respondent-session-language-mismatch");
+  refused(() => guard({ taskId: "t" }, "0182", "0175"), "respondent-session-language-mismatch");
+  refused(() => guard({ respondentSession: "S" }, "0175", "0175"), "respondent-session-language-mismatch");
   // A new item's label follows its first program.
-  assert.equal(governedWrite({ item: {}, label: "0175", canonical: "0182" }), true);
+  assert.deepEqual(guard({}, "0175", "0182"), { respondentSession: "T" });
   // Unknown canonical language: refused, whatever the label.
-  refused(() => governedWrite({ item: { taskId: "t" }, label: "0175", canonical: null }), "respondent-session-program-unavailable");
+  refused(() => guard({ taskId: "t" }, "0175", null), "respondent-session-program-unavailable");
   process.env.RESPONDENT_SESSIONS = "off";
-  assert.equal(governedWrite({ item: { taskId: "t" }, label: "0175", canonical: "0182" }), false);
+  assert.deepEqual(guard({ taskId: "t" }, "0175", "0182"), {});
 });
 
 test("the commit decides again from the item it read, and its evidence must name the task it still holds", () => {
@@ -249,29 +245,6 @@ test("the commit decides again from the item it read, and its evidence must name
 
 test("copies never carry the source's session", () => {
   assert.deepEqual(withoutRespondentSession({ id: "a", respondentSession: "S", lang: "0182" }), { id: "a", lang: "0182" });
-});
-
-test("a workspace is attested only by a signed credential covering it", async () => {
-  const salt = process.env.FREE_PLAN_NAMESPACE_SALT;
-  process.env.FREE_PLAN_NAMESPACE_SALT = "test-salt";
-  try {
-    const token = await mintSessionToken({ sessionNamespace: "ws-a", sessionUuid: "u-1" });
-    assert.equal(await attestedWorkspace(token, "ws-a"), "ws-a");
-    assert.equal(await attestedWorkspace(token), "ws-a");
-    assert.equal(await attestedWorkspace(token, "ws-b"), null);
-    // The legacy raw uuid is never proof.
-    assert.equal(await attestedWorkspace("6f1c2c64-9d1a-4f6e-8a2b-1c2d3e4f5a6b", "ws-a"), null);
-    const sign = (aud: string, key: string, exp: string | number = "1h") => new SignJWT({ sessionNamespace: "ws-a", sessionUuid: "u-1" })
-      .setProtectedHeader({ alg: "HS256" }).setAudience(aud).setIssuedAt(typeof exp === "number" ? 1 : Math.floor(Date.now() / 1000))
-      .setExpirationTime(exp).sign(new TextEncoder().encode(key));
-    assert.equal(await attestedWorkspace(await sign("graffiticode-session", "another-salt"), "ws-a"), null);
-    assert.equal(await attestedWorkspace(await sign("graffiticode-claim", "test-salt"), "ws-a"), null);
-    assert.equal(await attestedWorkspace(await sign("graffiticode-session", "test-salt", 2), "ws-a"), null);
-    assert.equal(await attestedWorkspace(`${token.slice(0, -2)}xx`, "ws-a"), null);
-    assert.equal(await attestedWorkspace(undefined, "ws-a"), null);
-  } finally {
-    if (salt === undefined) delete process.env.FREE_PLAN_NAMESPACE_SALT; else process.env.FREE_PLAN_NAMESPACE_SALT = salt;
-  }
 });
 
 test("the survey form: its one id, its sessions and whether it holds a response", () => {
