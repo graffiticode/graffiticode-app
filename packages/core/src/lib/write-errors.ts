@@ -111,12 +111,13 @@ export function describeWriteProblem(write: LastWriteLike, brandName: string): W
   const outcome = outcomeOf(write.outcome);
   const byOutcome = outcome ? outcomeProblem(outcome) : null;
   if (byOutcome) return byOutcome;
-  const structured = structuredOf(write);
-  if (structured) return structuredWriteProblem(structured, message, brandName, outcome);
-  // A valid outcome decides even without a recovery: the message is never
-  // read for what the item bank holds (review of #169).
+  // A terminal outcome (failed, completed) decides, whatever the recovery or
+  // message says (review of #169): it is explained by its reason, never as
+  // uncertain, partial or pending, and never retried with its key, which is
+  // spent (it only returns the same result; Recompile writes again).
   if (outcome) return outcomeReasonProblem(isReason(write.reason) ? write.reason : null, message, brandName);
-  return legacyWriteProblem(message, brandName);
+  const structured = structuredOf(write);
+  return structured ? structuredWriteProblem(structured, message, brandName) : legacyWriteProblem(message, brandName);
 }
 
 // A record with the api's recovery (error handling 3b): what the item bank
@@ -124,21 +125,20 @@ export function describeWriteProblem(write: LastWriteLike, brandName: string): W
 // partial, or still running). Otherwise the reason (the one it wraps, for
 // Broker's) picks the explanation's wording, and the recovery alone decides
 // whether Retry can help: only retry-same-key sends the same write again.
-// `outcome`, when the record has one (failed or completed here: the others are
-// explained by outcomeProblem), takes the message's place: a read-existing
-// failure with an outcome is explained by its reason, never by its wording.
-function structuredWriteProblem({ recovery, reason }: { recovery: NonNullable<ReturnType<typeof recoveryOf>>; reason: string | null }, message: string, brandName: string, outcome: CommandOutcome | null = null): WriteProblem {
+// Only for a record without a valid outcome (describeWriteProblem decides any
+// record with one first).
+function structuredWriteProblem({ recovery, reason }: { recovery: NonNullable<ReturnType<typeof recoveryOf>>; reason: string | null }, message: string, brandName: string): WriteProblem {
   // Retrying reuses the save's idempotency key, which only returns the same
   // outcome; Recompile writes again under a new one.
   if (recovery.action === "reconcile") return failedWith(UNCERTAIN_TEXT, false);
-  if (recovery.action === "read-existing" && !outcome) return failedWith(saysPartial(message) ? PARTIAL_TEXT : PENDING_TEXT, false);
+  if (recovery.action === "read-existing") return failedWith(saysPartial(message) ? PARTIAL_TEXT : PENDING_TEXT, false);
   const retryable = recovery.action === "retry-same-key";
   const underlying = reason ? underlyingReason(reason) : null;
   const known = underlying ? REASON_PROBLEMS.find(entry => entry.codes.includes(underlying)) : undefined;
   return failedWith(known ? known.problem(brandName).text : (message || "unknown error"), retryable);
 }
 
-// A failed or completed outcome with no recovery: its reason, when it names
+// A failed or completed outcome, with or without a recovery: its reason, when it names
 // one we explain, picks the wording; otherwise the message is shown as it is,
 // never parsed for an outcome. The command ended, so retrying its key only
 // returns the same result: not retryable (Recompile writes again).

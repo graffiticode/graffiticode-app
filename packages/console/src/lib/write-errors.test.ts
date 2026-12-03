@@ -353,3 +353,39 @@ test("every lastWrite selection in the console's fetchers asks for outcome", asy
   assert.equal((source.match(/lastWrite \{/g) ?? []).length, 1, "only LAST_WRITE_SELECTION selects lastWrite");
   assert.ok((source.match(/\$\{LAST_WRITE_SELECTION\}/g) ?? []).length >= 4);
 });
+
+// Review of #169, round 2: every outcome with every recovery (and none). A
+// terminal outcome (failed, completed) is never retried with its spent key and
+// never worded as uncertain, partial or pending; the explanation and
+// checkability agree in every combination.
+test("each outcome decides over each recovery; terminal outcomes are never retried or worded as in progress", () => {
+  const RECOVERIES = ["retry-same-key", "reconcile", "read-existing", "none", null];
+  const IN_PROGRESS = /uncertain|Only part of this save|hasn't finished yet/;
+  for (const outcome of ["failed", "completed", "partial", "uncertain", "pending"]) {
+    for (const action of RECOVERIES) {
+      const write = { status: "failed", message: "Error: the command is partial and uncertain", reason: "policy-unavailable", outcome, ...(action ? { recovery: recovery(action, "write") } : {}) };
+      const problem = describeWriteProblem(write, "Graffiticode")!;
+      const checkable = isCheckableWrite(write);
+      const at = `${outcome} + ${action ?? "no recovery"}`;
+      if (outcome === "failed" || outcome === "completed") {
+        assert.equal(problem.retryable, false, at);
+        assert.doesNotMatch(problem.text, IN_PROGRESS, at);
+        assert.match(problem.text, /didn't respond in time/, `${at}: explained by its reason`);
+        assert.equal(checkable, false, at);
+        assert.equal(canRetryWrite(problem, { connectionId: "c1" }, "c1"), false, `${at}: no same-key Retry`);
+      } else {
+        assert.equal(problem.retryable, false, at);
+        assert.equal(checkable, outcome !== "pending", at);
+        assert.match(problem.text, { partial: /Only part of this save/, uncertain: /uncertain/, pending: /hasn't finished yet/ }[outcome]!, at);
+      }
+    }
+  }
+});
+
+test("a terminal outcome whose reason isn't one we explain shows its message as it is, never parsed", () => {
+  for (const action of ["retry-same-key", "reconcile", "read-existing", "none", null]) {
+    const write = { status: "failed", message: "Error: the command is partial", outcome: "failed", ...(action ? { recovery: recovery(action) } : {}) };
+    const problem = describeWriteProblem(write, "Graffiticode")!;
+    assert.deepEqual([problem.text, problem.retryable, isCheckableWrite(write)], ["Error: the command is partial", false, false], String(action));
+  }
+});

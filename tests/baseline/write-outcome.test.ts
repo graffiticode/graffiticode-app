@@ -179,3 +179,28 @@ test("the console's lastWrite selection asks for outcome; the UI's explanation a
   assert.match(describeWriteProblem(write, "Graffiticode")!.text, /Only part of this save/);
   assert.equal(write.checkable, true, "the check button shows");
 });
+
+// Review of #169, round 2: the owner's probe. A command that ended failed,
+// answered with a failure whose recovery says retry-same-key (or reconcile),
+// through storage and the console's own selection: the UI offers no Retry
+// with the spent key, and never calls it uncertain.
+test("a failed command, whatever its failure's recovery, is never offered a same-key Retry nor shown uncertain", async () => {
+  const { LAST_WRITE_SELECTION } = await import("../../packages/console/src/utils/swr/fetchers.ts");
+  const { describeWriteProblem, canRetryWrite } = await import("@graffiticode-app/core/lib/write-errors");
+  for (const action of ["retry-same-key", "reconcile"]) {
+    await h.resetFirestore();
+    h.enablePolicy();
+    h.setConnections([{ connectionId: "conn-1", backend: "learnosity", status: "active", label: "Item bank", ownerPermissions: null }]);
+    h.setCommand(commandAnswer({
+      outcome: "failed",
+      failure: { version: 1, reason: "policy-unavailable", category: "unavailable", message: "x", recovery: { action, operation: "write" }, stage: "s0", phase: "admission" },
+    }));
+    const item = await createItem(h, alice, { lang: "0176" });
+    const write = ok(await h.gql(`query($id:String!){ item(id:$id){ ${LAST_WRITE_SELECTION} } }`, { id: item.id }, alice)).item.lastWrite;
+    assert.deepEqual([write.status, write.outcome, write.recovery?.action, write.checkable], ["failed", "failed", action, false], action);
+    const problem = describeWriteProblem(write, "Graffiticode")!;
+    assert.equal(problem.retryable, false, action);
+    assert.doesNotMatch(problem.text, /uncertain|Only part of this save|hasn't finished yet/, action);
+    assert.equal(canRetryWrite(problem, write, write.connectionId), false, `${action}: no Retry through the same connection`);
+  }
+});
