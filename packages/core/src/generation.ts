@@ -4,7 +4,7 @@
 
 import { FreePlanError } from "./lib/free-plan-context.js";
 import { hashUid, langKey } from "./lib/funnel-events.js";
-import { isInternalRequest } from "./lib/funnel-exclusions.js";
+import { hasInternalToken, isInternalRequest } from "./lib/funnel-exclusions.js";
 import { registerFirstCreateAttempt, resolveFirstOutcome } from "./lib/workspace-registry.js";
 import { resolveAuth } from "./auth.js";
 import { adoptWorkspaceFromSibling } from "./claims.js";
@@ -17,8 +17,9 @@ import { assertFreePlanPromptLength } from "./lib/free-plan-quota.js";
 // `trusted` carries what only an in-process caller may set: `externalWrites:
 // false` from the MCP backend (core-backend.ts), so MCP authoring never writes
 // outside Graffiticode. A separate argument, never read from `args`, because
-// GraphQL and REST hand their request input straight to `args`.
-export async function startGeneration(ctx: any, args: any, trusted: { externalWrites?: false } = {}) {
+// GraphQL and REST hand their request input straight to `args`. `internal` is
+// the same kind of argument: the MCP server has already checked X-GC-Internal.
+export async function startGeneration(ctx: any, args: any, trusted: { externalWrites?: false; internal?: boolean } = {}) {
   const {
     itemId,
     siblingOf,
@@ -37,6 +38,10 @@ export async function startGeneration(ctx: any, args: any, trusted: { externalWr
     // REST Idempotency-Key claim (core/idempotency.ts), bound in the reservation.
     idempotency,
   } = args;
+
+  // Our own test traffic: stamped on the workspace row and, through the job, on
+  // the funnel events its outcome records, so the reports can skip it.
+  const internal = trusted.internal === true || hasInternalToken(ctx.internalHeader);
 
   // The agent OMTM counts a workspace's FIRST create attempt, any outcome.
   // Gated on `!itemId` because this resolver serves update_item too, and a
@@ -66,7 +71,7 @@ export async function startGeneration(ctx: any, args: any, trusted: { externalWr
       key: ctx.sessionNamespace,
       auth: "free",
       ...hints,
-      internal: isInternalRequest({
+      internal: internal || isInternalRequest({
         internalHeader: ctx.internalHeader,
         sessionNamespace: ctx.sessionNamespace,
       }),
@@ -97,7 +102,7 @@ export async function startGeneration(ctx: any, args: any, trusted: { externalWr
         key: workspaceKey,
         auth: "firebase",
         ...hints,
-        internal: isInternalRequest({
+        internal: internal || isInternalRequest({
           internalHeader: ctx.internalHeader,
           uidHash: workspaceKey,
         }),
@@ -115,6 +120,7 @@ export async function startGeneration(ctx: any, args: any, trusted: { externalWr
       ...(baseTaskId !== undefined ? { baseTaskId } : {}),
       sessionNamespace: ctx.sessionNamespace, sessionUuid: ctx.sessionUuid, workspaceKey, idempotency,
       externalWrites: trusted.externalWrites === false ? false : true,
+      internal,
     });
     return {
       itemId: reserved.itemId,

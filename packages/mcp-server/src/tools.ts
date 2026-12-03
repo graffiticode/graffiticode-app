@@ -983,6 +983,10 @@ export interface ToolContext {
   // the console because MCP→console is a server-to-server call with no edge in
   // front of it: only this hop knows where the agent actually connected from.
   geoCountry?: string;
+  // Our own test traffic (X-GC-Internal matched), carried to core so the item
+  // events it records are marked too. Core backend only: the GraphQL backend,
+  // which production never authors with, doesn't forward it.
+  internal?: boolean;
 }
 
 // The app's view page for an item, opened in a full browser tab (where a
@@ -1540,7 +1544,7 @@ export async function handleCreateItem(
       clientKind: normalizeClientKind(ctx.clientKind),
       geoCountry: ctx.geoCountry,
       description,
-    });
+    }, ctx.internal);
     captureWorkspaceNamespace(ctx.auth, job);
     return buildGeneratingResponse(job.itemId, langId, name ?? null, "create", clientMountsWidget(ctx.clientKind, ctx.declaresUi));
   }
@@ -1665,7 +1669,7 @@ export async function handleUpdateItem(
     // In-process only: core's restore is the write path that makes no external
     // write, fenced like a content write (items.ts restoreItemVersion).
     if (!coreBackendEnabled()) throw new Error("Restoring a version needs this server's core backend (GRAFFITICODE_BACKEND=core).");
-    const restored = await coreRestoreItem(ctx.auth, { itemId: item_id, version: (args.restore_version as string).trim(), client: "mcp" });
+    const restored = await coreRestoreItem(ctx.auth, { itemId: item_id, version: (args.restore_version as string).trim(), client: "mcp" }, ctx.internal);
     const item = await apiGetItemWithTask({ auth: ctx.auth, id: item_id });
     return buildRestoredResponse(restored.itemId, item?.lang ?? "", item?.name ?? null, restored.previousVersion, restored.restored);
   }
@@ -1679,7 +1683,7 @@ export async function handleUpdateItem(
       client: "mcp",
       clientKind: normalizeClientKind(ctx.clientKind),
       geoCountry: ctx.geoCountry,
-    });
+    }, ctx.internal);
     captureWorkspaceNamespace(ctx.auth, job);
     const item = await apiGetItemWithTask({ auth: ctx.auth, id: item_id });
     return {

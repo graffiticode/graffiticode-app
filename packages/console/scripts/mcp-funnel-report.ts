@@ -437,6 +437,8 @@ function fetchEvents(start: Date, end: Date): McpEvent[] {
     'jsonPayload.ev=("mcp_connect" OR "mcp_listed" OR "mcp_resource" OR "mcp_tool")';
   return readLogChunked(filter, start, end, 'MCP events')
     .map((e) => e.jsonPayload as McpEvent)
+    // Our own tests (X-GC-Internal), marked by the MCP server.
+    .filter((p) => p && (p as { internal?: boolean }).internal !== true)
     .filter((p) => p && (p.ev === 'mcp_connect' || p.ev === 'mcp_listed'
       || p.ev === 'mcp_resource' || p.ev === 'mcp_tool'));
 }

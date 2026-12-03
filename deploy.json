@@ -174,7 +174,8 @@
         "FREE_PLAN_API_KEY": "FREE_PLAN_API_KEY:4",
         "FREE_PLAN_NAMESPACE_SALT": "FREE_PLAN_NAMESPACE_SALT:2",
         "ACT_AS_GRANT_SECRET": "ACT_AS_GRANT_SECRET:1",
-        "INTERNAL_API_KEY": "INTERNAL_API_KEY:2"
+        "INTERNAL_API_KEY": "INTERNAL_API_KEY:2",
+        "FUNNEL_INTERNAL_TOKEN": "FUNNEL_INTERNAL_TOKEN:1"
       },
       "profile": {
         "repo": "git@github.com:graffiticode/installation-graffiticode.git",

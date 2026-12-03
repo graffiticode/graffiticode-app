@@ -80,6 +80,7 @@ import {
 } from "./events.js";
 import { mintSessionToken } from "./session-token.js";
 import { deriveSessionNamespace } from "./claim-token.js";
+import { hasInternalToken } from "@graffiticode-app/core/lib/funnel-exclusions";
 import { EXTENSION_ID, RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps/server";
 import {
   generateWidgetHtml,
@@ -809,6 +810,7 @@ function createMcpServer(authProvider: AuthProvider, sessionMeta: SessionMeta = 
           clientKind,
           declaresUi: declaresUiExtension(server),
           geoCountry: sessionMeta.geoCountry,
+          internal: sessionMeta.internal,
         },
         name,
         args as Record<string, unknown>
@@ -1441,6 +1443,9 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse) {
     // Shared by reference with the per-session server so the tool handler can
     // backfill clientKind onto the same object after the initialize handshake.
     const sessionMeta: SessionMeta = geoFromHeaders(req.headers);
+    // Our own tests present a secret, so their session's events are marked and
+    // the reports skip them. Decided once, from the initialize request.
+    if (hasInternalToken(req.headers["x-gc-internal"])) sessionMeta.internal = true;
 
     // Set when the transport mints a session id, cleared when the matching
     // mcp_connect goes out. See the onmessage wrapper below for why the event

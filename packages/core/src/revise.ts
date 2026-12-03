@@ -124,7 +124,7 @@ export async function createFromDescription(
     { lang: string; description: string; name?: string; siblingOf?: string; idempotency?: unknown } & Hints,
   // `{ externalWrites: false }` from the in-process MCP backend only
   // (generation.ts startGeneration).
-  trusted: { externalWrites?: false } = {},
+  trusted: { externalWrites?: false; internal?: boolean } = {},
 ) {
   const misuse = detectForwardedArtifact(description);
   if (misuse) throw new Error(misuse);
@@ -147,7 +147,7 @@ export async function createFromDescription(
 export async function reviseItem(
   ctx: RequestCredentials & Record<string, unknown>,
   { itemId, modification, client, clientKind, geoCountry, idempotency, languages }: { itemId: string; modification: string; idempotency?: unknown; languages?: string[] } & Hints,
-  trusted: { externalWrites?: false } = {},
+  trusted: { externalWrites?: false; internal?: boolean } = {},
 ) {
   const auth = await resolveAuth(ctx);
   const item: any = await getItem({ auth, id: itemId, connectionFields: false });
@@ -185,7 +185,7 @@ export async function reviseItem(
 export async function restoreItem(
   ctx: RequestCredentials & Record<string, unknown>,
   { itemId, version, client }: { itemId: string; version: string; client?: string },
-  trusted: { externalWrites?: false } = {},
+  trusted: { externalWrites?: false; internal?: boolean } = {},
 ) {
   const auth = await resolveAuth(ctx);
   return restoreItemVersion({ auth, itemId, version, client }, trusted);

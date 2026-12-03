@@ -150,6 +150,16 @@ export function isExcludedAccount(e: LogEvent): boolean {
   return isExcludedSession(typeof e.session === "string" ? e.session : undefined);
 }
 
+/**
+ * Whether the event is our own test traffic, marked at its emitter because the
+ * session presented the X-GC-Internal secret. Covers what the account list
+ * can't: anonymous runs, and signed-in mcp_* events, whose `session` is a hash
+ * of the bearer token rather than of the uid.
+ */
+export function isInternalEvent(e: LogEvent): boolean {
+  return e.internal === true;
+}
+
 // --- Anonymous vs signed-in -------------------------------------------------
 
 /**
@@ -255,7 +265,7 @@ export async function fetchStoredEvents(from: Date, to: Date): Promise<LogEvent[
     const { at: _at, ...payload } = doc.data() as LogEvent & { at?: number };
     if (!payload?.ev) continue;
     if (!isMcpOrigin(payload)) continue;
-    if (isExcludedAccount(payload)) continue;
+    if (isExcludedAccount(payload) || isInternalEvent(payload)) continue;
     events.push(payload);
   }
   return events;
@@ -345,7 +355,7 @@ async function fetchLoggedSlice(
       const payload = entry.jsonPayload;
       if (!payload?.ev) continue;
       if (!isMcpOrigin(payload)) continue;
-      if (isExcludedAccount(payload)) continue;
+      if (isExcludedAccount(payload) || isInternalEvent(payload)) continue;
       events.push(payload);
     }
     pageToken = json.nextPageToken;
@@ -1234,8 +1244,10 @@ export interface DayRollup {
  * v3: MCP-only. v2 days counted console authoring in `items`, so leaving them
  * cached would draw a 7-day trend whose older bars mean something different
  * from its newer ones — the one way this cache can lie.
+ *
+ * v4: the release-test account and `internal` events are excluded.
  */
-const DAY_CACHE_VERSION = 3;
+const DAY_CACHE_VERSION = 4;
 
 export async function readDayCache(date: string): Promise<DayRollup | null> {
   const snap = await getFirestore().collection("funnel-daily").doc(date).get();
