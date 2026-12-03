@@ -1,10 +1,12 @@
 // Core's typed errors, as problems. Each keeps the code core gives it.
 import { ApiProblem } from "./problems.js";
 import { categoryOf, isReason, PUBLIC_ERROR_VERSION, recoveryOf } from "@graffiticode-app/core/lib/public-error";
+import { statusFor } from "@graffiticode-app/core/lib/failure-table";
 
 // A typed core error's structured extensions (error handling 3a/3c), checked:
-// its code, category and recovery, and a conflict's own reason.
-const STATUS_OF: Record<string, number> = { authentication: 401, permission: 403, malformed: 400, conflict: 409, unavailable: 503 };
+// its code, category and recovery, and a conflict's own reason. Its HTTP status
+// is the shared table's (step 4d): the api reason's own when it has one (e.g.
+// rate-limited 429), else its category's.
 const structuredOf = (e: any) => {
   const ext = e?.extensions;
   if (!ext || typeof ext !== "object" || ext.version !== PUBLIC_ERROR_VERSION) return null;
@@ -44,7 +46,7 @@ export function fromCoreError(err: any): ApiProblem {
     }
     if (code === "not_found") return new ApiProblem(404, "not_found", "Not found", { detail: e.message, ...publicFields });
     if (code === "forbidden") return new ApiProblem(403, "forbidden", "Forbidden", { detail: e.message, ...publicFields });
-    return new ApiProblem(STATUS_OF[category] ?? 500, code, "Request refused", { detail: e.message, ...publicFields });
+    return new ApiProblem(statusFor(apiReason, category), code, "Request refused", { detail: e.message, ...publicFields });
   }
   // Without extensions (an error from before 3a, or a plain one): by name,
   // as before.

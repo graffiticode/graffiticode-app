@@ -5,6 +5,7 @@
 // state of its own: the caller passes the installation's name (in a browser,
 // from its public configuration).
 import { isReason, outcomeOf, recoveryOf, type CommandOutcome } from "./public-error.js";
+import { recoveryFor, underlyingReason } from "./failure-table.js";
 
 export type WriteProblem = {
   // "Not saved to …", to lead the reason with.
@@ -34,24 +35,26 @@ const has = (message: string, ...codes: string[]) =>
 // Why a refusal happened, by its reason, in the order the explanations have
 // always been chosen. A structured record matches its `reason` against
 // `codes`; an older one (legacyWriteProblem) finds the codes in its message.
-// The texts and retry decisions are the same either way.
-const REASON_PROBLEMS: readonly { codes: readonly string[]; problem: (brandName: string) => { text: string; retryable: boolean } }[] = [
-  { codes: ["system-connection"], problem: brandName => ({ text: `This is ${brandName}'s preview account; it can't write to an item bank. Add your own Learnosity connection in Settings.`, retryable: false }) },
+// Only the wording is here: whether Retry can help is the shared table's
+// (failure-table.ts recoveryFor), for a structured record from its recorded
+// recovery and for an older one from the code its message names (step 4d).
+const REASON_PROBLEMS: readonly { codes: readonly string[]; problem: (brandName: string) => { text: string } }[] = [
+  { codes: ["system-connection"], problem: brandName => ({ text: `This is ${brandName}'s preview account; it can't write to an item bank. Add your own Learnosity connection in Settings.` }) },
   // The owner's own settings for the connection refuse it the same way a
   // narrower share does.
-  { codes: ["not-granted", "fn-not-in-session"], problem: () => ({ text: "This connection's access doesn't include saving to the item bank for this language. If it's your connection, change your access under Settings → Connections; if it was shared with you, ask its owner.", retryable: false }) },
-  { codes: ["connection-disabled"], problem: () => ({ text: "This connection is disabled.", retryable: false }) },
-  { codes: ["connection-not-found", "not-owner"], problem: () => ({ text: "This connection is no longer available to you.", retryable: false }) },
+  { codes: ["not-granted", "fn-not-in-session"], problem: () => ({ text: "This connection's access doesn't include saving to the item bank for this language. If it's your connection, change your access under Settings → Connections; if it was shared with you, ask its owner." }) },
+  { codes: ["connection-disabled"], problem: () => ({ text: "This connection is disabled." }) },
+  { codes: ["connection-not-found", "not-owner"], problem: () => ({ text: "This connection is no longer available to you." }) },
   // Chain admission and contract v2 (capability W4).
   // The save's idempotency key belongs to a run from before the W4 cutover,
   // which can't be resumed: Retry reuses that key and fails the same way.
-  { codes: ["invocation-incompatible"], problem: () => ({ text: "This save started before a security update and can't be resumed. Recompile the item to save it again (the write may repeat).", retryable: false }) },
-  { codes: ["pinned-revision-unavailable"], problem: () => ({ text: "The language version this save started on has been retired. Recompile the item to save it again (the write may repeat).", retryable: false }) },
-  { codes: ["plan-mismatch", "idempotency-key-reused"], problem: () => ({ text: "This save's inputs changed after it started. Recompile the item to save it again.", retryable: false }) },
-  { codes: ["stage-not-pinnable"], problem: () => ({ text: "This item's pipeline includes a language that can't write through a connection.", retryable: false }) },
-  { codes: ["language-override-refused"], problem: () => ({ text: "You have a language-server override set for this language, and saves through a connection can't use one. Remove the override, then retry.", retryable: true }) },
-  { codes: ["revision-not-approved"], problem: () => ({ text: "This language's server version isn't approved for saving through a connection. Try again later; if it persists, contact support.", retryable: true }) },
-  { codes: ["preflight-unavailable", "token-expiring", "policy-unavailable"], problem: () => ({ text: "A service didn't respond in time. Try again in a moment.", retryable: true }) },
+  { codes: ["invocation-incompatible"], problem: () => ({ text: "This save started before a security update and can't be resumed. Recompile the item to save it again (the write may repeat)." }) },
+  { codes: ["pinned-revision-unavailable"], problem: () => ({ text: "The language version this save started on has been retired. Recompile the item to save it again (the write may repeat)." }) },
+  { codes: ["plan-mismatch", "idempotency-key-reused"], problem: () => ({ text: "This save's inputs changed after it started. Recompile the item to save it again." }) },
+  { codes: ["stage-not-pinnable"], problem: () => ({ text: "This item's pipeline includes a language that can't write through a connection." }) },
+  { codes: ["language-override-refused"], problem: () => ({ text: "You have a language-server override set for this language, and saves through a connection can't use one. Remove the override, then recompile to start a new save." }) },
+  { codes: ["revision-not-approved"], problem: () => ({ text: "This language's server version isn't approved for saving through a connection. Try again later; if it persists, contact support." }) },
+  { codes: ["preflight-unavailable", "token-expiring", "policy-unavailable"], problem: () => ({ text: "A service didn't respond in time. Try again in a moment." }) },
 ];
 
 const PARTIAL_TEXT = "Only part of this save was written to the item bank. Check the item bank; to save again, recompile the item (the parts already written are written again).";
@@ -72,15 +75,8 @@ const structuredOf = (write: NonNullable<LastWriteLike>) => {
 };
 
 // Broker wraps the reason it was refused with (`authorization-denied:<reason>`);
-// the explanation is the wrapped reason's. The recorded reason is kept as it
-// is (common/failures.ts underlyingReason).
-const WRAPPERS = ["authorization-denied:"];
-const underlyingReason = (reason: string): string => {
-  for (const prefix of WRAPPERS) {
-    if (reason.startsWith(prefix)) return underlyingReason(reason.slice(prefix.length));
-  }
-  return reason;
-};
+// the explanation is the wrapped reason's (failure-table.ts underlyingReason).
+// The recorded reason is kept as it is.
 
 // The partial outcome has no recovery of its own (a partial command reads
 // existing, as a pending one does). A record with its command's recorded
@@ -148,6 +144,10 @@ function outcomeReasonProblem(reason: string | null, message: string, brandName:
   return failedWith(known ? known.problem(brandName).text : (message || "unknown error"), false);
 }
 
+// Whether the same write may be sent again, for the code an older record's
+// message names: the shared table's recovery for that reason in a write.
+const legacyRetryable = (code: string) => recoveryFor(code, { operation: "write" }).action === "retry-same-key";
+
 // An older record, with only its message (before error handling 3a): the
 // explanation is read from the codes the message names, as it always was.
 // Kept for every record written before reason and recovery were recorded.
@@ -163,12 +163,13 @@ export function legacyWriteProblem(message: string, brandName: string): WritePro
   if (has(message, "uncertain")) return failedWith(UNCERTAIN_TEXT, false);
   // Each refusal names its reason code in the recorded message (resolvers.ts errorMessages).
   for (const entry of REASON_PROBLEMS) {
-    if (has(message, ...entry.codes)) {
-      const { text, retryable } = entry.problem(brandName);
-      return failedWith(text, retryable);
-    }
+    const code = entry.codes.find(c => has(message, c));
+    if (code) return failedWith(entry.problem(brandName).text, legacyRetryable(code));
   }
-  return failedWith(message || "unknown error", true);
+  // A message naming no known code: nothing establishes that sending the same
+  // write again is safe, so Retry isn't offered (the shared table's rule for an
+  // unknown reason). Recompile still writes again under a new key.
+  return failedWith(message || "unknown error", false);
 }
 
 // Reconciliation (capability W5, WRITE-02): an uncertain or partial save can

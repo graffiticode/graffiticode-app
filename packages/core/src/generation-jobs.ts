@@ -18,6 +18,7 @@
 // (effects/{id}) for the work that must reach other systems — connection
 // writes, Stripe meter events, sponsor alerts, the workspace's first outcome.
 // R1c processes the intents.
+import { generationReasonOf } from "./lib/generation-reasons.js";
 import { randomUUID } from "crypto";
 import admin from "firebase-admin";
 import { db } from "./db.js";
@@ -73,8 +74,11 @@ export type JobFailure = { code: string; retryable: boolean; message: string; re
 // stored answer; it never starts another job), so the recovery is `none`
 // until one can represent it. The codes are the app's own
 // (credentials_refused, deadline_exceeded, ...), not api reasons.
-export type GenerationFailure = JobFailure & { recovery: Recovery };
+// `reason` (step 4d) is the registered reason the code means
+// (lib/generation-reasons.ts), carried beside the code; it decides nothing.
+export type GenerationFailure = JobFailure & { recovery: Recovery; reason?: string };
 export const generationFailureOf = (failure: JobFailure): GenerationFailure => {
+  const reason = generationReasonOf(failure.code);
   // A recovery the failure carries (3e: a repair stopped by a refused
   // credential says reauthenticate) is kept, except retry-same-key, which a
   // generation can't honour (above): `retryable` says it instead.
@@ -84,6 +88,7 @@ export const generationFailureOf = (failure: JobFailure): GenerationFailure => {
     retryable: failure.retryable === true,
     message: failure.message,
     recovery: carried && carried.action !== "retry-same-key" ? carried : { action: "none", operation: null },
+    ...(reason ? { reason } : {}),
   };
 };
 

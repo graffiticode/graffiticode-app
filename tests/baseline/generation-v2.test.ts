@@ -183,7 +183,9 @@ test("a job past its deadline fails durably, whoever touches it", async () => {
   assert.equal(it.generation.state, "failed");
   // Error handling 3a: the structured failure beside generationError, which is unchanged.
   assert.equal(it.generationError, "Generation did not finish in time. Try again.");
-  assert.deepEqual(it.generationFailure, { code: "deadline_exceeded", retryable: true, message: "Generation did not finish in time. Try again.", recovery: { action: "none", operation: null } });
+  // Step 4d: the item's failure carries its canonical reason beside the code;
+  // the job's own record (above) is unchanged.
+  assert.deepEqual(it.generationFailure, { code: "deadline_exceeded", retryable: true, message: "Generation did not finish in time. Try again.", recovery: { action: "none", operation: null }, reason: "deadline-exceeded" });
   assert.ok(await doc(`funnel-events/${generationId}:item_generation_failed`));
 });
 
@@ -215,7 +217,8 @@ test("an act-as refusal fails the job, retryably, without generating", async () 
   assert.equal(j.dispatch.failure.code, "credentials_refused");
   assert.equal(j.dispatch.failure.retryable, true);
   assert.equal((await item(g.itemId)).generationStatus, "failed");
-  assert.deepEqual((await item(g.itemId)).generationFailure, { code: "credentials_refused", retryable: true, message: "This generation's authorization was refused. Try again.", recovery: { action: "none", operation: null } });
+  // Step 4d: the canonical reason (graffiticode#526) beside the unchanged code, message and retryable.
+  assert.deepEqual((await item(g.itemId)).generationFailure, { code: "credentials_refused", retryable: true, message: "This generation's authorization was refused. Try again.", recovery: { action: "none", operation: null }, reason: "credentials-refused" });
   assert.equal(h.llmRequests.length, 0, "nothing generated without credentials");
 });
 

@@ -232,6 +232,9 @@ const typeDefs = `
     retryable: Boolean!
     message: String
     recovery: Recovery
+    # The registered reason the code means (error handling 4d), or null when
+    # it has none. It decides nothing: retryable and recovery do.
+    reason: String
   }
 
   type ItemWriteCheck {

@@ -257,6 +257,7 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
         "410": { $ref: "#/components/responses/Gone" }
+        "429": { $ref: "#/components/responses/DataRequestRateLimited" }
         "503": { $ref: "#/components/responses/DataRequestFailed" }
     patch:
       operationId: rename_item
@@ -403,6 +404,7 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/DataRequestRateLimited" }
         "503": { $ref: "#/components/responses/DataRequestFailed" }
 
   /items/{id}/spec:
@@ -713,6 +715,14 @@ components:
       content:
         application/problem+json:
           schema: { $ref: "#/components/schemas/Problem" }
+    DataRequestRateLimited:
+      description: |
+        The data service refused the read as rate-limited (`reason:
+        rate-limited`). `code` is `data_request_failed`; `recovery` says what
+        may be done next.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
     Unavailable:
       description: Temporarily unavailable; retry after `Retry-After` seconds.
       headers:
@@ -881,6 +891,7 @@ components:
         message: { type: string }
         code: { type: [string, "null"] }
         retryable: { type: boolean, description: "True when `POST /items/{id}/retry` can start it again." }
+        reason: { type: [string, "null"], description: "The registered failure reason the code means, or null when it has none. It decides nothing: `retryable` does." }
 
     LastWrite:
       type: object

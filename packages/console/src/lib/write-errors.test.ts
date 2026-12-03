@@ -29,10 +29,14 @@ test("a pre-cutover run explains itself and points to Recompile, not Retry (it w
 });
 
 test("every W4 refusal gets a plain explanation and the right retry decision", () => {
+  // Step 4d: an older record's Retry is the shared table's recovery for the
+  // code its message names. language-override-refused, revision-not-approved
+  // and token-expiring were retryable by the app's own flags; the shared
+  // table gives each `none` (a resend of the same key can't change them).
   const retryable: Record<string, boolean> = {
     "invocation-incompatible": false, "pinned-revision-unavailable": false, "plan-mismatch": false,
-    "stage-not-pinnable": false, "language-override-refused": true,
-    "revision-not-approved": true, "preflight-unavailable": true, "token-expiring": true,
+    "stage-not-pinnable": false, "language-override-refused": false,
+    "revision-not-approved": false, "preflight-unavailable": true, "token-expiring": false,
   };
   for (const [code, message] of Object.entries(W4)) {
     const p = failed(message);
@@ -47,7 +51,9 @@ test("an uncertain outcome still says so, and earlier mappings are unchanged", (
   assert.equal(lost?.retryable, false);
   assert.match(lost!.text, /uncertain/);
   assert.equal(failed("Error: permission denied (not-granted)")?.retryable, false);
-  assert.equal(failed("something unexpected")?.retryable, true);
+  // Step 4d: a message naming no known code offers no Retry (the shared
+  // table's rule for an unknown reason); it was retryable before.
+  assert.equal(failed("something unexpected")?.retryable, false);
   assert.equal(describeWriteProblem({ status: "ok", message: null }, "Graffiticode"), null);
 });
 
@@ -215,12 +221,12 @@ test("a structured reason gives the wording its code always had; its recovery de
 });
 
 // Review of #148 (1): a known reason's recovery decides, not the table.
-test("a known reason with recovery none offers no Retry, though the old message mapping did", () => {
+test("a known reason with recovery none offers no Retry, and since 4d neither does the older record's mapping", () => {
   const p = structured({ reason: "revision-not-approved", recovery: recovery("none"), message: "Error: permission denied (revision-not-approved)" });
   assert.match(p!.text, /isn't approved for saving/);
   assert.equal(p!.retryable, false);
   assert.equal(canRetryWrite(p, { connectionId: "c1" }, "c1"), false);
-  assert.equal(failed("Error: permission denied (revision-not-approved)")!.retryable, true, "an older record keeps its mapping");
+  assert.equal(failed("Error: permission denied (revision-not-approved)")!.retryable, false, "an older record follows the shared table (4d)");
 });
 
 // Review of #148 (2): without a valid recovery, the outcome comes from the

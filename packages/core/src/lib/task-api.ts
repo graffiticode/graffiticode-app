@@ -111,7 +111,7 @@ export async function compileThroughConnection(
   { authToken, id, connectionId, idempotencyKey }:
   { authToken: string; id: string; connectionId: string; idempotencyKey: string },
 ) {
-  const post = bent(getBaseUrlForApi(), "POST", "json", 200, 400, 401, 403, 404, 409, 422, 500, 502, 503, {
+  const post = bent(getBaseUrlForApi(), "POST", "json", 200, 400, 401, 403, 404, 409, 422, 429, 500, 502, 503, {
     authorization: authToken,
     "x-graffiticode-storage-type": "persistent",
   });
@@ -130,7 +130,7 @@ export async function postCommand(
   { authToken, id, connectionId, idempotencyKey }:
   { authToken: string; id: string; connectionId: string; idempotencyKey: string },
 ) {
-  const post = bent(getBaseUrlForApi(), "POST", "json", 200, 400, 401, 403, 404, 409, 422, 500, 502, 503, {
+  const post = bent(getBaseUrlForApi(), "POST", "json", 200, 400, 401, 403, 404, 409, 422, 429, 500, 502, 503, {
     authorization: authToken,
   });
   return await post("/command", { id, data: {}, connectionId, idempotencyKey }) as any;
@@ -139,7 +139,7 @@ export async function postCommand(
 // A command's current outcome (api GET /command/:id, the statusUrl
 // postCommand answered with), for its own user.
 export async function getCommand({ authToken, statusUrl }: { authToken: string; statusUrl: string }) {
-  const get = bent(getBaseUrlForApi(), "GET", "json", 200, 401, 404, 500, 502, 503, {
+  const get = bent(getBaseUrlForApi(), "GET", "json", 200, 401, 404, 429, 500, 502, 503, {
     authorization: authToken,
   });
   return await get(statusUrl) as any;
@@ -150,7 +150,7 @@ export async function getCommand({ authToken, statusUrl }: { authToken: string; 
 // caller). The token travels in a header, never the URL, so it stays out of
 // request logs. Error statuses come back as the api's JSON body.
 export async function recompileTask({ authToken, id }: { authToken: string; id: string }) {
-  const get = bent(getBaseUrlForApi(), "GET", "json", 200, 400, 401, 403, 404, 500, 502, 503, {
+  const get = bent(getBaseUrlForApi(), "GET", "json", 200, 400, 401, 403, 404, 429, 500, 502, 503, {
     authorization: authToken,
   });
   return await get(`/data?id=${encodeURIComponent(id)}&refresh=1`) as any;

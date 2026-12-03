@@ -229,6 +229,20 @@ test("a refused command records the refusal's reason, and nothing compiles", asy
   assert.deepEqual(compiles(), []);
 });
 
+// Review of #170 (2a): a 429 refusal is read like any other: its body's
+// reason and recovery are recorded, not lost behind "Too Many Requests".
+test("a rate-limited command refusal (429) records its reason and recovery", async () => {
+  h.setCommand(() => ({ status: 429, body: { status: "error", error: { code: 429, message: "rate limited", reason: "rate-limited", category: "unavailable", recovery: { action: "retry-same-key", operation: null } }, data: null } }));
+  const item = await createItem(h, alice, { lang: "0176" });
+  assert.equal(item.lastWrite.status, "failed");
+  assert.match(item.lastWrite.message, /\(rate-limited\)/);
+  assert.doesNotMatch(item.lastWrite.message, /Too Many Requests/);
+  const stored = await storedLastWrite(item.id);
+  assert.equal(stored.reason, "rate-limited");
+  assert.deepEqual(stored.recovery, { action: "retry-same-key", operation: null });
+  assert.deepEqual(compiles(), []);
+});
+
 test("a chain the api says isn't a command compiles through the connection with the same key", async () => {
   for (const reason of ["no-effects", "commands-not-enabled"]) {
     await h.resetFirestore();
