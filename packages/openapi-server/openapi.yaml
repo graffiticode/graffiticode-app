@@ -257,6 +257,7 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
         "410": { $ref: "#/components/responses/Gone" }
+        "429": { $ref: "#/components/responses/DataRequestRateLimited" }
         "503": { $ref: "#/components/responses/DataRequestFailed" }
     patch:
       operationId: rename_item
@@ -403,6 +404,7 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/DataRequestRateLimited" }
         "503": { $ref: "#/components/responses/DataRequestFailed" }
 
   /items/{id}/spec:
@@ -710,6 +712,14 @@ components:
         answer, its answer was lost, or the compile was refused or lost.
         `code` is `data_request_failed`; `recovery.action` is `retry-same-key`
         when reading again may succeed.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    DataRequestRateLimited:
+      description: |
+        The data service refused the read as rate-limited (`reason:
+        rate-limited`). `code` is `data_request_failed`; `recovery` says what
+        may be done next.
       content:
         application/problem+json:
           schema: { $ref: "#/components/schemas/Problem" }

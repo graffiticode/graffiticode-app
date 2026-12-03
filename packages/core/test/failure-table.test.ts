@@ -71,6 +71,19 @@ test("statuses: each reason's own, else its category's", () => {
   assert.equal(statusFor("some-unknown-reason", "conflict"), 409);
 });
 
+test("statuses across categories: an explicit category wins, as in common (#523)", () => {
+  // A reason's own status only while the kept category is still its own.
+  assert.equal(statusFor("rate-limited", "permission"), 403);
+  assert.equal(statusFor("command-not-found", "permission"), 404);
+  assert.equal(statusFor("command-not-found", "malformed"), 400);
+  assert.equal(statusFor("rate-limited", "conflict"), 409);
+  // No (or an invalid) category: the reason's own.
+  assert.equal(statusFor("rate-limited"), 429);
+  assert.equal(statusFor("command-not-found"), 404);
+  assert.equal(statusFor("rate-limited", "not-a-category"), 429);
+  assert.equal(statusFor("some-unknown-reason"), 503);
+});
+
 test("generation codes: explicit aliases to registered reasons; codes without one carry none", () => {
   for (const [code, reason] of Object.entries(GENERATION_REASON_ALIASES)) {
     assert.ok(specOf(reason), `${code} → ${reason} isn't registered`);
@@ -107,6 +120,9 @@ test("an older write record's Retry follows the shared table, not a flag of its 
   // Changed in 4d (each was retryable before): the shared table gives none.
   assert.equal(retry("permission denied (token-expiring)"), false);
   assert.equal(retry("permission denied (language-override-refused)"), false);
+  // Owner decision (review of #170): with no Retry, the guidance names a new save.
+  assert.match(legacyWriteProblem("permission denied (language-override-refused)", "Graffiticode").text,
+    /Remove the override, then recompile to start a new save\.$/);
   assert.equal(retry("permission denied (revision-not-approved)"), false);
   // A message naming no known code: no evidence a resend is safe.
   assert.equal(retry("something unexpected"), false);

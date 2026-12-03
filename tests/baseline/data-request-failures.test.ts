@@ -279,3 +279,28 @@ test("REST keeps the api's reason on both data routes (#162)", async () => {
   const invalid = await conforms(await call(`/items/${id}/data`), "get_item_data");
   assert.equal(invalid.reason, undefined, "an invalid reason is dropped");
 });
+
+// Review of #170 (2b): a relayed reason's own status, on both data routes, is
+// documented (429, 404) and only while its category is still its own: an
+// explicit upstream category wins (common statusFor, #523).
+test("REST: a relayed reason's own status applies only in its own category, on both data routes (#170)", async () => {
+  const id = await readyItem();
+  const retry = { action: "retry-same-key", operation: null };
+  const cases: Array<[number, Record<string, unknown>, number, string]> = [
+    [429, { reason: "rate-limited", category: "unavailable", recovery: retry }, 429, "unavailable"],
+    [429, { reason: "rate-limited", recovery: retry }, 429, "unavailable"],
+    [429, { reason: "rate-limited", category: "permission", recovery: { action: "none", operation: null } }, 403, "permission"],
+    [404, { reason: "command-not-found", category: "permission" }, 404, "permission"],
+    [404, { reason: "command-not-found", category: "malformed" }, 400, "malformed"],
+  ];
+  for (const [upstream, error, expected, category] of cases) {
+    h.setData(() => ({ status: upstream, body: { status: "error", error: { message: "refused", ...error } } }));
+    for (const [path, op] of [[`/items/${id}/data`, "get_item_data"], [`/items/${id}?include=data`, "get_item"]] as const) {
+      const res = await call(path);
+      assert.equal(res.status, expected, `${path} ${JSON.stringify(error)}`);
+      const problem = await conforms(res, op);
+      assert.deepEqual([problem.code, problem.reason, problem.category], ["data_request_failed", error.reason, category], path);
+      if (error.recovery) assert.deepEqual(problem.recovery, error.recovery, path);
+    }
+  }
+});

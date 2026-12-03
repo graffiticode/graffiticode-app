@@ -54,10 +54,17 @@ export const classify = (reason: unknown): { category: FailureCategory; classifi
   return spec ? { category: spec.category, classified: true } : { category: "unavailable", classified: false };
 };
 
-// The HTTP status for a reason in a category: the reason's own when it is
-// registered, else the category's.
-export const statusFor = (reason: unknown, category: FailureCategory): number =>
-  specOf(reason)?.status ?? STATUS_FOR_CATEGORY[category];
+// The HTTP status for a reason in a category (common statusFor, #523). The
+// category, when a valid one is given, was decided where the failure was read
+// and is kept; otherwise the reason's (unavailable for an unregistered one). A
+// registered reason's own status (rate-limited 429, command-not-found 404)
+// applies only while that is still its category: a reason reclassified
+// upstream gets its category's status.
+export const statusFor = (reason: unknown, category?: unknown): number => {
+  const kept = typeof category === "string" && (FAILURE_TABLE.categories as string[]).includes(category) ? category as FailureCategory : classify(reason).category;
+  const spec = specOf(reason);
+  return spec && spec.category === kept ? spec.status : STATUS_FOR_CATEGORY[kept];
+};
 
 // The recovery for a reason in an operation (common recoveryFor). A recorded
 // state decides first; a failed record's retry-same-key is none (its key names

@@ -51,7 +51,7 @@ const REASON_PROBLEMS: readonly { codes: readonly string[]; problem: (brandName:
   { codes: ["pinned-revision-unavailable"], problem: () => ({ text: "The language version this save started on has been retired. Recompile the item to save it again (the write may repeat)." }) },
   { codes: ["plan-mismatch", "idempotency-key-reused"], problem: () => ({ text: "This save's inputs changed after it started. Recompile the item to save it again." }) },
   { codes: ["stage-not-pinnable"], problem: () => ({ text: "This item's pipeline includes a language that can't write through a connection." }) },
-  { codes: ["language-override-refused"], problem: () => ({ text: "You have a language-server override set for this language, and saves through a connection can't use one. Remove the override, then retry." }) },
+  { codes: ["language-override-refused"], problem: () => ({ text: "You have a language-server override set for this language, and saves through a connection can't use one. Remove the override, then recompile to start a new save." }) },
   { codes: ["revision-not-approved"], problem: () => ({ text: "This language's server version isn't approved for saving through a connection. Try again later; if it persists, contact support." }) },
   { codes: ["preflight-unavailable", "token-expiring", "policy-unavailable"], problem: () => ({ text: "A service didn't respond in time. Try again in a moment." }) },
 ];
