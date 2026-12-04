@@ -228,3 +228,17 @@ test("a spec cached before the compile gate isn't served for a failed program", 
   assert.equal(current.calls.model, 0);
 });
 
+
+// Error handling follow-up: getSpec's refusals are typed, so GraphQL carries their extensions
+// and openapi and MCP map them without reading the message. The messages are unchanged.
+test("getSpec's refusals carry typed extensions with their usual messages", async () => {
+  const deps = (item: any) => ({ ...GET_SPEC_DEPS, getItem: (async () => item) as any });
+  await assert.rejects(getSpec({ auth: {}, id: "gone" }, deps(null)), (err: any) =>
+    err.message === "Item not found: gone" && err.extensions?.code === "not_found" && err.extensions?.version === 1);
+  await assert.rejects(getSpec({ auth: {}, id: "empty" }, deps({})), (err: any) =>
+    err.message === "Item empty has no compiled task yet" && err.extensions?.code === "conflict" && err.extensions?.conflictReason === "not_ready");
+  const unavailable = new Unavailable("0177", "t1");
+  assert.deepEqual([unavailable.extensions.code, unavailable.extensions.category, (unavailable.extensions.recovery as any).action], ["unavailable", "unavailable", "retry-same-key"]);
+  const failed = new SpecCompileFailedError("0177", "t1", ["boom"]);
+  assert.deepEqual([failed.extensions.code, failed.extensions.category, (failed.extensions.recovery as any).action], ["spec_compile_failed", "malformed", "edit-source"]);
+});

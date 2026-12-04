@@ -3,6 +3,7 @@ import { generateSpec, specModelFor, SPEC_CACHE_VERSION } from "./lib/spec-gener
 import { generateRequestId } from "./lib/logger.js";
 import { db } from "./db.js";
 import { getItem } from "./items.js";
+import { ConflictError, NotFoundError } from "./errors.js";
 
 // Cached specs live on the item doc under `spec`. `coverage.missing` holds verbatim authored
 // strings, so the stored copy is clamped: an item doc already carries `code` (the full AST) and
@@ -71,10 +72,11 @@ export async function getSpec({ auth, id }, deps = GET_SPEC_DEPS) {
   const rid = generateRequestId();
   const item = await getItem({ auth, id, includeSpec: true });
   if (!item) {
-    throw new Error(`Item not found: ${id}`);
+    throw new NotFoundError(`Item not found: ${id}`);
   }
   if (!item.taskId) {
-    throw new Error(`Item ${id} has no compiled task yet`);
+    // Typed (error handling follow-up): the item exists but has no content yet.
+    throw new ConflictError("not_ready", `Item ${id} has no compiled task yet`);
   }
   const cached = (item as any).spec;
   if (isSpecCacheHit(cached, item.taskId)) {

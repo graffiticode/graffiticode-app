@@ -3,6 +3,7 @@
 // generator and the key (as for MCP in core mode).
 import { installationHosts } from "@graffiticode-app/core/profile/runtime";
 import { ApiProblem } from "./problems.js";
+import { structuredOf } from "./errors.js";
 
 const consoleApi = () => installationHosts().consoleApi;
 
@@ -24,9 +25,19 @@ export async function consoleSpec(id: string, forward: Record<string, string>) {
   const error = body?.errors?.[0];
   if (error || !body?.data?.spec) {
     const message = String(error?.message ?? `status ${res.status}`);
-    if (/not found/i.test(message)) throw new ApiProblem(404, "not_found", "Not found", { detail: `Item ${id} not found.` });
-    if (/no (associated )?task|not ready|generating/i.test(message)) throw new ApiProblem(409, "not_ready", "Not ready", { detail: "The item has no content yet." });
-    throw new ApiProblem(503, "unavailable", "Temporarily unavailable", { detail: `The spec couldn't be made: ${message}`, headers: { "Retry-After": "30" } });
+    // Mapped from the error's typed extensions (core spec.ts and
+    // spec-generation-service.ts), never from its message. Each problem keeps
+    // the status, code, title and detail it has always had, and adds the
+    // public category and recovery.
+    const typed = structuredOf(error);
+    const fields = typed ? { category: typed.category, recovery: typed.recovery } : {};
+    if (typed?.code === "not_found") throw new ApiProblem(404, "not_found", "Not found", { detail: `Item ${id} not found.`, ...fields });
+    if (typed?.code === "conflict") throw new ApiProblem(409, "not_ready", "Not ready", { detail: "The item has no content yet.", ...fields });
+    // The item's own program doesn't compile: asking again fails the same way.
+    if (typed?.code === "spec_compile_failed") throw new ApiProblem(409, "spec_compile_failed", "Conflict", { detail: message, ...fields });
+    // Anything else, typed unavailable or untyped (a model or transport
+    // failure), is temporary.
+    throw new ApiProblem(503, "unavailable", "Temporarily unavailable", { detail: `The spec couldn't be made: ${message}`, headers: { "Retry-After": "30" }, ...fields });
   }
   return body.data.spec as { spec: string; lang: string; itemId: string; coverage: { checked: number; missing: string[] } };
 }

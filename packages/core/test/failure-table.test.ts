@@ -103,8 +103,8 @@ test("generation codes: explicit aliases to registered reasons; codes without on
   assert.equal(generationReasonOf("not-a-reason"), null);
   // graffiticode#526 registered the four codes that had none.
   assert.deepEqual(
-    ["credentials_refused", "generation_failed", "compiler-output-invalid", "verification-failed"].map(generationReasonOf),
-    ["credentials-refused", "generation-failed", "compiler-output-invalid", "verification-failed"]);
+    ["credentials_refused", "generation_failed", "compiler-output-invalid", "verification-failed", "out_of_scope"].map(generationReasonOf),
+    ["credentials-refused", "generation-failed", "compiler-output-invalid", "verification-failed", "out-of-scope"]);
   assert.deepEqual(GENERATION_CODES_WITHOUT_REASON, []);
 });
 

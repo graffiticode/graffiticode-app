@@ -17,6 +17,7 @@ import { modelForProvider } from "./llm-models.js";
 import { recordTokenUsage } from "./token-usage-service.js";
 import { anthropicAuthHeaders, anthropicCredentialsConfigured } from "./anthropic-auth.js";
 import { isBlocking } from "./compile-problems.js";
+import { errorExtensions } from "./public-error.js";
 
 // Translation is faithfulness-critical and constrained (annotated src + instructions + the
 // completeness contract fully determine the output), and get_spec sits in the hot path — so a
@@ -279,6 +280,9 @@ export function withCompiledData(annSrc: string, compiled: any): string {
 export class SpecDataUnavailableError extends Error {
   readonly code = "SPEC_DATA_UNAVAILABLE";
   readonly retryable = true;
+  // Typed for callers (error handling follow-up): temporary, so the same read
+  // may be asked again.
+  readonly extensions = errorExtensions({ code: "unavailable", category: "unavailable", recovery: { action: "retry-same-key", operation: "read" } });
   constructor(lang: string, taskId: string) {
     super(`get_spec: the compiled design for this L${lang} item is temporarily unavailable, and its recipe cannot be written without it. Nothing was generated or cached; retry get_spec. (task ${taskId})`);
     this.name = "SpecDataUnavailableError";
@@ -294,6 +298,9 @@ export class SpecDataUnavailableError extends Error {
 export class SpecCompileFailedError extends Error {
   readonly code = "SPEC_COMPILE_FAILED";
   readonly retryable = false;
+  // Typed for callers (error handling follow-up): the item's own program
+  // fails to compile, so asking again fails the same way until it is edited.
+  readonly extensions = errorExtensions({ code: "spec_compile_failed", category: "malformed", recovery: { action: "edit-source", operation: "read" } });
   readonly diagnostics: any[];
   constructor(lang: string, taskId: string, diagnostics: any[]) {
     const said = diagnostics.map((d) => (typeof d === "string" ? d : d?.message ?? JSON.stringify(d))).join("; ");
