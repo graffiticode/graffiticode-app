@@ -1,6 +1,6 @@
 {
   "repository": "graffiticode/graffiticode",
-  "commit": "8c66abf1636bfb2a41109319ad9007c617b73fca",
+  "commit": "6102618341f3539bcfc1b11d38034983de40e7c0",
   "files": {
     "failures.json": {
       "path": "languages/l0000/crates/core/src/failures.json",
