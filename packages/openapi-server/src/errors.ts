@@ -7,7 +7,7 @@ import { statusFor } from "@graffiticode-app/core/lib/failure-table";
 // its code, category and recovery, and a conflict's own reason. Its HTTP status
 // is the shared table's (step 4d): the api reason's own when it has one (e.g.
 // rate-limited 429), else its category's.
-const structuredOf = (e: any) => {
+export const structuredOf = (e: any) => {
   const ext = e?.extensions;
   if (!ext || typeof ext !== "object" || ext.version !== PUBLIC_ERROR_VERSION) return null;
   const category = categoryOf(ext.category);

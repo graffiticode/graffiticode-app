@@ -1,14 +1,14 @@
 {
   "repository": "graffiticode/graffiticode",
-  "commit": "b111c5bb47b5ccc41072bc38c6d9fe17b41f27e2",
+  "commit": "6102618341f3539bcfc1b11d38034983de40e7c0",
   "files": {
     "failures.json": {
       "path": "languages/l0000/crates/core/src/failures.json",
-      "sha256": "4973b151744c0b342a7074af8e3504b47a34ebcf7df2a30a1ca9b596371d78cf"
+      "sha256": "89a037c722519e71c4c4e75a519d054342d9e35b5d2e3ec53185c83a542989c7"
     },
     "public-errors.json": {
       "path": "packages/common/fixtures/public-errors.json",
-      "sha256": "497c3fb94e4b329f2eeeb9235404a9759111780e7697fc6108b7a62121d3c8bb"
+      "sha256": "e7d59735c99be67cfbfb17748c91534d0d15902c3cdae281287df9a91a693007"
     }
   }
 }

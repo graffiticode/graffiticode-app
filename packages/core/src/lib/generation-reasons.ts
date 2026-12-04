@@ -24,6 +24,8 @@ export const GENERATION_REASON_ALIASES: Readonly<Record<string, string>> = Objec
   "compiler-output-invalid": "compiler-output-invalid",
   // Repair stopped with no diagnostic code (graffiticode#526).
   "verification-failed": "verification-failed",
+  // The request fit none of the installation's languages (graffiticode#541).
+  out_of_scope: "out-of-scope",
 });
 
 // App codes with no registered reason yet. Each needs a reason in
