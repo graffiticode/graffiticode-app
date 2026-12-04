@@ -1,6 +1,6 @@
 # Respondent sessions: the console's transition contract
 
-**Status:** implemented behind `RESPONDENT_SESSIONS=on` (default off), 2026-12-01. It follows the accepted compile-only plan for L0182 (graffiticode repo, `docs/c4-identity-alternative.md`, #506). That plan keeps L0182 on its compiler's deterministic draw and retires the C4 continuation protocol. This contract replaces the continuation parts of [respondent-sessions-proposal.md](respondent-sessions-proposal.md) §4.4 for the console. The merged C4 continuation code (the respondent-authority route, claim and transfer actions, console steps, locks and destination hiding, recovery) was removed 2026-12-03.
+**Status:** implemented behind `RESPONDENT_SESSIONS=on` (default off), 2026-12-01. It follows the C4 plan for L0182 (graffiticode repo, `docs/c4-identity-alternative.md`): first compile-only (#506), then, after the owner's 2026-12-01 correction, ordinary identity interpretation, live since 2026-12-03. Either way L0182 keeps its compiler's deterministic draw and the C4 continuation protocol is retired. This contract replaces the continuation parts of [respondent-sessions-proposal.md](respondent-sessions-proposal.md) §4.4 for the console. The merged C4 continuation code (the respondent-authority route, claim and transfer actions, console steps, locks and destination hiding, recovery) was removed 2026-12-03.
 
 ## The session
 

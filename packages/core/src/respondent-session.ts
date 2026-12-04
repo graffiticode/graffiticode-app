@@ -1,5 +1,6 @@
-// The respondent-session foundation (docs/respondent-sessions-proposal.md §4.2; the
-// graffiticode repo's C4: docs/c4-l0182-assignment-plan.md, docs/c4-runtime-lifecycle.md).
+// The respondent-session foundation (docs/respondent-sessions-proposal.md §4.2 and
+// docs/respondent-sessions-transition.md; the graffiticode repo's C4:
+// docs/c4-identity-alternative.md).
 //
 // A respondent-bound language (the catalog's `respondent`, only L0182) folds a session into
 // its programs: `session-id get-val-public "itemId"`. Today every parse folds the item's own
