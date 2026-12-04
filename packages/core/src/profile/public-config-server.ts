@@ -29,7 +29,10 @@ export const BUILT_IN_FIREBASE_WEB_CONFIG: FirebaseWebConfig = {
 // Where the platform's snapshot language (L0013) publishes item thumbnails.
 // A platform location, so the default for every installation that doesn't
 // name its own (hosts.thumbnails).
-export const BUILT_IN_THUMBNAILS = "https://storage.googleapis.com/graffiticode.appspot.com/thumbnails";
+// C5d activation step 5: Broker publishes captures as `{item}.png` at the root of
+// `graffiticode-thumbnails` (graffiticode packages/broker/src/gcs.ts); the old
+// `graffiticode.appspot.com/thumbnails` prefix is frozen once direct uploads are off.
+export const BUILT_IN_THUMBNAILS = "https://storage.googleapis.com/graffiticode-thumbnails";
 
 // The built-in installation's document metadata: what the console's
 // _document and the app's layout carried before slice 3.
