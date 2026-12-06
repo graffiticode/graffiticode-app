@@ -51,8 +51,8 @@ test('still unanswered after the attempts: an error that keeps the key, and no n
   assert.deepEqual(keys, ['snap:i:k1', 'snap:i:k1', 'snap:i:k1']);
 });
 
-test('a refusal is final: never retried', async () => {
-  for (const [status, reason] of [[403, 'not-granted'], [409, 'idempotency-key-reused'], [400, 'malformed'], [401, 'no-user']] as const) {
+test('a refusal of the request is final: never retried', async () => {
+  for (const [status, reason] of [[409, 'idempotency-key-reused'], [400, 'malformed']] as const) {
     let sends = 0;
     await assert.rejects(
       runSnapCommand('snap:i:k1', { send: async () => { sends++; return refused(status, reason); }, read: async () => assert.fail('no read'), ...noWait }),
@@ -96,9 +96,24 @@ test('a failed or uncertain command is an error with its reason, not retried', a
   }
 });
 
-test('isTransient: only no answer, a lost body, 429 and 5xx', () => {
+test('a refusal of the credentials stops the attempt but keeps the key: never retried, unknown', async () => {
+  for (const [status, reason] of [[401, 'no-user'], [403, 'not-granted']] as const) {
+    let sends = 0;
+    await assert.rejects(
+      runSnapCommand('snap:i:k1', { send: async () => { sends++; return refused(status, reason); }, read: async () => assert.fail('no read'), ...noWait }),
+      (e: any) => e instanceof SnapCommandError && e.reason === reason && e.status === status && e.unknown,
+    );
+    assert.equal(sends, 1, `${status} ${reason}`);
+  }
+});
+
+test('isTransient: only no answer, a lost or unverified body, 429 and 5xx', () => {
   assert.equal(isTransient({ status: 0, body: null }), true);
   assert.equal(isTransient({ status: 200, body: null }), true);
+  assert.equal(isTransient(ok({ commandId: 'c:1' })), true, 'no outcome');
+  assert.equal(isTransient(ok({ ...completed, outcome: 'done' })), true, 'an outcome the api never answers');
+  assert.equal(isTransient(ok({ ...completed, statusUrl: 'https://elsewhere.test/x' })), true, 'a statusUrl off the command route');
+  assert.equal(isTransient(ok({ ...completed, commandId: 42 })), true, 'no command id');
   assert.equal(isTransient({ status: 429, body: {} }), true);
   assert.equal(isTransient({ status: 502, body: {} }), true);
   assert.equal(isTransient(ok(completed)), false);
@@ -132,17 +147,19 @@ test('captureOnce: a failed capture frees the item for a new request', async () 
 // what was admitted, the duplicate the review reproduced.
 const fakeApi = () => {
   const byKey = new Map<string, { commandId: string; outcome: string }>();
+  let done = false;
   const api = {
     commands: 0,
     sent: [] as { key: string; taskId: string }[],
     answer: (c: { commandId: string; outcome: string }) => ok({ ...c, result: c.outcome === 'completed' ? 'available' : 'none', statusUrl: `/command/${encodeURIComponent(c.commandId)}` }),
     send: async (key: string, taskId: string) => {
       api.sent.push({ key, taskId });
-      if (!byKey.has(key)) byKey.set(key, { commandId: `c:${++api.commands}`, outcome: 'pending' });
+      if (!byKey.has(key)) byKey.set(key, { commandId: `c:${++api.commands}`, outcome: done ? 'completed' : 'pending' });
       return api.answer(byKey.get(key)!);
     },
     read: async (url: string) => api.answer([...byKey.values()].find(c => url.endsWith(encodeURIComponent(c.commandId)))!),
-    finish: () => { for (const c of byKey.values()) c.outcome = 'completed'; },
+    // Completes every command, and any admitted from now on.
+    finish: () => { done = true; for (const c of byKey.values()) c.outcome = 'completed'; },
   };
   return api;
 };
@@ -195,7 +212,7 @@ test('regression: a click after a lost answer resumes the same key', async () =>
 
 test('a final answer clears the kept capture; an unknown one or an unexpected error keeps it', async () => {
   const cases: [string, () => Promise<any>, boolean][] = [
-    ['refused', async () => { throw new SnapCommandError('x', { reason: 'not-granted', status: 403 }); }, false],
+    ['refused', async () => { throw new SnapCommandError('x', { reason: 'idempotency-key-reused', status: 409 }); }, false],
     ['failed', async () => { throw new SnapCommandError('x', { reason: 'stage-failed', status: 200, commandId: 'c:1' }); }, false],
     ['timeout', async () => { throw new SnapCommandError('x', { reason: 'timeout', status: 0, unknown: true }); }, true],
     ['unexpected', async () => { throw new Error('boom'); }, true],
@@ -262,4 +279,102 @@ test('browserCaptureStore keeps a capture across a reload; ignores what is not o
   } finally {
     delete (globalThis as any).localStorage;
   }
+});
+
+// Resuming against the stand-in api: a first click that times out pending, then
+// later clicks through `send`, which may answer something else first.
+const resumeHarness = (store: ReturnType<typeof memoryCaptureStore>) => {
+  const api = fakeApi();
+  const p = prepared();
+  let t = 0;
+  const click = (send?: (k: string, taskId: string) => Promise<any>) => captureWithResume('u:item', {
+    store, prepare: p.prepare,
+    run: (c: any, onCommand: any) => runSnapCommand(c.key, {
+      send: k => (send ?? api.send)(k, c.taskId), read: url => api.read(url), onCommand,
+      sleep: async () => { t += 1000; }, now: () => t, pollMs: 1000, deadlineMs: 3000, backoffMs: () => 0, attempts: 2,
+    }),
+  });
+  return { api, p, click };
+};
+
+test('regression: quota-full storage keeps the capture in memory, and reads it back from there', async () => {
+  const data = new Map<string, string>();
+  let full = false;
+  (globalThis as any).localStorage = {
+    getItem: (k: string) => data.get(k) ?? null,
+    setItem: (k: string, v: string) => { if (full) throw new DOMException('quota', 'QuotaExceededError'); data.set(k, v); },
+    removeItem: (k: string) => { data.delete(k); },
+  };
+  try {
+    full = true;
+    const store = browserCaptureStore();
+    const { api, p, click } = resumeHarness(store);
+    await assert.rejects(click(), (e: any) => e.reason === 'pending' && e.unknown);
+    assert.equal(data.size, 0, 'nothing reached storage');
+    assert.equal(store.get('u:item')?.key, 'snap:item:k1', 'read back from memory, though storage is readable');
+    api.finish();
+    assert.equal((await click()).outcome, 'completed');
+    assert.equal(api.commands, 1, 'one command, not two');
+    assert.equal(p.count(), 1, 'one task prepared, not two');
+    assert.equal(store.get('u:item'), null);
+
+    // Saved once, then an update the full storage refuses: the newer one, in memory, wins.
+    full = false;
+    store.set('u:item', { taskId: 't', key: 'snap:item:k9' });
+    full = true;
+    store.set('u:item', { taskId: 't', key: 'snap:item:k9', commandId: 'c:9', statusUrl: '/command/c%3A9' });
+    assert.equal(store.get('u:item')?.commandId, 'c:9');
+    store.delete('u:item');
+    assert.equal(store.get('u:item'), null, 'delete clears both');
+  } finally {
+    delete (globalThis as any).localStorage;
+  }
+});
+
+test('regression: a credential refusal while resuming keeps the binding; renewed credentials resume it', async () => {
+  const store = memoryCaptureStore();
+  const { api, p, click } = resumeHarness(store);
+  await assert.rejects(click(), (e: any) => e.reason === 'pending' && e.unknown);
+  const bound = store.get('u:item');
+  for (const [status, reason] of [[401, 'no-user'], [403, 'not-granted']] as const) {
+    await assert.rejects(click(async () => refused(status, reason)), (e: any) => e.status === status && e.unknown);
+    assert.deepEqual(store.get('u:item'), bound, `${status}: the binding to c:1 is kept`);
+  }
+  api.finish();
+  const out = await click();
+  assert.equal(out.commandId, 'c:1');
+  assert.equal(api.commands, 1);
+  assert.equal(p.count(), 1);
+});
+
+test('regression: a malformed 200 is unverified, sent again under the same key, and never clears the binding', async () => {
+  const malformed = [
+    ok({ commandId: 'c:1' }),
+    ok({ commandId: 'c:1', outcome: 'completed' }),
+    ok({ ...completed, outcome: 'done' }),
+    ok({ outcome: 'failed', statusUrl: '/command/c%3A1' }),
+    { status: 200, body: { status: 'success', data: 'completed' } },
+  ];
+  for (const answer of malformed) {
+    const store = memoryCaptureStore();
+    const { api, p, click } = resumeHarness(store);
+    const keys: string[] = [];
+    await assert.rejects(
+      click(async k => { keys.push(k); return answer; }),
+      (e: any) => e instanceof SnapCommandError && e.reason === 'unverified-answer' && e.unknown,
+    );
+    assert.deepEqual(keys, ['snap:item:k1', 'snap:item:k1'], JSON.stringify(answer));
+    assert.equal(store.get('u:item')?.key, 'snap:item:k1');
+    api.finish();
+    assert.equal((await click()).outcome, 'completed');
+    assert.equal(api.commands, 1);
+    assert.equal(p.count(), 1);
+  }
+});
+
+test('regression: a malformed status read, or one about another command, is read again, not taken as final', async () => {
+  const reads = [ok({ commandId: 'c:1' }), ok({ ...completed, commandId: 'c:2' }), ok({ ...completed, outcome: 'failed', statusUrl: undefined }), ok(completed)];
+  const out = await runSnapCommand('snap:i:k1', { send: async () => ok(pending), read: async () => reads.shift()!, ...noWait });
+  assert.deepEqual(out, { commandId: 'c:1', outcome: 'completed', result: 'available' });
+  assert.equal(reads.length, 0);
 });

@@ -18,8 +18,10 @@
 // answer, a timeout, still pending) leaves its outcome unknown, so the prepared
 // task, the key and the command it named are kept (CaptureStore): the next
 // click resumes that request under the same key instead of starting another
-// command. Only a final answer (completed, failed, uncertain, or a refusal)
-// lets the next click make a new key.
+// command. So does a refusal of the credentials (401, 403), and a reply that
+// doesn't verify as a command. Only a final answer (a verified completed,
+// failed or uncertain command, or a refusal of the request itself) lets the
+// next click make a new key.
 
 export type CommandAnswer = { status: number; body: any };
 export type SnapOutcome = { commandId: string; outcome: string; result: string };
@@ -50,10 +52,25 @@ export const snapCommandKey = (itemId: string, uuid: string) => {
   return key;
 };
 
+// A command the api named, checked before anything is decided by it: an id, an
+// outcome the api answers, and a statusUrl on the api's command route. A reply
+// that isn't one is unverified, and decides nothing about the key.
+const OUTCOMES = new Set(["pending", "completed", "failed", "uncertain"]);
+export const isCommandData = (data: any) =>
+  !!data && typeof data === "object" &&
+  typeof data.commandId === "string" && /^c:[A-Za-z0-9]{1,128}$/.test(data.commandId) &&
+  typeof data.outcome === "string" && OUTCOMES.has(data.outcome) &&
+  typeof data.statusUrl === "string" && data.statusUrl.startsWith("/command/");
+
 // Worth sending again under the same key: nothing answered, the answer was
-// lost, or the api said to come back (429, 5xx).
+// lost or unverified, or the api said to come back (429, 5xx).
 export const isTransient = ({ status, body }: CommandAnswer) =>
-  status === 0 || status === 429 || status >= 500 || (status === 200 && !body?.data);
+  status === 0 || status === 429 || status >= 500 || (status === 200 && !isCommandData(body?.data));
+
+// A refusal of the credentials (an expired or missing token, a grant not held):
+// it says nothing about a command an earlier attempt under the key may have
+// started, so the attempt stops and the key is kept for renewed credentials.
+const CREDENTIAL_REFUSALS = new Set([401, 403]);
 
 type Deps = {
   send: (key: string, signal: AbortSignal) => Promise<CommandAnswer>;
@@ -124,11 +141,16 @@ export async function runSnapCommand(key: string, {
     if (attempt < attempts) await sleep(Math.max(0, Math.min(backoffMs(attempt), left())));
   }
   if (isTransient(answer)) {
-    const reason = answer.timedOut ? "timeout" : answer.body?.error?.reason ?? "unavailable";
+    const reason = answer.timedOut ? "timeout"
+      : answer.status === 200 ? "unverified-answer"
+      : answer.body?.error?.reason ?? "unavailable";
     throw unknown("the capture request went unanswered; its key was kept for a retry", reason, answer.status);
   }
   if (answer.status !== 200) {
     const reason = answer.body?.error?.reason ?? `http-${answer.status}`;
+    if (CREDENTIAL_REFUSALS.has(answer.status)) {
+      throw unknown(`the capture's credentials were refused (${reason}); its key was kept for a retry`, reason, answer.status);
+    }
     throw new SnapCommandError(`the capture was refused: ${reason}`, { reason, status: answer.status });
   }
   let data = answer.body.data;
@@ -139,7 +161,8 @@ export async function runSnapCommand(key: string, {
     await sleep(Math.max(0, Math.min(pollMs, left())));
     if (left() <= 0) throw stillRunning();
     const polled = await bounded(signal => read(data.statusUrl, signal), callTime());
-    if (isTransient(polled)) continue;
+    // Unverified, or about another command: read again.
+    if (isTransient(polled) || polled.body.data.commandId !== data.commandId) continue;
     if (polled.status !== 200) {
       const reason = polled.body?.error?.reason ?? `http-${polled.status}`;
       throw unknown(`the capture's status couldn't be read: ${reason}`, reason, polled.status, data.commandId ?? null);
@@ -187,9 +210,12 @@ export const browserCaptureStore = (prefix = "gc:snap-capture:"): CaptureStore =
     try { return typeof localStorage === "undefined" ? null : localStorage; } catch { return null; }
   };
   return {
+    // What setItem couldn't save is in memory, and newer than anything stored.
     get: id => {
+      const kept = fallback.get(id);
+      if (kept) return kept;
       const s = storage();
-      if (!s) return fallback.get(id);
+      if (!s) return null;
       try {
         const v = JSON.parse(s.getItem(prefix + id) ?? "null");
         return isPrepared(v) ? v : null;
@@ -197,7 +223,13 @@ export const browserCaptureStore = (prefix = "gc:snap-capture:"): CaptureStore =
     },
     set: (id, c) => {
       const s = storage();
-      try { if (s) return s.setItem(prefix + id, JSON.stringify(c)); } catch { /* full or refused */ }
+      try {
+        if (s) {
+          s.setItem(prefix + id, JSON.stringify(c));
+          fallback.delete(id);
+          return;
+        }
+      } catch { /* full or refused */ }
       fallback.set(id, c);
     },
     delete: id => {
