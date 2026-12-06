@@ -48,10 +48,11 @@ export async function generateThumbnail({ user, itemId }: { user: any; itemId: s
           return { taskId, key: snapCommandKey(itemId, crypto.randomUUID()) };
         },
         // The capture, as a command under this request's one key. ~10s.
-        run: ({ taskId, key }, onCommand) => runSnapCommand(key, {
+        run: ({ taskId, key, commandId }, onCommand) => runSnapCommand(key, {
           send: async (k, signal) => postApiCommand({ accessToken: await user.getToken(), id: taskId, idempotencyKey: k, signal }),
           read: async (statusUrl, signal) => getApiCommand({ accessToken: await user.getToken(), statusUrl, signal }),
           onCommand,
+          expectCommandId: commandId ?? null,
         }),
       });
     } finally {

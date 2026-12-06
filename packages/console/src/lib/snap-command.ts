@@ -18,8 +18,9 @@
 // answer, a timeout, still pending) leaves its outcome unknown, so the prepared
 // task, the key and the command it named are kept (CaptureStore): the next
 // click resumes that request under the same key instead of starting another
-// command. So does a refusal of the credentials (401, 403), and a reply that
-// doesn't verify as a command. Only a final answer (a verified completed,
+// command. So does a refusal of the credentials (401, 403), a reply whose
+// envelope doesn't verify as a command, and a reply about a command other than
+// the one the capture is bound to. Only a final answer (a verified completed,
 // failed or uncertain command, or a refusal of the request itself) lets the
 // next click make a new key.
 
@@ -62,10 +63,19 @@ export const isCommandData = (data: any) =>
   typeof data.outcome === "string" && OUTCOMES.has(data.outcome) &&
   typeof data.statusUrl === "string" && data.statusUrl.startsWith("/command/");
 
+// A success the api's envelope agrees on: `status: "success"`, no error, and a
+// command in `data`. An envelope that contradicts itself (an error carrying
+// completed data) is not one.
+export const isVerifiedSuccess = ({ status, body }: CommandAnswer) =>
+  status === 200 && !!body && typeof body === "object" &&
+  body.status === "success" && body.error == null && isCommandData(body.data);
+
+const noAnswer = (status: number) => status === 0 || status === 429 || status >= 500;
+
 // Worth sending again under the same key: nothing answered, the answer was
 // lost or unverified, or the api said to come back (429, 5xx).
-export const isTransient = ({ status, body }: CommandAnswer) =>
-  status === 0 || status === 429 || status >= 500 || (status === 200 && !isCommandData(body?.data));
+export const isTransient = (answer: CommandAnswer) =>
+  noAnswer(answer.status) || (answer.status === 200 && !isVerifiedSuccess(answer));
 
 // A refusal of the credentials (an expired or missing token, a grant not held):
 // it says nothing about a command an earlier attempt under the key may have
@@ -86,6 +96,9 @@ type Deps = {
   requestTimeoutMs?: number;
   // Told the command as soon as an answer names it.
   onCommand?: (ref: CommandRef) => void;
+  // The command a resumed request is bound to: an answer naming any other is
+  // unverified, and decides nothing.
+  expectCommandId?: string | null;
 };
 
 type Bounded = CommandAnswer & { timedOut?: boolean };
@@ -127,6 +140,7 @@ export async function runSnapCommand(key: string, {
   deadlineMs = 120_000,
   requestTimeoutMs = 30_000,
   onCommand = () => {},
+  expectCommandId = null,
 }: Deps): Promise<SnapOutcome> {
   const start = now();
   const left = () => deadlineMs - (now() - start);
@@ -134,23 +148,29 @@ export async function runSnapCommand(key: string, {
   const unknown = (message: string, reason: string, status: number, commandId: string | null = null) =>
     new SnapCommandError(message, { reason, status, commandId, unknown: true });
 
+  // Decided by: a refusal, or a verified success about the bound command.
+  const decides = (a: Bounded) => !isTransient(a) &&
+    (a.status !== 200 || !expectCommandId || a.body.data.commandId === expectCommandId);
+
   let answer: Bounded = { status: 0, body: null };
   for (let attempt = 1; attempt <= attempts && left() > 0; attempt++) {
     answer = await bounded(signal => send(key, signal), callTime());
-    if (!isTransient(answer)) break;
+    if (decides(answer)) break;
     if (attempt < attempts) await sleep(Math.max(0, Math.min(backoffMs(attempt), left())));
   }
-  if (isTransient(answer)) {
+  if (!decides(answer)) {
     const reason = answer.timedOut ? "timeout"
       : answer.status === 200 ? "unverified-answer"
       : answer.body?.error?.reason ?? "unavailable";
-    throw unknown("the capture request went unanswered; its key was kept for a retry", reason, answer.status);
+    throw unknown("the capture request went unanswered; its key was kept for a retry", reason, answer.status, expectCommandId);
   }
   if (answer.status !== 200) {
     const reason = answer.body?.error?.reason ?? `http-${answer.status}`;
     if (CREDENTIAL_REFUSALS.has(answer.status)) {
-      throw unknown(`the capture's credentials were refused (${reason}); its key was kept for a retry`, reason, answer.status);
+      throw unknown(`the capture's credentials were refused (${reason}); its key was kept for a retry`, reason, answer.status, expectCommandId);
     }
+    // Bound to a command, a refusal says nothing about it: kept.
+    if (expectCommandId) throw unknown(`the capture was refused (${reason}); its command is unresolved`, reason, answer.status, expectCommandId);
     throw new SnapCommandError(`the capture was refused: ${reason}`, { reason, status: answer.status });
   }
   let data = answer.body.data;
@@ -161,12 +181,13 @@ export async function runSnapCommand(key: string, {
     await sleep(Math.max(0, Math.min(pollMs, left())));
     if (left() <= 0) throw stillRunning();
     const polled = await bounded(signal => read(data.statusUrl, signal), callTime());
-    // Unverified, or about another command: read again.
-    if (isTransient(polled) || polled.body.data.commandId !== data.commandId) continue;
+    if (noAnswer(polled.status)) continue;
     if (polled.status !== 200) {
       const reason = polled.body?.error?.reason ?? `http-${polled.status}`;
       throw unknown(`the capture's status couldn't be read: ${reason}`, reason, polled.status, data.commandId ?? null);
     }
+    // Unverified, or about another command: read again.
+    if (!isVerifiedSuccess(polled) || polled.body.data.commandId !== data.commandId) continue;
     data = polled.body.data;
   }
   return finished(data);
@@ -205,36 +226,28 @@ const isPrepared = (v: any): v is PreparedCapture =>
 // Kept in localStorage, so a reload resumes the request too; in memory where
 // there is none (or it refuses).
 export const browserCaptureStore = (prefix = "gc:snap-capture:"): CaptureStore => {
-  const fallback = memoryCaptureStore();
+  // Authoritative for this page: every capture set and every deletion is here,
+  // whatever storage did with it. Storage only carries captures to a later page
+  // (a reload), so it is read only for an id this page hasn't touched.
+  const memory = new Map<string, PreparedCapture | null>();
   const storage = (): Storage | null => {
     try { return typeof localStorage === "undefined" ? null : localStorage; } catch { return null; }
   };
   return {
-    // What setItem couldn't save is in memory, and newer than anything stored.
     get: id => {
-      const kept = fallback.get(id);
-      if (kept) return kept;
-      const s = storage();
-      if (!s) return null;
+      if (memory.has(id)) return memory.get(id) ?? null;
       try {
-        const v = JSON.parse(s.getItem(prefix + id) ?? "null");
+        const v = JSON.parse(storage()?.getItem(prefix + id) ?? "null");
         return isPrepared(v) ? v : null;
       } catch { return null; }
     },
     set: (id, c) => {
-      const s = storage();
-      try {
-        if (s) {
-          s.setItem(prefix + id, JSON.stringify(c));
-          fallback.delete(id);
-          return;
-        }
-      } catch { /* full or refused */ }
-      fallback.set(id, c);
+      memory.set(id, c);
+      try { storage()?.setItem(prefix + id, JSON.stringify(c)); } catch { /* full or refused: memory holds it */ }
     },
     delete: id => {
-      try { storage()?.removeItem(prefix + id); } catch { /* refused */ }
-      fallback.delete(id);
+      memory.set(id, null);
+      try { storage()?.removeItem(prefix + id); } catch { /* refused: memory records the deletion */ }
     },
   };
 };
@@ -242,8 +255,9 @@ export const browserCaptureStore = (prefix = "gc:snap-capture:"): CaptureStore =
 // One request for an item's capture, resumed while its outcome is unknown. A
 // kept capture is sent again under its own key and task (the api answers the
 // command that key names), without preparing a new one. The kept state goes
-// only on a final answer: anything else (unanswered, timed out, still pending,
-// an unexpected error) keeps it for the next request.
+// only on a final answer about its own command: anything else (unanswered,
+// timed out, still pending, refused while bound to a command, an answer about
+// another command, an unexpected error) keeps it for the next request.
 export async function captureWithResume(id: string, { store, prepare, run }: {
   store: CaptureStore;
   prepare: () => Promise<{ taskId: string; key: string }>;
@@ -254,16 +268,33 @@ export async function captureWithResume(id: string, { store, prepare, run }: {
     capture = await prepare();
     store.set(id, capture);
   }
+  // The command this capture is bound to, once an answer named one: nothing
+  // about another command updates or clears it.
+  const bound = capture.commandId ?? null;
+  const about = (commandId: string | null | undefined) => !bound || commandId === bound;
   const onCommand = (ref: CommandRef) => {
+    if (!about(ref.commandId)) return;
     capture = { ...capture!, commandId: ref.commandId ?? capture!.commandId ?? null, statusUrl: ref.statusUrl ?? capture!.statusUrl ?? null };
     store.set(id, capture);
   };
+  const elsewhere = (commandId: string | null) => new SnapCommandError(
+    `an answer named ${commandId}, not this capture's ${bound}; its key was kept`,
+    { reason: "unverified-answer", status: 200, commandId: bound, unknown: true },
+  );
+  let out: SnapOutcome;
   try {
-    const out = await run(capture, onCommand);
-    store.delete(id);
-    return out;
+    out = await run(capture, onCommand);
   } catch (e) {
-    if (e instanceof SnapCommandError && !e.unknown) store.delete(id);
+    if (e instanceof SnapCommandError && !e.unknown) {
+      if (about(e.commandId)) store.delete(id);
+      // A final answer about another command, or a refusal, says nothing about
+      // the bound one: kept, and reported as unknown.
+      else if (e.commandId) throw elsewhere(e.commandId);
+      else throw new SnapCommandError(`${e.message}; its command ${bound} is unresolved`, { reason: e.reason, status: e.status, commandId: bound, unknown: true });
+    }
     throw e;
   }
+  if (!about(out.commandId)) throw elsewhere(out.commandId);
+  store.delete(id);
+  return out;
 }
