@@ -296,3 +296,41 @@ export const postApiCompile = async ({ accessToken, id, data, connectionId = nul
     throw x;
   }
 };
+
+// The api's answer to a command request, whatever its status: `status` is the
+// HTTP status, 0 when nothing answered (a network error), and `body` the api's
+// JSON, or null when nothing readable came back. It never throws, so the caller
+// decides what a refusal or a lost answer means for its key.
+export type CommandAnswer = { status: number; body: any };
+
+const commandFetch = async (path: string, init: RequestInit): Promise<CommandAnswer> => {
+  let res: Response;
+  try {
+    res = await fetch(`${coreConfig().apiUrl}${path}`, init);
+  } catch {
+    return { status: 0, body: null };
+  }
+  try {
+    return { status: res.status, body: await res.json() };
+  } catch {
+    return { status: res.status, body: null };
+  }
+};
+
+// A connectionless command (api POST /command, C5 COMMAND_SCOPES): an L0013
+// capture is one. The idempotency key names this request: send the same key
+// for every retry of it, and a new one only for a deliberate new capture. The
+// token travels in a header, never the URL.
+export const postApiCommand = ({ accessToken, id, data = {}, idempotencyKey }: {
+  accessToken: string; id: string; data?: unknown; idempotencyKey: string;
+}): Promise<CommandAnswer> =>
+  commandFetch("/command", {
+    method: "POST",
+    headers: { authorization: accessToken, "content-type": "application/json" },
+    body: JSON.stringify({ id, data, idempotencyKey }),
+  });
+
+// A command's current state (api GET /command/:id: the statusUrl a command's
+// answer names), for its own user.
+export const getApiCommand = ({ accessToken, statusUrl }: { accessToken: string; statusUrl: string }): Promise<CommandAnswer> =>
+  commandFetch(statusUrl, { method: "GET", headers: { authorization: accessToken } });
