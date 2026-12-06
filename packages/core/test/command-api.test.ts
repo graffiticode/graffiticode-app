@@ -16,6 +16,9 @@ const withFetch = (impl: (url: string, init: RequestInit) => Promise<Response>) 
 };
 afterEach(() => { globalThis.fetch = realFetch; setCoreConfig(null); });
 
+// A ref'd timer, unlike AbortSignal.timeout, so the test waits for it.
+const abortAfter = (ms: number) => { const c = new AbortController(); setTimeout(() => c.abort(), ms); return c.signal; };
+
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 test("postApiCommand: POST /command, the token in a header (never the URL), no connection, the key in the body", async () => {
@@ -51,4 +54,26 @@ test("getApiCommand: GET the statusUrl with the token in a header", async () => 
   assert.equal(calls[0].url, `${API}/command/c%3A1`);
   assert.equal(calls[0].init.method, "GET");
   assert.equal((calls[0].init.headers as any).authorization, TOKEN);
+});
+
+test("a stalled request ends when the signal fires: no answer, even if fetch ignores the signal", async () => {
+  const calls = withFetch(() => new Promise<Response>(() => {}));
+  const started = Date.now();
+  const answer = await postApiCommand({ accessToken: TOKEN, id: "t", idempotencyKey: "snap:i:k", signal: abortAfter(30) });
+  assert.deepEqual(answer, { status: 0, body: null });
+  assert.ok(Date.now() - started < 1000);
+  assert.ok(calls[0].init.signal, "the signal reaches fetch");
+});
+
+test("a stalled body ends when the signal fires: no answer, not the status that arrived first", async () => {
+  withFetch(async () => new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('{"status":')); } }), { status: 200 }));
+  const answer = await getApiCommand({ accessToken: TOKEN, statusUrl: "/command/c%3A1", signal: abortAfter(30) });
+  assert.deepEqual(answer, { status: 0, body: null });
+});
+
+test("an already-aborted signal sends nothing worth waiting for", async () => {
+  withFetch(() => new Promise<Response>(() => {}));
+  const controller = new AbortController();
+  controller.abort();
+  assert.deepEqual(await getApiCommand({ accessToken: TOKEN, statusUrl: "/command/c%3A1", signal: controller.signal }), { status: 0, body: null });
 });

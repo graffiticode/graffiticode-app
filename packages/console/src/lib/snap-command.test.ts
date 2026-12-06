@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { SnapCommandError, captureOnce, isTransient, runSnapCommand, snapCommandKey } from './snap-command';
+import { SnapCommandError, browserCaptureStore, captureOnce, captureWithResume, isTransient, memoryCaptureStore, runSnapCommand, snapCommandKey } from './snap-command';
 
 const ok = (data: any) => ({ status: 200, body: { status: 'success', data, error: null } });
 const refused = (status: number, reason: string) => ({ status, body: { status: 'error', error: { reason }, data: null } });
@@ -46,7 +46,7 @@ test('still unanswered after the attempts: an error that keeps the key, and no n
   const keys: string[] = [];
   await assert.rejects(
     runSnapCommand('snap:i:k1', { send: async k => { keys.push(k); return { status: 0, body: null }; }, read: async () => assert.fail('no read'), ...noWait, attempts: 3 }),
-    (e: any) => e instanceof SnapCommandError && e.reason === 'unavailable' && e.status === 0,
+    (e: any) => e instanceof SnapCommandError && e.reason === 'unavailable' && e.status === 0 && e.unknown,
   );
   assert.deepEqual(keys, ['snap:i:k1', 'snap:i:k1', 'snap:i:k1']);
 });
@@ -56,7 +56,7 @@ test('a refusal is final: never retried', async () => {
     let sends = 0;
     await assert.rejects(
       runSnapCommand('snap:i:k1', { send: async () => { sends++; return refused(status, reason); }, read: async () => assert.fail('no read'), ...noWait }),
-      (e: any) => e instanceof SnapCommandError && e.reason === reason && e.status === status,
+      (e: any) => e instanceof SnapCommandError && e.reason === reason && e.status === status && !e.unknown,
     );
     assert.equal(sends, 1, `${status} ${reason}`);
   }
@@ -80,7 +80,7 @@ test('a pending command past the deadline is reported pending, with its command'
   let t = 0;
   await assert.rejects(
     runSnapCommand('snap:i:k1', { send: async () => ok(pending), read: async () => ok(pending), sleep: async () => { t += 1000; }, now: () => t, pollMs: 1000, deadlineMs: 5000 }),
-    (e: any) => e instanceof SnapCommandError && e.reason === 'pending' && e.commandId === 'c:1',
+    (e: any) => e instanceof SnapCommandError && e.reason === 'pending' && e.commandId === 'c:1' && e.unknown,
   );
 });
 
@@ -90,7 +90,7 @@ test('a failed or uncertain command is an error with its reason, not retried', a
     let sends = 0;
     await assert.rejects(
       runSnapCommand('snap:i:k1', { send: async () => { sends++; return ok(data); }, read: async () => assert.fail('no read'), ...noWait }),
-      (e: any) => e instanceof SnapCommandError && e.commandId === 'c:1' && e.reason === (data.failure?.reason ?? data.outcome),
+      (e: any) => e instanceof SnapCommandError && e.commandId === 'c:1' && e.reason === (data.failure?.reason ?? data.outcome) && !e.unknown,
     );
     assert.equal(sends, 1);
   }
@@ -125,4 +125,141 @@ test('captureOnce: a second request while one is in flight joins it; after it en
 test('captureOnce: a failed capture frees the item for a new request', async () => {
   await assert.rejects(captureOnce('item-c', async () => { throw new Error('boom'); }));
   assert.equal(await captureOnce('item-c', async () => 'again'), 'again');
+});
+
+// A stand-in api: a key names one command; the same key answers that command
+// again (pending until `finish`), a new key makes another. `commands` counts
+// what was admitted, the duplicate the review reproduced.
+const fakeApi = () => {
+  const byKey = new Map<string, { commandId: string; outcome: string }>();
+  const api = {
+    commands: 0,
+    sent: [] as { key: string; taskId: string }[],
+    answer: (c: { commandId: string; outcome: string }) => ok({ ...c, result: c.outcome === 'completed' ? 'available' : 'none', statusUrl: `/command/${encodeURIComponent(c.commandId)}` }),
+    send: async (key: string, taskId: string) => {
+      api.sent.push({ key, taskId });
+      if (!byKey.has(key)) byKey.set(key, { commandId: `c:${++api.commands}`, outcome: 'pending' });
+      return api.answer(byKey.get(key)!);
+    },
+    read: async (url: string) => api.answer([...byKey.values()].find(c => url.endsWith(encodeURIComponent(c.commandId)))!),
+    finish: () => { for (const c of byKey.values()) c.outcome = 'completed'; },
+  };
+  return api;
+};
+
+const prepared = () => {
+  let n = 0;
+  return { count: () => n, prepare: async () => ({ taskId: `task-${++n}`, key: `snap:item:k${n}` }) };
+};
+
+test('regression: a click after a pending timeout resumes the same task and key; no second command', async () => {
+  const api = fakeApi();
+  const store = memoryCaptureStore();
+  const p = prepared();
+  let t = 0;
+  const run = (deadlineMs: number) => (c: any, onCommand: any) => runSnapCommand(c.key, {
+    send: k => api.send(k, c.taskId), read: url => api.read(url), onCommand,
+    sleep: async () => { t += 1000; }, now: () => t, pollMs: 1000, deadlineMs,
+  });
+  await assert.rejects(captureWithResume('u:item', { store, prepare: p.prepare, run: run(3000) }), (e: any) => e.reason === 'pending' && e.unknown);
+  assert.deepEqual(store.get('u:item'), { taskId: 'task-1', key: 'snap:item:k1', commandId: 'c:1', statusUrl: '/command/c%3A1' });
+  api.finish();
+  const out = await captureWithResume('u:item', { store, prepare: p.prepare, run: run(3000) });
+  assert.equal(out.outcome, 'completed');
+  assert.equal(api.commands, 1, 'one command, not two');
+  assert.equal(p.count(), 1, 'the task was prepared once');
+  assert.deepEqual(api.sent.map(s => s.key), ['snap:item:k1', 'snap:item:k1']);
+  assert.deepEqual(api.sent.map(s => s.taskId), ['task-1', 'task-1']);
+  assert.equal(store.get('u:item'), null, 'a final answer frees the item for a new key');
+  await captureWithResume('u:item', { store, prepare: p.prepare, run: async (c: any) => { assert.equal(c.key, 'snap:item:k2'); return { commandId: 'c:2', outcome: 'completed', result: 'available' }; } });
+});
+
+test('regression: a click after a lost answer resumes the same key', async () => {
+  const api = fakeApi();
+  const store = memoryCaptureStore();
+  const p = prepared();
+  let lose = true;
+  const run = (c: any, onCommand: any) => runSnapCommand(c.key, {
+    send: async k => { const a = await api.send(k, c.taskId); return lose ? { status: 0, body: null } : a; },
+    read: url => api.read(url), onCommand, ...noWait, attempts: 2,
+  });
+  await assert.rejects(captureWithResume('u:item', { store, prepare: p.prepare, run }), (e: any) => e.reason === 'unavailable' && e.unknown);
+  assert.equal(store.get('u:item')?.key, 'snap:item:k1');
+  lose = false;
+  api.finish();
+  assert.equal((await captureWithResume('u:item', { store, prepare: p.prepare, run })).outcome, 'completed');
+  assert.equal(api.commands, 1);
+  assert.equal(p.count(), 1);
+  assert.deepEqual(new Set(api.sent.map(s => s.key)), new Set(['snap:item:k1']));
+});
+
+test('a final answer clears the kept capture; an unknown one or an unexpected error keeps it', async () => {
+  const cases: [string, () => Promise<any>, boolean][] = [
+    ['refused', async () => { throw new SnapCommandError('x', { reason: 'not-granted', status: 403 }); }, false],
+    ['failed', async () => { throw new SnapCommandError('x', { reason: 'stage-failed', status: 200, commandId: 'c:1' }); }, false],
+    ['timeout', async () => { throw new SnapCommandError('x', { reason: 'timeout', status: 0, unknown: true }); }, true],
+    ['unexpected', async () => { throw new Error('boom'); }, true],
+  ];
+  for (const [name, run, kept] of cases) {
+    const store = memoryCaptureStore();
+    await assert.rejects(captureWithResume('u:item', { store, prepare: async () => ({ taskId: 't', key: 'snap:i:k' }), run }));
+    assert.equal(store.get('u:item') !== null, kept, name);
+  }
+});
+
+test('regression: a stalled POST is cut at the deadline, aborted, and leaves the key unknown', async () => {
+  const signals: AbortSignal[] = [];
+  const started = Date.now();
+  await assert.rejects(
+    runSnapCommand('snap:i:k1', {
+      send: (_k, signal) => { signals.push(signal); return new Promise(() => {}); },
+      read: async () => assert.fail('no read'),
+      deadlineMs: 60, requestTimeoutMs: 1000, backoffMs: () => 0,
+    }),
+    (e: any) => e instanceof SnapCommandError && e.reason === 'timeout' && e.unknown,
+  );
+  assert.ok(Date.now() - started < 1000, 'bounded by the deadline, not the request');
+  assert.ok(signals.length >= 1 && signals.every(s => s.aborted), 'each stalled call was told to stop');
+});
+
+test('regression: one stalled POST is cut at the request timeout and sent again under the same key', async () => {
+  const keys: string[] = [];
+  const out = await runSnapCommand('snap:i:k1', {
+    send: k => { keys.push(k); return keys.length === 1 ? new Promise(() => {}) : Promise.resolve(ok(completed)); },
+    read: async () => assert.fail('no read'),
+    requestTimeoutMs: 30, backoffMs: () => 0,
+  });
+  assert.equal(out.outcome, 'completed');
+  assert.deepEqual(keys, ['snap:i:k1', 'snap:i:k1']);
+});
+
+test('regression: a stalled status read, or its body, is cut at the deadline; the command is kept', async () => {
+  // A read whose body never finishes looks like this to runSnapCommand: a call that never settles.
+  let reads = 0;
+  const started = Date.now();
+  await assert.rejects(
+    runSnapCommand('snap:i:k1', {
+      send: async () => ok(pending),
+      read: () => { reads++; return new Promise(() => {}); },
+      deadlineMs: 80, requestTimeoutMs: 1000, pollMs: 0,
+    }),
+    (e: any) => e instanceof SnapCommandError && e.reason === 'pending' && e.commandId === 'c:1' && e.unknown,
+  );
+  assert.ok(Date.now() - started < 1000);
+  assert.equal(reads, 1);
+});
+
+test('browserCaptureStore keeps a capture across a reload; ignores what is not one', () => {
+  const data = new Map<string, string>();
+  (globalThis as any).localStorage = { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => { data.set(k, v); }, removeItem: (k: string) => { data.delete(k); } };
+  try {
+    browserCaptureStore().set('u:item', { taskId: 't', key: 'snap:item:k1', commandId: 'c:1', statusUrl: '/command/c%3A1' });
+    assert.deepEqual(browserCaptureStore().get('u:item'), { taskId: 't', key: 'snap:item:k1', commandId: 'c:1', statusUrl: '/command/c%3A1' });
+    browserCaptureStore().delete('u:item');
+    assert.equal(browserCaptureStore().get('u:item'), null);
+    data.set('gc:snap-capture:u:bad', '{"taskId":"t","key":"has space"}');
+    assert.equal(browserCaptureStore().get('u:bad'), null);
+  } finally {
+    delete (globalThis as any).localStorage;
+  }
 });
