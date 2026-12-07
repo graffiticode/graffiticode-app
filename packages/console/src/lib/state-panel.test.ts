@@ -24,7 +24,7 @@ const { VerifiedFormFrame } = await import("../components/VerifiedFormFrame");
 const { StatePanel, STATE_TEXT } = await import("../components/StatePanel");
 const { PreviewTabBar, PreviewTabPanes } = await import("../components/PreviewTabs");
 const { usePreviewSnapshot } = await import("../hooks/use-preview-snapshot");
-const { useFormForwarding } = await import("../hooks/use-form-forwarding");
+const { useFormForwarding, usePreviewInstance } = await import("../hooks/use-form-forwarding");
 const { initialSnapshot, previewContextKey, reduceSnapshot } = await import("./preview-snapshot");
 
 const h = React.createElement;
@@ -225,42 +225,87 @@ const deferred = () => {
   return { promise, resolve };
 };
 
-test("an edit is compiled only in its own context, and its result posted only while that context is shown", async () => {
+const forwarding = () => {
   const compiled: unknown[] = [];
   const posted: unknown[] = [];
-  let pending = deferred();
+  const pending: { resolve: (v: unknown) => void }[] = [];
   const base = {
     enabled: true,
     getTarget: () => ({ window: {}, origin: "https://editor.test" }),
-    compile: (data: unknown) => { compiled.push(data); return pending.promise; },
+    compile: (data: unknown) => { compiled.push(data); const d = deferred(); pending.push(d); return d.promise; },
     post: (_t: unknown, result: unknown) => posted.push(result),
   };
-  const A = "ctx-A";
-  const B = "ctx-B";
-  const fromA = { contextKey: A, data: { answer: "from A" } };
-  // Navigated to B while A's edit is still held: never compiled against B.
-  const { render, unmount } = await mount(h(Forwarder, { ...base, contextKey: B, entry: fromA }));
+  return { compiled, posted, pending, base };
+};
+
+test("an edit is compiled only in its own instance, and its result posted only while that instance is shown", async () => {
+  const { compiled, posted, pending, base } = forwarding();
+  const A = "1:A";
+  const B = "2:B";
+  const fromA = { instance: A, data: { answer: "from A" } };
+  // B is shown while A's edit is still held: never compiled against B.
+  const { render, unmount } = await mount(h(Forwarder, { ...base, instance: B, entry: fromA }));
   assert.deepEqual(compiled, []);
   // In A: compiled, and posted when it resolves.
-  await render(h(Forwarder, { ...base, contextKey: A, entry: fromA }));
+  await render(h(Forwarder, { ...base, instance: A, entry: fromA }));
   assert.deepEqual(compiled, [{ answer: "from A" }]);
-  await act(async () => { pending.resolve("compiled A"); await wait(0); });
+  await act(async () => { pending[0].resolve("compiled A"); await wait(0); });
   assert.deepEqual(posted, ["compiled A"]);
   // A new edit in A, then B is shown before its compile answers: not posted.
-  pending = deferred();
-  const fromA2 = { contextKey: A, data: { answer: "from A, again" } };
-  await render(h(Forwarder, { ...base, contextKey: A, entry: fromA2 }));
-  await render(h(Forwarder, { ...base, contextKey: B, entry: fromA2 }));
-  await act(async () => { pending.resolve("compiled A again"); await wait(0); });
+  const fromA2 = { instance: A, data: { answer: "from A, again" } };
+  await render(h(Forwarder, { ...base, instance: A, entry: fromA2 }));
+  await render(h(Forwarder, { ...base, instance: B, entry: fromA2 }));
+  await act(async () => { pending[1].resolve("compiled A again"); await wait(0); });
   assert.deepEqual(posted, ["compiled A"]);
   await unmount();
+});
+
+test("returning to an item is a new instance: its earlier edit is not replayed, nor its pending compile posted", async () => {
+  // The instances Gallery derives for A, then B, then A again.
+  const seen: string[] = [];
+  function Instances({ contextKey }: any) { seen.push(usePreviewInstance(contextKey)); return null; }
+  const inst = await mount(h(Instances, { contextKey: "A" }));
+  await inst.render(h(Instances, { contextKey: "B" }));
+  await inst.render(h(Instances, { contextKey: "A" }));
+  await inst.unmount();
+  const [a1, b1, a2] = [seen[0], seen.find(i => i.endsWith(":B"))!, seen.at(-1)!];
+  assert.notEqual(a1, a2);
+  assert.notEqual(a1, b1);
+
+  const { compiled, posted, pending, base } = forwarding();
+  const fromA1 = { instance: a1, data: { answer: "from the first visit" } };
+  const { render, unmount } = await mount(h(Forwarder, { ...base, instance: a1, entry: fromA1 }));
+  assert.equal(compiled.length, 1);
+  // A → B → A while that compile is pending, with the entry still retained.
+  await render(h(Forwarder, { ...base, instance: b1, entry: fromA1 }));
+  await render(h(Forwarder, { ...base, instance: a2, entry: fromA1 }));
+  // The retained edit is not compiled again for the new visit...
+  assert.equal(compiled.length, 1);
+  // ...and the first visit's result never reaches the opener, entry retained or cleared.
+  await render(h(Forwarder, { ...base, instance: a2, entry: null }));
+  await act(async () => { pending[0].resolve("compiled first visit"); await wait(0); });
+  assert.deepEqual(posted, []);
+  // The new visit's own edit is forwarded.
+  await render(h(Forwarder, { ...base, instance: a2, entry: { instance: a2, data: { answer: "second visit" } } }));
+  assert.deepEqual(compiled.at(-1), { answer: "second visit" });
+  await act(async () => { pending[1].resolve("compiled second visit"); await wait(0); });
+  assert.deepEqual(posted, ["compiled second visit"]);
+  await unmount();
+});
+
+test("a compile still pending when the preview unmounts is not posted", async () => {
+  const { posted, pending, base } = forwarding();
+  const { unmount } = await mount(h(Forwarder, { ...base, instance: "1:A", entry: { instance: "1:A", data: { answer: 1 } } }));
+  await unmount();
+  await act(async () => { pending[0].resolve("late"); await wait(0); });
+  assert.deepEqual(posted, []);
 });
 
 test("nothing is compiled without a window that asked for it", async () => {
   const compiled: unknown[] = [];
   const props = {
-    contextKey: "A",
-    entry: { contextKey: "A", data: { answer: 1 } },
+    instance: "A",
+    entry: { instance: "A", data: { answer: 1 } },
     enabled: true,
     compile: async (d: unknown) => { compiled.push(d); },
     post: () => {},

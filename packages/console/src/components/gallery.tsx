@@ -22,7 +22,7 @@ import { StatePanel } from "./StatePanel";
 import { usePreviewSnapshot } from "../hooks/use-preview-snapshot";
 import useLocalStorage from "../hooks/use-local-storage";
 import { previewContextKey } from "../lib/preview-snapshot";
-import { useFormForwarding, type FormEntry } from "../hooks/use-form-forwarding";
+import { useFormForwarding, usePreviewInstance, type FormEntry } from "../hooks/use-form-forwarding";
 import { Disclosure } from '@headlessui/react'
 import { ChevronRightIcon } from '@heroicons/react/20/solid'
 import ItemsNav from "./ItemsNav";
@@ -155,7 +155,7 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
   const [ selectedItemId, setSelectedItemId ] = useState("");
   const [ editorCode, setEditorCode ] = useState("");
   const [ editorHelp, setEditorHelp ] = useState([]);
-  // The form's latest edit, with the preview context it came from.
+  // The form's latest edit, with the preview instance it came from.
   const [ formEntry, setFormEntry ] = useState<FormEntry | null>(null);
   // Build-time state-layer languages (planner-composed upstreams) for the
   // currently selected item. Length == number of '+' segments after the head.
@@ -1010,16 +1010,19 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
   const [ storedPreviewTab, setPreviewTab ] = useLocalStorage(PREVIEW_TAB_STORAGE_KEY, "Form");
   const previewTab = normalizePreviewTab(storedPreviewTab);
 
-  // The form reports an edit for the context it was mounted in.
-  const setFormData = useCallback((data: unknown) => setFormEntry({ contextKey: previewKey, data }), [previewKey]);
+  // Each visit to a context is its own instance: A → B → A is a new one.
+  const previewInstance = usePreviewInstance(previewKey);
+  // The form reports an edit for the instance it was mounted in.
+  const setFormData = useCallback((data: unknown) => setFormEntry({ instance: previewInstance, data }), [previewInstance]);
 
   // Forward form edits, compiled, to a window that asked for them (an opener
   // or an editor host); elsewhere the result was always discarded, so nothing
-  // is compiled. Bound to the context: an edit from another item is never
-  // compiled against this task, and a result is posted only if its context is
-  // still shown. Inspecting State never compiles.
+  // is compiled. Bound to the preview instance: an edit from another item, or
+  // from an earlier visit to this one, is never compiled, and a result is
+  // posted only if its instance is still shown. Inspecting State never
+  // compiles.
   useFormForwarding({
-    contextKey: previewKey,
+    instance: previewInstance,
     entry: formEntry,
     enabled: !!user && !!taskId,
     getTarget: () => ({ window: openerWindowRef.current || window.opener, origin: editorOrigin.current }),
@@ -1581,7 +1584,7 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
                 tab={previewTab}
                 form={
                   <FormView
-                    key={previewKey}
+                    key={previewInstance}
                     id={taskId}
                     lang={lang}
                     connectionId={previewConnectionId}
