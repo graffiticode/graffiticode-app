@@ -15,6 +15,13 @@ export const USAGE_LIMIT_DIAGNOSTIC: Diagnostic = {
 // signed-in audience, else none. The editor keeps the last inspection in its
 // own state, which dropping a user's SWR entries doesn't touch, so every use
 // of it (the Code marks, Copy All) checks both.
+//
+// `audience` is the user the EDITOR has rendered (React's auth state), not
+// Firebase's `currentUser`. Firebase changes first; until the editor commits
+// a render for the new user it is still the previous user's editor, showing
+// that user's model, and Copy All copies what is on screen. The boundary is
+// that commit: from the first render for the new audience, nothing of the
+// previous user's inspection is used.
 export const inspectionFor = ({ inspection, taskId, audience }: {
   inspection: ModelChange | null;
   taskId: string | null | undefined;
