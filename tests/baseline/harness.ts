@@ -197,6 +197,10 @@ function fakeBackend(calls: Calls, state: BackendState) {
       }
       return sendJson(res, r.status, r.body);
     }
+    if (req.method === "GET" && url.pathname === "/model") {
+      const r = state.model({ id: String(url.searchParams.get("id")), stage: Number(url.searchParams.get("stage") ?? 0) });
+      return sendJson(res, r.status, r.body);
+    }
     if (req.method === "POST" && url.pathname === "/command") {
       const r = state.command({ method: "POST", taskId: body?.id, connectionId: body?.connectionId, idempotencyKey: body?.idempotencyKey });
       return sendJson(res, r.status, r.body);
@@ -229,6 +233,11 @@ const defaultAccountLookup: AccountLookupResponder = () => ({ status: 200, body:
 export type PolicyResponder = (req: { method: string; path: string; body: any }) => { status: number; body?: unknown; raw?: string } | undefined;
 // `delayMs`: answer only after this long (a data service slower than its caller waits).
 export type DataResponder = (req: { id: string }) => { status: number; body: unknown; cutAfter?: string; raw?: string; delayMs?: number };
+// GET /model (the compiler model, which Spec reads; console plan B/D): its
+// answer for a chain and stage. By default it follows the /data responder: a
+// clean read is a value model whose value is that data, so Spec is written from
+// the same compiled data as before; a failed read fails the same way.
+export type ModelResponder = (req: { id: string; stage: number }) => { status: number; body: unknown };
 
 function sseOf(text: string) {
   const lines = [
@@ -257,6 +266,7 @@ export type Harness = {
   jobPayloads: any[];
   setLlm(fn: LlmResponder, delayMs?: number): void;
   setData(fn: DataResponder): void;
+  setModel(fn: ModelResponder): void;
   // Makes a language asset (e.g. "L0175/lexicon.json") answer 503, or serve again.
   setAssetDown(asset: string, down: boolean): void;
   setCompile(fn: CompileResponder): void;
@@ -304,8 +314,24 @@ export async function start(): Promise<Harness> {
     ? { status: 200, body: { status: "success", data: { accessToken: `user:${uid}`, expiresIn: 300 } } }
     : { status: 401, body: { status: "error", error: { message: "caller-rejected" } } }) as ActAsResponder;
   const defaultData: DataResponder = ({ id }) => ({ status: 200, body: { status: "success", data: { compiled: true, id } } });
-  const state: BackendState & { llm: LlmResponder; llmDelayMs: number; data: DataResponder; assetsDown: Set<string> } = {
+  const defaultModel: ModelResponder = ({ id, stage }) => {
+    const r = state.data({ id });
+    const body = r.body as any;
+    if (r.status !== 200 || body?.status !== "success") return { status: r.status, body: r.body };
+    const ids = id.split("+");
+    const lang = state.tasks.get(ids[stage])?.lang ?? null;
+    const digest = createHash("sha256").update(JSON.stringify(body.data ?? null)).digest("hex").slice(0, 16);
+    return {
+      status: 200,
+      body: { status: "success", data: {
+        available: true, lang: lang && `L${lang}`, taskId: id, stage, stageCount: ids.length, kind: "value", revision: null, digest,
+        model: { lang, kind: "value", digest, value: body.data ?? null }, errors: [],
+      } },
+    };
+  };
+  const state: BackendState & { llm: LlmResponder; llmDelayMs: number; data: DataResponder; model: ModelResponder; assetsDown: Set<string> } = {
     data: defaultData,
+    model: defaultModel,
     assetsDown: new Set<string>(),
     actAs: defaultActAs,
     compile: defaultCompile,
@@ -438,6 +464,7 @@ export async function start(): Promise<Harness> {
     calls, external, llmRequests, jobs, jobPayloads,
     setLlm(fn, delayMs = 0) { state.llm = fn; state.llmDelayMs = delayMs; },
     setData(fn) { state.data = fn; },
+    setModel(fn) { state.model = fn; },
     setAssetDown(asset, down) { if (down) state.assetsDown.add(asset); else state.assetsDown.delete(asset); },
     setCompile(fn) { state.compile = fn; },
     setCommand(fn) { state.command = fn; },
@@ -472,7 +499,7 @@ export async function start(): Promise<Harness> {
       calls.length = 0;
       llmRequests.length = 0;
       jobPayloads.length = 0;
-      state.llm = defaultLlm; state.llmDelayMs = 0; state.data = defaultData; state.assetsDown.clear();
+      state.llm = defaultLlm; state.llmDelayMs = 0; state.data = defaultData; state.model = defaultModel; state.assetsDown.clear();
       state.compile = defaultCompile; state.command = defaultCommand; state.reconcile = defaultReconcile; state.actAs = defaultActAs; state.policy = null; state.accountLookup = defaultAccountLookup;
       state.connections = [];
       delete process.env.POLICY_URL;
