@@ -20,7 +20,9 @@ export function useItemData(
   { fetch = getData, retryInterval = RETRY_INTERVAL_MS }: { fetch?: (params: { user: any; id: string }) => Promise<any>; retryInterval?: number } = {},
 ) {
   return useSWR(
-    user && id ? [`getData-${id}`, { user, id }] : null,
+    // Partitioned by the signed-in audience, like the model's key: one
+    // user's compiled data is never served from cache to another.
+    user?.uid && id ? [`getData::${user.uid}::${id}`, { user, id }] : null,
     ([, params]: [string, { user: any; id: string }]) => fetch(params),
     { onErrorRetry: dataErrorRetry(retryInterval) },
   );

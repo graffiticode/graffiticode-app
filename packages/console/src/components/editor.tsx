@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react'
 import { CodePanel } from './CodePanel';
-import { DataPanel } from "./DataPanel";
+import { ModelPanel, type ModelChange } from "./ModelPanel";
 import { SpecPanel } from "./SpecPanel";
 import { HelpPanel } from "./HelpPanel";
 import MarkSelector from '../components/mark-selector';
@@ -8,9 +8,12 @@ import PublicToggle from '../components/public-toggle';
 import { parse, postTask } from '../utils/swr/fetchers';
 import useGraffiticodeAuth from '@graffiticode/auth-react';
 import { createState } from "../lib/state";
-import { Tabs } from "./Tabs";
+import { Tabs, normalizeEditorTab } from "./Tabs";
 import { isNonNullNonEmptyObject, summarizeSrcDiff } from "../utils";
-import { diagnosticsOf, hasBlocking, type Diagnostic, type RequestFailure } from "@graffiticode-app/core/lib/compile-problems";
+import { hasBlocking, requestFailureOf, type Diagnostic, type RequestFailure } from "@graffiticode-app/core/lib/compile-problems";
+import { editorCompileErrors } from "../lib/editor-diagnostics";
+import { useItemData } from "../hooks/use-item-data";
+import { useDropModelsOnUserChange } from "../hooks/use-item-model";
 import useLocalStorage from '../hooks/use-local-storage';
 
 function classNames(...classes) {
@@ -79,15 +82,36 @@ export default function Editor({
   // Error handling 3d: each diagnostic with every field the api sent (code,
   // reason, category, severity, recovery), not only message and position.
   const [ compileErrors, setCompileErrors ] = useState<Diagnostic[] | null>(null);
-  // The data request itself failing (not the compile), with DataPanel's retry.
+  // The model request itself failing (not the compile), with ModelPanel's retry.
   const [ requestFailure, setRequestFailure ] = useState<{ failure: RequestFailure; retry: () => void } | null>(null);
   const handleRequestFailure = React.useCallback((failure: RequestFailure | null, retry: () => void) => {
     setRequestFailure(failure ? { failure, retry } : null);
   }, []);
-  const [ tab, setTab ] = useLocalStorage("graffiticode:editor:tab", "Help");
+  const [ savedTab, setTab ] = useLocalStorage("graffiticode:editor:tab", "Help");
+  // A saved "Data" (the tab before it became Model) opens Model, and is saved so.
+  const tab = normalizeEditorTab(savedTab);
+  useEffect(() => {
+    if (savedTab !== tab) setTab(tab);
+  }, [savedTab, tab]); // eslint-disable-line react-hooks/exhaustive-deps
   const { user } = useGraffiticodeAuth();
+  // Another user's models are never served from the cache (plan PR C, S1).
+  useDropModelsOnUserChange(user?.uid);
+  // The Model tab's latest inspection, for the chain it was read for.
+  const [ inspection, setInspection ] = useState<ModelChange | null>(null);
+  const handleModelChange = React.useCallback((change: ModelChange) => setInspection(change), []);
+  const currentInspection = inspection && inspection.identity.taskId === taskId ? inspection : null;
+  // A stage with no model to inspect: its diagnostics come from /data, for the
+  // Code marks only (never shown as the model).
+  const modelUnavailable = currentInspection?.identity.available === false;
+  const fallback = useItemData({ user, id: modelUnavailable ? taskId : null });
+  useEffect(() => {
+    const next = editorCompileErrors({ taskId, inspection: currentInspection, fallbackData: fallback.data });
+    if (next !== undefined) setCompileErrors(next);
+  }, [currentInspection, fallback.data]); // eslint-disable-line react-hooks/exhaustive-deps
+  const fallbackFailure = modelUnavailable && fallback.error ? { failure: requestFailureOf(fallback.error), retry: () => { fallback.mutate(); } } : null;
+  const shownFailure = requestFailure ?? fallbackFailure;
   const [ isPostingTask, setIsPostingTask ] = useState(false);
-  const dataPanelRef = React.useRef(null);
+  const modelPanelRef = React.useRef(null);
   const currentTaskIdRef = React.useRef(null);
   const codeRef = React.useRef(initialCode || "");
   // Source as of the last posted task — the baseline a hand edit is diffed
@@ -110,31 +134,15 @@ export default function Editor({
   const [specText, setSpecText] = React.useState("");
   const handleSpecLoaded = React.useCallback((text: string) => setSpecText(text || ""), []);
 
+  // Copy All: the Spec tab copies the raw markdown, not the rendered DOM (see
+  // SpecPanel), and the Model tab the model as JSON.
+  const modelToCopy = currentInspection?.model ?? null;
   const handleCopy = () => {
-    // The Spec tab copies the raw markdown, not the rendered DOM — see SpecPanel. The Data tab
-    // keeps its existing select-and-execCommand behavior, which copies what is on screen.
-    if (tab === "Spec") {
-      if (!specText) return;
-      navigator.clipboard?.writeText(specText).catch((err) => {
-        console.error('Failed to copy spec: ', err);
-      });
-      return;
-    }
-    if (dataPanelRef.current) {
-      const selection = window.getSelection();
-      const range = document.createRange();
-      range.selectNodeContents(dataPanelRef.current);
-      selection.removeAllRanges();
-      selection.addRange(range);
-
-      try {
-        document.execCommand('copy');
-      } catch (err) {
-        console.error('Failed to copy: ', err);
-      }
-
-      selection.removeAllRanges();
-    }
+    const text = tab === "Spec" ? specText : tab === "Model" && modelToCopy !== null ? JSON.stringify(modelToCopy, null, 2) : "";
+    if (!text) return;
+    navigator.clipboard?.writeText(text).catch((err) => {
+      console.error('Failed to copy: ', err);
+    });
   };
 
 
@@ -255,7 +263,7 @@ export default function Editor({
             tab={tab}
             setTab={setTab}
             onCopy={handleCopy}
-            showCopyButton={tab === "Data" || (tab === "Spec" && !!specText)}
+            showCopyButton={(tab === "Model" && modelToCopy !== null) || (tab === "Spec" && !!specText)}
           />
         </div>
 
@@ -290,32 +298,21 @@ export default function Editor({
               onError={onError}
               taskId={taskId}
               itemVersions={itemVersions}
-              // The compiled record DataPanel fetched for this taskId. The chat
-              // needs it for dialects whose values live outside the program, and
-              // it is already in hand — the Data tab renders the same object.
+              // What the chat is told the current code compiles to. `data` is
+              // never set here, so this is `{}` (or null with blocking errors),
+              // as it was before the Model tab: what to send instead, and how
+              // to label it, is a change to the code-generation prompt and is
+              // left to its own PR.
               compiledData={hasBlocking(compileErrors) ? null : data}
             />
           </div>
-          <div style={{ display: tab === "Data" ? undefined : "none" }}>
-            <DataPanel
-              ref={dataPanelRef}
+          <div style={{ display: tab === "Model" ? undefined : "none" }}>
+            <ModelPanel
+              ref={modelPanelRef}
               id={taskId}
               user={user}
               onRequestFailure={handleRequestFailure}
-              onDataChange={(fetchedData) => {
-                const errors = diagnosticsOf(fetchedData?.errors);
-                if (errors.length > 0) {
-                  setCompileErrors(errors);
-                } else if (fetchedData?.usageLimitReached) {
-                  setCompileErrors([{
-                    message: 'Item limit reached. Add a payment method, raise your spend cap, or upgrade your plan on the Billing page to continue.',
-                    from: -1,
-                    to: -1,
-                  }]);
-                } else {
-                  setCompileErrors(null);
-                }
-              }}
+              onModelChange={handleModelChange}
             />
           </div>
           {tab === "Spec" && (
@@ -334,8 +331,8 @@ export default function Editor({
                 }
               }}
               compiledData={compileErrors ? { errors: compileErrors } : data}
-              requestFailure={requestFailure?.failure ?? null}
-              onRetry={requestFailure?.retry}
+              requestFailure={shownFailure?.failure ?? null}
+              onRetry={shownFailure?.retry}
             />
           )}
         </div>

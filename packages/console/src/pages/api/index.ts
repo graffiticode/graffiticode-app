@@ -69,7 +69,8 @@ import {
 import { FreePlanError, getFreePlanCredentials } from "@graffiticode-app/core/lib/free-plan-context";
 import { admitRequest, authenticate, resolveAuth } from "@graffiticode-app/core/auth";
 import { startGeneration } from "@graffiticode-app/core/generation";
-import { readItemDataOrFail } from "@graffiticode-app/core/tasks";
+import { readItemDataOrFail, readItemModel } from "@graffiticode-app/core/tasks";
+import { MODEL_INSPECTION_TYPE_DEFS, buildModelResolver } from "../../lib/model-inspection";
 import { RespondentSessionRefused, assertProgramSession, respondentSessionForRequest } from "@graffiticode-app/core/respondent-session";
 import { withInstallation } from "../../lib/with-installation";
 
@@ -420,6 +421,8 @@ const typeDefs = `
     createdAt: String!
   }
 
+${MODEL_INSPECTION_TYPE_DEFS}
+
   type Query {
     checkItemCreateAllowed: CompileAllowedResponse!
     connections: [Connection!]!
@@ -430,6 +433,9 @@ const typeDefs = `
     parse(lang: String!, src: String!, itemId: String): ParseResult!
     # connectionId: view the caller's stored result through that connection.
     data(id: String!, connectionId: String): String!
+    # One stage of a chain's compiler model, never its data (stage 0, the
+    # head, by default). A failed request is an error, never diagnostics.
+    model(id: String!, stage: Int): ModelInspection!
     compiles(lang: String!, type: String!): [Compile!]
     taskVersions(lang: String!, client: String, itemId: String, limit: Int, startAfter: String): [TaskVersion!]!
     tasks(lang: String!, mark: Int!): [Task!]
@@ -661,6 +667,7 @@ const resolvers = {
       const data = await readItemDataOrFail({ auth, id, connectionId: args.connectionId ?? null });
       return JSON.stringify(data);
     },
+    model: buildModelResolver(async ({ ctx, id, stage }) => readItemModel({ auth: await resolveAuth(ctx), id, stage })),
     compiles: async (_, args, ctx) => {
       if (ctx.freePlan) return [];
       const { token } = ctx;

@@ -1,6 +1,6 @@
 // Moved from pages/api/resolvers.ts (Phase 1: untangle inside the console).
 import type { AuthArg } from "./types.js";
-import { readCompiledData } from "./lib/task-api.js";
+import { getApiModel, readCompiledData, type ModelInspection } from "./lib/task-api.js";
 import { getApiTask, getLanguageLexicon } from "./lib/api.js";
 import { unparse } from "@graffiticode/parser";
 
@@ -35,4 +35,11 @@ export async function getTask({ auth, id }) {
 // Every caller reads this way: the console, MCP, REST and revise (app#154).
 export async function readItemDataOrFail({ auth, id, connectionId = null }: { auth: AuthArg; id: string; connectionId?: string | null }) {
   return readCompiledData({ authToken: auth.token, id, connectionId: auth.freePlan ? null : connectionId });
+}
+
+// One stage of a task chain's compiler model (console Model tab, plan PR C):
+// GET /model's whole inspection, diagnostics included. Stage 0 is the head.
+// A failed request throws a DataRequestError, as readItemDataOrFail does.
+export async function readItemModel({ auth, id, stage = 0 }: { auth: AuthArg; id: string; stage?: number }): Promise<ModelInspection> {
+  return getApiModel({ authToken: auth.token, id, stage });
 }

@@ -263,6 +263,72 @@ export async function readCompiledData({ authToken, id, connectionId = null }: {
   throw dataRequestErrorOf(answered);
 }
 
+// One stage's compiler model, as GET /model answers it (console Model tab,
+// plan PR B/C): the whole inspection, diagnostics included, since a reader
+// that kept only `model` would drop them. `available: false` (a stage with no
+// model to inspect) and a model with blocking diagnostics are answers; only a
+// request that failed (refused, unanswered, its answer lost) throws, as a
+// DataRequestError. `errors` keeps the api's name for the diagnostics.
+export type ModelInspection = {
+  available: boolean;
+  reason?: string;
+  lang: string | null;
+  taskId: string;
+  stage: number;
+  stageCount: number;
+  kind: "value" | "plan" | null;
+  revision: string | null;
+  digest: string | null;
+  model: unknown;
+  errors: unknown[];
+};
+
+const modelInspectionOf = (data: any): ModelInspection | null => {
+  if (!data || typeof data !== "object" || typeof data.available !== "boolean") return null;
+  if (!Number.isInteger(data.stage) || !Number.isInteger(data.stageCount)) return null;
+  return {
+    available: data.available,
+    ...(typeof data.reason === "string" ? { reason: data.reason } : {}),
+    lang: typeof data.lang === "string" ? data.lang : null,
+    taskId: String(data.taskId ?? ""),
+    stage: data.stage,
+    stageCount: data.stageCount,
+    kind: data.kind === "value" || data.kind === "plan" ? data.kind : null,
+    revision: typeof data.revision === "string" ? data.revision : null,
+    digest: typeof data.digest === "string" ? data.digest : null,
+    model: data.model ?? null,
+    errors: Array.isArray(data.errors) ? data.errors.filter((e: unknown) => e != null) : [],
+  };
+};
+
+// The token travels in a header, never the URL. Logs carry fixed markers, the
+// status and a network error code only (as getDataForVerification's do).
+export async function getApiModel({ authToken, id, stage = 0 }: { authToken: string; id: string; stage?: number }): Promise<ModelInspection> {
+  let res: Response;
+  try {
+    res = await fetch(`${getBaseUrlForApi()}/model?id=${encodeURIComponent(id)}&stage=${encodeURIComponent(String(stage))}`, {
+      headers: { Authorization: authToken },
+    });
+  } catch (x) {
+    console.log("getApiModel()", "no answer", networkCodeOf(x));
+    throw dataRequestErrorOf({ status: 0, body: null });
+  }
+  let body: any;
+  try {
+    body = await res.json();
+  } catch {
+    console.log("getApiModel()", "body lost", res.status);
+    throw dataRequestErrorOf({ status: res.status, body: null, bodyLost: true });
+  }
+  if (res.status === 200 && body?.status === "success") {
+    const inspection = modelInspectionOf(body.data);
+    if (inspection) return inspection;
+    console.log("getApiModel()", "unreadable answer", res.status);
+    throw dataRequestErrorOf({ status: res.status, body: null, bodyLost: true });
+  }
+  throw dataRequestErrorOf({ status: res.status, body });
+}
+
 // With a connection, this is a view of the caller's stored result for the
 // item through that connection: the gateway never runs the program for it.
 export async function getData({ authToken, id, connectionId = null }: { authToken: string; id: string; connectionId?: string | null }) {
