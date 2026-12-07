@@ -68,15 +68,23 @@ const ENVELOPE = { data: null, errors: [{ message: "Error: stage 0's compiler di
 const WITH_DATA = { data: { complete: true, warnings: [], paths: {} }, errors: [{ message: "data does not match the language's schema", code: "schema-validation" }] };
 const GOOD = (data: any) => ({ data });
 
-// `body` is a /data response body; the mock returns what getApiData does for it, through the
-// same normalization (normalizeDataResponse). `null` is a request that failed outright.
-function mocked(body: any) {
-  const compiled = body === null ? null : normalizeDataResponse(body);
-  const calls = { model: 0 };
+// `body` is the compile's `{ data, errors }` (a /data-style envelope, normalized as before); the
+// mock answers GET /model with it as the model and its diagnostics. `null` is a request that
+// failed outright. `identity` overrides the inspection's other fields.
+const inspectionOf = (body: any, identity: any = {}) => {
+  const { data, errors } = normalizeDataResponse(body);
+  return { available: true, lang: "0177", taskId: "t1", stage: 0, stageCount: 1, kind: "value", revision: "r1", digest: "d1", model: data, errors, ...identity };
+};
+function mocked(body: any, identity: any = {}) {
+  const calls = { model: 0, inspect: 0, task: 0 };
   const deps: typeof SPEC_DEPS = {
     ...SPEC_DEPS,
-    getApiTask: (async () => ({ lang: "0177", code: {} })) as any,
-    getApiData: (async () => compiled) as any,
+    getApiTask: (async () => { calls.task++; return { lang: "0177", code: {} }; }) as any,
+    getApiModel: (async () => {
+      calls.inspect++;
+      if (body === null) throw new Error("request failed");
+      return inspectionOf(body, identity);
+    }) as any,
     getLanguageLexicon: (async () => ({})) as any,
     getLanguageHints: (async () => ({})) as any,
     readDialectInstructions: (async () => "instructions") as any,
@@ -141,6 +149,7 @@ for (const [label, compiled] of [["failed compile with no data", ENVELOPE], ["fa
     await assert.rejects(getSpec({ auth: {}, id: "item-1" }, {
       ...GET_SPEC_DEPS,
       getItem: (async () => ({ taskId: "t1" })) as any,
+      getApiModel: deps.getApiModel,
       generateSpec: ((args: any) => generateSpec(args, deps)) as any,
       cacheSpec: (async () => { cached++; }) as any,
     }));
@@ -160,13 +169,22 @@ test("a dialect whose directive reads no compiled blocks is refused a spec of a 
   }
 });
 
-test("a dialect whose directive reads no compiled blocks still gets a spec without data: successful null, or a failed request", async () => {
-  for (const body of [{ data: null }, null]) {
-    const { deps, calls } = mocked(body);
-    deps.getLanguageSpecDirective = (async () => "Describe the content.") as any;
-    const out = await generateSpec({ auth: {}, taskId: "t1" }, deps);
-    assert.equal(calls.model, 1);
-    assert.equal(out.spec, "an unrestricted recipe");
+test("a dialect whose directive reads no compiled blocks still gets a spec of a successful null model", async () => {
+  const { deps, calls } = mocked({ data: null });
+  deps.getLanguageSpecDirective = (async () => "Describe the content.") as any;
+  const out = await generateSpec({ auth: {}, taskId: "t1" }, deps);
+  assert.equal(calls.model, 1);
+  assert.equal(out.spec, "an unrestricted recipe");
+});
+
+// Spec from the model (plan PR D): with no model there is nothing to check the source against,
+// so a failed model request is refused, retryably, for every dialect.
+test("a failed model request is refused for every dialect, before the model call", async () => {
+  for (const directive of [DIRECTIVE, "Describe the content."]) {
+    const { deps, calls } = mocked(null);
+    deps.getLanguageSpecDirective = (async () => directive) as any;
+    await assert.rejects(generateSpec({ auth: {}, taskId: "t1" }, deps), (err: any) => err instanceof Unavailable && err.retryable === true);
+    assert.equal(calls.model, 0);
   }
 });
 
@@ -204,8 +222,8 @@ test("an incomplete design is not a failed compile: its holes reach the model", 
 // runs and nothing is served or re-cached. An entry under the current version is still a hit.
 test("a spec cached before the compile gate isn't served for a failed program", async () => {
   const { SPEC_CACHE_VERSION, specModelFor } = await import("../src/lib/spec-generation-service.js");
-  assert.equal(SPEC_CACHE_VERSION, 4);
-  const cachedAt = (version: number) => ({ text: "a spec of a program that doesn't compile", taskId: "t1", lang: "0177", model: specModelFor("0177"), version, coverage: { checked: 0, missing: [] } });
+  assert.equal(SPEC_CACHE_VERSION, 5);
+  const cachedAt = (version: number) => ({ text: "a spec of a program that doesn't compile", taskId: "t1", lang: "0177", model: specModelFor("0177"), version, modelDigest: "d1", modelRevision: "r1", modelStage: 0, coverage: { checked: 0, missing: [] } });
   const run = async (version: number) => {
     const { deps, calls } = mocked(ENVELOPE);
     deps.getLanguageSpecDirective = (async () => "Describe the content.") as any;
@@ -213,6 +231,7 @@ test("a spec cached before the compile gate isn't served for a failed program", 
     const out = getSpec({ auth: {}, id: "item-1" }, {
       ...GET_SPEC_DEPS,
       getItem: (async () => ({ taskId: "t1", spec: cachedAt(version) })) as any,
+      getApiModel: deps.getApiModel,
       generateSpec: ((args: any) => generateSpec(args, deps)) as any,
       cacheSpec: (async () => { cached++; }) as any,
     });
@@ -232,7 +251,7 @@ test("a spec cached before the compile gate isn't served for a failed program", 
 // Error handling follow-up: getSpec's refusals are typed, so GraphQL carries their extensions
 // and openapi and MCP map them without reading the message. The messages are unchanged.
 test("getSpec's refusals carry typed extensions with their usual messages", async () => {
-  const deps = (item: any) => ({ ...GET_SPEC_DEPS, getItem: (async () => item) as any });
+  const deps = (item: any) => ({ ...GET_SPEC_DEPS, getItem: (async () => item) as any, getApiModel: (async () => { throw new Error("not read"); }) as any });
   await assert.rejects(getSpec({ auth: {}, id: "gone" }, deps(null)), (err: any) =>
     err.message === "Item not found: gone" && err.extensions?.code === "not_found" && err.extensions?.version === 1);
   await assert.rejects(getSpec({ auth: {}, id: "empty" }, deps({})), (err: any) =>
@@ -241,4 +260,106 @@ test("getSpec's refusals carry typed extensions with their usual messages", asyn
   assert.deepEqual([unavailable.extensions.code, unavailable.extensions.category, (unavailable.extensions.recovery as any).action], ["unavailable", "unavailable", "retry-same-key"]);
   const failed = new SpecCompileFailedError("0177", "t1", ["boom"]);
   assert.deepEqual([failed.extensions.code, failed.extensions.category, (failed.extensions.recovery as any).action], ["spec_compile_failed", "malformed", "edit-source"]);
+});
+
+
+// --- Spec from the model (plan PR D) ---
+import { withModel, MODEL_BLOCK_LIMIT, SpecUnavailableError, SPEC_CACHE_VERSION as VERSION, specModelFor as llmFor } from "../src/lib/spec-generation-service.js";
+import { isSpecCacheHit } from "../src/spec.js";
+
+test("the model reaches the prompt as a <MODEL kind=…> block, and the directive forbids resolving a plan", async () => {
+  const plan = { steps: [{ fetch: "https://example.org/sales.csv" }, { where: ["status", "EQUALS", "paid"] }] };
+  const { deps } = mocked({ data: plan }, { kind: "plan", lang: "0185" });
+  deps.getLanguageSpecDirective = (async () => null) as any;
+  let user = "", system = "";
+  deps.callClaudeForSpec = (async (args: any) => { user = args.user; system = args.system; return { content: "spec" }; }) as any;
+  const out = await generateSpec({ auth: {}, taskId: "t1" }, deps);
+  assert.match(user, /<MODEL kind="plan">/);
+  assert.ok(user.includes("https://example.org/sales.csv"));
+  assert.match(system, /never resolve them/);
+  assert.match(system, /never state that a request or effect has run or\s+succeeded/);
+  assert.equal(out.inspection.kind, "plan");
+});
+
+test("a model block is capped, and says so", () => {
+  const big = { rows: "x".repeat(MODEL_BLOCK_LIMIT * 2) };
+  const out = withModel("SRC", { kind: "plan", model: big });
+  assert.ok(out.length < MODEL_BLOCK_LIMIT + 400);
+  assert.match(out, /truncated: the first 24000 of \d+ characters/);
+  assert.equal(withModel("SRC", { kind: "value", model: null }), "SRC");
+});
+
+// [S2] A compile-only language: no model, so no spec, cached or generated, even when the source
+// would parse; MCP and openapi read the typed reason, not an error.
+test("a language without model inspection gets no spec: refused, nothing generated or cached", async () => {
+  const unsupported = { available: false, reason: "model-inspection-unsupported", lang: "0002", taskId: "t1", stage: 0, stageCount: 1, kind: null, revision: null, digest: null, model: null, errors: [] };
+  const calls = { model: 0, cached: 0, task: 0 };
+  const spec = { text: "an old spec", taskId: "t1", lang: "0002", model: llmFor("0002"), version: VERSION, coverage: { checked: 0, missing: [] } };
+  await assert.rejects(getSpec({ auth: {}, id: "item-1" }, {
+    ...GET_SPEC_DEPS,
+    getItem: (async () => ({ taskId: "t1", lang: "0002", spec })) as any,
+    getApiModel: (async () => unsupported) as any,
+    generateSpec: (async () => { calls.model++; return {} as any; }) as any,
+    cacheSpec: (async () => { calls.cached++; }) as any,
+  }), (err: any) => {
+    assert.ok(err instanceof SpecUnavailableError);
+    assert.match(err.message, /^Spec isn't available for this language yet \(L0002\): model-inspection-unsupported\.$/);
+    assert.deepEqual([err.extensions.code, err.extensions.reason, err.extensions.category, (err.extensions.recovery as any).action], ["spec_unavailable", "model-inspection-unsupported", "unavailable", "none"]);
+    return true;
+  });
+  assert.deepEqual(calls, { model: 0, cached: 0, task: 0 });
+  // generateSpec on its own refuses it too, before any text generation.
+  const { deps, calls: own } = mocked({ data: { a: 1 } }, unsupported);
+  await assert.rejects(generateSpec({ auth: {}, taskId: "t1" }, deps), (err: any) => err instanceof SpecUnavailableError);
+  assert.equal(own.model, 0);
+});
+
+test("the cache follows the compiler model: a runtime-only change hits, a digest or revision change misses", async () => {
+  const entry = { text: "cached spec", taskId: "t1", lang: "0185", model: llmFor("0185"), version: VERSION, modelDigest: "d1", modelRevision: "r1", modelStage: 0, coverage: { checked: 0, missing: [] } };
+  assert.equal(isSpecCacheHit(entry, "t1", { digest: "d1", revision: "r1", stage: 0 }), true);
+  assert.equal(isSpecCacheHit(entry, "t1", { digest: "d2", revision: "r1", stage: 0 }), false);
+  assert.equal(isSpecCacheHit(entry, "t1", { digest: "d1", revision: "r2", stage: 0 }), false);
+  assert.equal(isSpecCacheHit(entry, "t1", { digest: null, revision: null, stage: 0 }), false);
+  // An entry from before the model identity (version 4) is a miss.
+  assert.equal(isSpecCacheHit({ ...entry, version: 4, modelDigest: undefined }, "t1", { digest: "d1", revision: "r1", stage: 0 }), false);
+
+  const run = async (identity: any) => {
+    const { deps, calls } = mocked({ data: { rows: [] } }, { ...identity, kind: "plan", lang: "0185" });
+    deps.getLanguageSpecDirective = (async () => null) as any;
+    const written: any[] = [];
+    const out = await getSpec({ auth: {}, id: "item-1" }, {
+      ...GET_SPEC_DEPS,
+      getItem: (async () => ({ taskId: "t1", lang: "0185", spec: entry })) as any,
+      getApiModel: deps.getApiModel,
+      generateSpec: ((args: any) => generateSpec(args, deps)) as any,
+      cacheSpec: (async (args: any) => { written.push(args); }) as any,
+    });
+    return { out, calls, written };
+  };
+  // An L0185 data refresh moves /data, never the model: served from the cache.
+  const refreshed = await run({ digest: "d1", revision: "r1" });
+  assert.equal(refreshed.out.spec, "cached spec");
+  assert.deepEqual([refreshed.calls.model, refreshed.calls.inspect, refreshed.written.length], [0, 1, 0]);
+  // A new compiler revision: regenerated, from one model read, and cached under the new identity.
+  const released = await run({ digest: "d1", revision: "r2" });
+  assert.equal(released.out.spec, "an unrestricted recipe");
+  assert.deepEqual([released.calls.model, released.calls.inspect], [1, 1]);
+  assert.deepEqual([released.written[0].inspection.digest, released.written[0].inspection.revision, released.written[0].inspection.stage], ["d1", "r2", 0]);
+  // A changed model under the same revision: regenerated too.
+  const changed = await run({ digest: "d2", revision: "r1" });
+  assert.equal(changed.calls.model, 1);
+});
+
+test("a blocking model diagnostic maps to SpecCompileFailedError, a failed read to SpecDataUnavailableError, in getSpec", async () => {
+  for (const [body, type] of [[ENVELOPE, SpecCompileFailedError], [null, Unavailable]] as const) {
+    const { deps, calls } = mocked(body);
+    await assert.rejects(getSpec({ auth: {}, id: "item-1" }, {
+      ...GET_SPEC_DEPS,
+      getItem: (async () => ({ taskId: "t1", lang: "0177" })) as any,
+      getApiModel: deps.getApiModel,
+      generateSpec: ((args: any) => generateSpec(args, deps)) as any,
+      cacheSpec: (async () => { throw new Error("must not cache"); }) as any,
+    }), (err: any) => err instanceof type);
+    assert.equal(calls.model, 0);
+  }
 });

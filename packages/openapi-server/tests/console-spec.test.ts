@@ -38,6 +38,14 @@ test("a spec whose program fails to compile is 409, not a retryable 503", async 
   assert.equal(p.fields.headers, undefined);
 });
 
+test("a spec for a language without model inspection is 409 spec_unavailable, not a retryable 503", async () => {
+  const message = "Spec isn't available for this language yet (L0002): model-inspection-unsupported.";
+  answer({ message, extensions: ext("spec_unavailable", "unavailable", "none", { reason: "model-inspection-unsupported" }) });
+  const p = await problemOf();
+  assert.deepEqual([p.status, p.code, p.fields.detail, (p.fields.recovery as any).action], [409, "spec_unavailable", message, "none"]);
+  assert.equal(p.fields.headers, undefined);
+});
+
 test("typed unavailable and untyped errors are 503 with Retry-After; a message is never parsed", async () => {
   answer({ message: "compiled design temporarily unavailable", extensions: ext("unavailable", "unavailable", "retry-same-key") });
   let p = await problemOf();

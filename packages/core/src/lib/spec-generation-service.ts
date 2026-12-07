@@ -10,7 +10,8 @@
 
 import axios from "axios";
 import { unparse } from "@graffiticode/parser";
-import { getApiTask, getApiData, getLanguageLexicon, getLanguageHints, getLanguageSpecDirective } from "./api.js";
+import { getApiTask, getLanguageLexicon, getLanguageHints, getLanguageSpecDirective } from "./api.js";
+import { getApiModel, type ModelInspection } from "./task-api.js";
 import { readDialectInstructions, modelRejectsTemperature } from "./code-generation-service.js";
 import { modeTierFor } from "./model-priority.js";
 import { modelForProvider } from "./llm-models.js";
@@ -78,7 +79,12 @@ const SPEC_THINKING = { type: "disabled" } as const;
 // under the failed program's taskId. getSpec returns a cache hit before compiling anything, so
 // those entries would keep being served; the bump makes every entry from before the gate a miss,
 // and the next read regenerates (or refuses) it under the new rules (review of #153).
-export const SPEC_CACHE_VERSION = 4;
+// 5 (2026-12-07, Spec from the model): a spec is written from the compiler's MODEL (GET /model)
+// rather than /data, which is the interpreted present-mode result for interpreter-active
+// languages, and the prompt carries a <MODEL> block. An entry now also records the model's
+// digest, revision and stage, and is served only while they match (isSpecCacheHit), so a
+// runtime-only change (an L0185 refresh) keeps hitting and a new compiler revision misses.
+export const SPEC_CACHE_VERSION = 5;
 
 /** SPEC_MODEL still wins outright — an operator hatch that needs no deploy and no table edit. */
 export function specModelFor(lang: string | null | undefined): string {
@@ -103,6 +109,33 @@ Rules:
 - Output only the specification prose. No preamble, no code fences.
 `.trim();
 
+/**
+ * How the compiler's model reaches the prompt. A value is the content the item defines; a plan is
+ * the work it does when it runs. The model confirms what the source means; it is never a result.
+ */
+const MODEL_DIRECTIVE = `
+The <MODEL> block after the source is the compiler's output for this item. kind="value" is the
+content the item defines; kind="plan" is the work it does when it runs (the data it reads, the
+requests it makes, the effects it has). Use it to confirm what the source means. Describe a plan's
+dependencies as dependencies: name each source and what is done with it, but never resolve them.
+Do not invent data a dependency returns, and never state that a request or effect has run or
+succeeded. A model marked truncated is incomplete; the source stays authoritative for the rest.
+`.trim();
+
+/** The most model JSON a prompt carries; a plan for a large pipeline can run far past this. */
+export const MODEL_BLOCK_LIMIT = 24_000;
+
+/** Append the compiler's model, capped, as a `<MODEL kind=…>` block. No model, no block. */
+export function withModel(prompt: string, { kind, model }: { kind: string | null; model: unknown }): string {
+  if (model === null || model === undefined) return prompt;
+  const json = JSON.stringify(model, null, 2);
+  if (typeof json !== "string") return prompt;
+  const shown = json.length > MODEL_BLOCK_LIMIT
+    ? `${json.slice(0, MODEL_BLOCK_LIMIT)}\n… (truncated: the first ${MODEL_BLOCK_LIMIT} of ${json.length} characters)`
+    : json;
+  return `${prompt}\n\n<MODEL kind="${kind ?? "value"}">\n${shown}\n</MODEL>\n`;
+}
+
 export interface SpecResult {
   spec: string;
   lang: string;
@@ -110,6 +143,8 @@ export interface SpecResult {
   coverage: CoverageReport;
   /** The model that actually produced this spec, so a cache entry can stamp it. */
   model: string;
+  /** The compiler model it was written from, so a cache entry is served only while it holds. */
+  inspection: ModelInspection;
 }
 
 export interface CoverageReport {
@@ -284,8 +319,42 @@ export class SpecDataUnavailableError extends Error {
   // may be asked again.
   readonly extensions = errorExtensions({ code: "unavailable", category: "unavailable", recovery: { action: "retry-same-key", operation: "read" } });
   constructor(lang: string, taskId: string) {
-    super(`get_spec: the compiled design for this L${lang} item is temporarily unavailable, and its recipe cannot be written without it. Nothing was generated or cached; retry get_spec. (task ${taskId})`);
+    super(`get_spec: the compiled model of this L${lang} item is temporarily unavailable, and its spec cannot be written without it. Nothing was generated or cached; retry get_spec. (task ${taskId})`);
     this.name = "SpecDataUnavailableError";
+  }
+}
+
+/**
+ * The item's language offers no model to write a spec from (`/model` answered `available: false`,
+ * today always `model-inspection-unsupported`: a compile-only language). Not an error in the item
+ * and not temporary, so nothing is retried, generated or cached. A spec from the source alone is
+ * deliberately not offered: no pure validation path exists to enforce the compile-failure guard.
+ */
+export class SpecUnavailableError extends Error {
+  readonly code = "SPEC_UNAVAILABLE";
+  readonly retryable = false;
+  readonly reason: string;
+  readonly extensions: Record<string, unknown>;
+  constructor(lang: string | null, reason: string | undefined) {
+    const why = reason ?? "model-inspection-unsupported";
+    super(`Spec isn't available for this language yet${lang ? ` (L${lang})` : ""}: ${why}.`);
+    this.name = "SpecUnavailableError";
+    this.reason = why;
+    this.extensions = errorExtensions({ code: "spec_unavailable", reason: why, category: "unavailable", recovery: { action: "none", operation: "read" } });
+  }
+}
+
+/** The model a spec is written from: stage 0 (the head). A failed request is retryable. */
+export async function readSpecModel(
+  read: (args: { authToken: string; id: string; stage?: number }) => Promise<ModelInspection>,
+  auth: any,
+  taskId: string,
+  lang: string | null,
+): Promise<ModelInspection> {
+  try {
+    return await read({ authToken: auth?.token, id: taskId, stage: 0 });
+  } catch {
+    throw new SpecDataUnavailableError(lang ?? "", taskId);
   }
 }
 
@@ -311,8 +380,8 @@ export class SpecCompileFailedError extends Error {
 }
 
 /**
- * The diagnostics of a failed compile, or null when it succeeded. Takes getApiData's normalized
- * `{ data, errors }`: any BLOCKING envelope diagnostic fails it, whether or not `data` came back
+ * The diagnostics of a failed compile, or null when it succeeded. Takes the model and its
+ * diagnostics as `{ data, errors }`: any BLOCKING diagnostic fails it, whether or not a model came back
  * too — a result carrying them is not one a spec may be written from. A warning or a note
  * (`severity`) doesn't block, and neither does an incomplete design (`complete: false` in the
  * data: its holes reach the prompt, withCompiledData). An answer with no data fails it only when
@@ -341,44 +410,39 @@ export function directiveNeedsCompiledData(directive: string | null | undefined)
  */
 /** What generateSpec calls out to; a test supplies its own. */
 export const SPEC_DEPS = {
-  getApiTask, getApiData, getLanguageLexicon, getLanguageHints, readDialectInstructions, getLanguageSpecDirective,
+  getApiTask, getApiModel, getLanguageLexicon, getLanguageHints, readDialectInstructions, getLanguageSpecDirective,
   callClaudeForSpec, anthropicCredentialsConfigured,
 };
 
 export async function generateSpec(
-  { auth, taskId, rid, itemId }: { auth: any; taskId: string; rid?: string; itemId?: string | null },
+  { auth, taskId, rid, itemId, inspection: given }: { auth: any; taskId: string; rid?: string; itemId?: string | null; inspection?: ModelInspection },
   deps: typeof SPEC_DEPS = SPEC_DEPS,
 ): Promise<SpecResult> {
-  const { getApiTask, getApiData, getLanguageLexicon, getLanguageHints, readDialectInstructions, getLanguageSpecDirective, callClaudeForSpec, anthropicCredentialsConfigured } = deps;
+  const { getApiTask, getApiModel, getLanguageLexicon, getLanguageHints, readDialectInstructions, getLanguageSpecDirective, callClaudeForSpec, anthropicCredentialsConfigured } = deps;
   const apiTask = await getApiTask({ id: taskId, auth });
   const taskList = Array.isArray(apiTask) ? apiTask : [apiTask];
   const task = taskList[0] || apiTask;
   const lang = task.lang;
 
-  const [lexicon, hints, instructions, specDirective, result] = await Promise.all([
+  const [lexicon, hints, instructions, specDirective, inspection] = await Promise.all([
     getLanguageLexicon(lang, auth?.token),
     getLanguageHints(lang, auth?.token),
     readDialectInstructions(lang, auth?.token),
     getLanguageSpecDirective(lang, auth?.token),
-    // The COMPILED data, for the one thing source cannot carry: values the compiler DERIVED.
-    getApiData({ id: taskId, auth }),
+    // The compiler's MODEL, read once by getSpec (which needs its identity for the cache) and
+    // passed in; read here when called on its own. Never /data: for an interpreter-active
+    // language that is the interpreted present-mode result, a runtime observation.
+    given ?? readSpecModel(getApiModel, auth, taskId, lang),
   ]);
 
-  // getApiData returns null when the request fails, and the envelope's errors beside its data.
-  // Error handling 3d: a compile with a blocking diagnostic stops the spec for EVERY dialect —
-  // a spec of a program that doesn't compile describes something that doesn't exist, and the
-  // caller would cache it. Warnings and incomplete designs keep their behaviour (compiledFailure).
-  // A dialect whose directive reads compiled blocks also needs the data itself: a failed request,
-  // or no data, would silently produce a recipe missing them (an UNRESTRICTED picker, for L0177).
-  // Any other dialect reads the data as enrichment, so it proceeds without it.
-  const needsData = directiveNeedsCompiledData(specDirective);
-  if (result === null || result === undefined) {
-    if (needsData) throw new SpecDataUnavailableError(lang, taskId);
-  } else {
-    const failed = compiledFailure(result, needsData);
-    if (failed) throw new SpecCompileFailedError(lang, taskId, failed);
-  }
-  const compiled = result?.data ?? null;
+  // No model to write from: a compile-only language. Refused, never generated from the source.
+  if (!inspection.available) throw new SpecUnavailableError(inspection.lang ?? lang, inspection.reason);
+  // Error handling 3d, now from the model's diagnostics: a blocking one stops the spec for every
+  // dialect. A dialect whose directive reads compiled blocks also needs the model itself; for any
+  // other, a successful null model is valid.
+  const failed = compiledFailure({ data: inspection.model, errors: inspection.errors }, directiveNeedsCompiledData(specDirective));
+  if (failed) throw new SpecCompileFailedError(lang, taskId, failed);
+  const model = inspection.model ?? null;
 
   const annSrc = unparse(task.code, lexicon || {}, { hints });
 
@@ -390,10 +454,13 @@ export async function generateSpec(
   // content-oriented directive (e.g. to emit a developer "recipe" instead of a
   // content description). Absent → fall back to SPEC_DIRECTIVE (unchanged behavior).
   const directive = specDirective?.trim() || SPEC_DIRECTIVE;
-  const system = `${instructions}\n\n${directive}`;
-  const model = specModelFor(lang);
-  const { content: spec } = await callClaudeForSpec({ system, user: withCompiledData(annSrc, compiled), model, rid, itemId, auth });
+  const system = `${instructions}\n\n${directive}\n\n${MODEL_DIRECTIVE}`;
+  const llm = specModelFor(lang);
+  // The derived blocks (paths, picker, holes) are read from the model: L0177's model value
+  // carries them, as its /data did.
+  const user = withModel(withCompiledData(annSrc, model), { kind: inspection.kind, model });
+  const { content: spec } = await callClaudeForSpec({ system, user, model: llm, rid, itemId, auth });
   const coverage = assertCoverage(spec, task.code);
 
-  return { spec: spec.trim(), lang, itemId: taskId, coverage, model };
+  return { spec: spec.trim(), lang, itemId: taskId, coverage, model: llm, inspection };
 }

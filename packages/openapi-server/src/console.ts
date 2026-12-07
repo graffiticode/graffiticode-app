@@ -35,6 +35,9 @@ export async function consoleSpec(id: string, forward: Record<string, string>) {
     if (typed?.code === "conflict") throw new ApiProblem(409, "not_ready", "Not ready", { detail: "The item has no content yet.", ...fields });
     // The item's own program doesn't compile: asking again fails the same way.
     if (typed?.code === "spec_compile_failed") throw new ApiProblem(409, "spec_compile_failed", "Conflict", { detail: message, ...fields });
+    // The item's language has no model to write a spec from (a compile-only
+    // language): not temporary, so no Retry-After.
+    if (typed?.code === "spec_unavailable") throw new ApiProblem(409, "spec_unavailable", "Conflict", { detail: message, ...fields });
     // Anything else, typed unavailable or untyped (a model or transport
     // failure), is temporary.
     throw new ApiProblem(503, "unavailable", "Temporarily unavailable", { detail: `The spec couldn't be made: ${message}`, headers: { "Retry-After": "30" }, ...fields });
