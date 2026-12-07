@@ -146,6 +146,11 @@ export function derivedOf(model: unknown): any {
   return model ?? null;
 }
 
+/** A plan model: its program, nothing derived from it. */
+export function isPlanModel(model: unknown): boolean {
+  return !!model && typeof model === "object" && (model as any).kind === "plan";
+}
+
 export interface SpecResult {
   spec: string;
   lang: string;
@@ -458,8 +463,13 @@ export async function generateSpec(
   // other, a successful null model is valid.
   const model = inspection.model ?? null;
   const derived = derivedOf(model);
-  const failed = compiledFailure({ data: derived, errors: inspection.errors }, directiveNeedsCompiledData(specDirective));
+  const needsData = directiveNeedsCompiledData(specDirective);
+  const failed = compiledFailure({ data: derived, errors: inspection.errors }, needsData);
   if (failed) throw new SpecCompileFailedError(lang, taskId, failed);
+  // A directive that reads compiled blocks reads them from a VALUE. A plan carries only its
+  // program, so it has none: generating anyway would drop <COMPILED_PICKER>, which L0177's
+  // directive reads as "write no restriction". Refused until the language's model carries them.
+  if (needsData && isPlanModel(model)) throw new SpecUnavailableError(lang, "model-lacks-derived-data");
 
   const annSrc = unparse(task.code, lexicon || {}, { hints });
 

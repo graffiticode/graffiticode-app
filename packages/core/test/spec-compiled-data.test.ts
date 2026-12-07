@@ -434,3 +434,18 @@ test("only a transport failure becomes a retryable SpecDataUnavailableError", as
     });
   }
 });
+
+
+// Local validation of #183: L0177's model is a plan (it reads its input), so it carries no paths,
+// picker or holes. A directive that needs them is refused rather than handed a plan.
+test("a directive that reads compiled blocks is refused a plan model, never given an unrestricted recipe", async () => {
+  const plan = { lang: "0177", kind: "plan", digest: "d1", program: { root: 1 } };
+  const { deps, calls } = mocked(GOOD({}), { kind: "plan", model: plan });
+  await assert.rejects(generateSpec({ auth: {}, taskId: "t1" }, deps), (err: any) =>
+    err instanceof SpecUnavailableError && err.reason === "model-lacks-derived-data" && err.extensions.reason === "model-lacks-derived-data");
+  assert.equal(calls.model, 0);
+  // A dialect that reads no compiled blocks is written from a plan as before.
+  const content = mocked(GOOD({}), { kind: "plan", model: plan });
+  content.deps.getLanguageSpecDirective = (async () => null) as any;
+  assert.equal((await generateSpec({ auth: {}, taskId: "t1" }, content.deps)).spec, "an unrestricted recipe");
+});
