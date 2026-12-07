@@ -21,6 +21,7 @@ const { act } = await import("react");
 const { SWRConfig } = await import("swr");
 const { ModelPanel, MODEL_TEXT } = await import("../components/ModelPanel");
 const { useDropModelsOnUserChange } = await import("../hooks/use-item-model");
+const { useEditorModel } = await import("../hooks/use-editor-model");
 const { AUTOMATIC_RETRY_LIMIT } = await import("@graffiticode-app/core/lib/compile-problems");
 
 const RETRY_MS = 5;
@@ -99,7 +100,7 @@ test("a model: its header, no banner, and the change reported with its identity"
   assert.ok(failures.every(f => f === null));
   assert.deepEqual(changes, [{
     model: { steps: ["fetch"] }, diagnostics: [],
-    identity: { taskId: "t1", stage: 1, available: true, lang: "L0185", kind: "plan", revision: "r1", digest: "d1" },
+    identity: { audience: "u", taskId: "t1", stage: 1, available: true, lang: "L0185", kind: "plan", revision: "r1", digest: "d1" },
   }]);
   await unmount();
   // Read for stage 0, answered for stage 1: not this panel's answer.
@@ -196,4 +197,63 @@ test("switching to a user who is refused shows the refusal, never the previous u
   assert.match(container.textContent ?? "", /not allowed/);
   assert.doesNotMatch(container.textContent ?? "", /A-secret/);
   await act(async () => root.unmount());
+});
+
+// The editor's own hold on the inspection (review of #181): what Copy All
+// copies, and the Code marks, come from React state that dropping SWR entries
+// doesn't touch. Mounted as the editor mounts it: its useEditorModel and the
+// actual ModelPanel, keyed by the signed-in user. After switching from A to
+// B, nothing of A's is ever copied or used, while B's request is pending,
+// once B is refused, or once B has its own.
+test("Copy All never copies the previous user's model across an account change", async () => {
+  const cache = new Map();
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  let answerB: (outcome: { model?: any; refuse?: boolean }) => void = () => {};
+  const fetchModel = (p: any) => {
+    if (p.user.uid === "A") return Promise.resolve(inspection({ model: { owner: "A-secret" } }));
+    return new Promise((resolve, reject) => {
+      answerB = ({ model, refuse }) => refuse
+        ? reject(clientError("not allowed", { version: 1, category: "permission", recovery: { action: "none", operation: null } }))
+        : resolve(inspection({ model }));
+    });
+  };
+  const seen: { copy: string; current: any }[] = [];
+  const Editorish = ({ user }: any) => {
+    useDropModelsOnUserChange(user.uid);
+    const { current, onModelChange, copyText } = useEditorModel({ taskId: "t1", audience: user.uid });
+    seen.push({ copy: copyText({ tab: "Model", specText: "" }), current });
+    return React.createElement(ModelPanel, { id: "t1", user, fetchModel, retryInterval: RETRY_MS, onModelChange });
+  };
+  const render = (uid: string) => act(async () => {
+    root.render(React.createElement(SWRConfig, { value: swr(cache) }, React.createElement(Editorish, { user: { uid } })));
+  });
+  const last = () => seen.at(-1)!;
+  await render("A");
+  await act(async () => { await wait(30); });
+  assert.match(last().copy, /A-secret/);
+  // B signs in; B's model is still on its way.
+  const fromB = seen.length;
+  await render("B");
+  await act(async () => { await wait(30); });
+  assert.ok(seen.slice(fromB).every(r => !/A-secret/.test(r.copy) && r.current === null), "nothing of A's while B waits");
+  // B is refused.
+  await act(async () => { answerB({ refuse: true }); await wait(30); });
+  assert.equal(last().copy, "");
+  assert.equal(last().current, null);
+  assert.ok(seen.slice(fromB).every(r => !/A-secret/.test(r.copy)));
+  assert.match(container.textContent ?? "", /not allowed/);
+  await act(async () => root.unmount());
+
+  // And when B has a model of its own, that is what is copied.
+  const root2 = createRoot(container);
+  seen.length = 0;
+  await act(async () => { root2.render(React.createElement(SWRConfig, { value: swr(new Map()) }, React.createElement(Editorish, { user: { uid: "A" } }))); });
+  await act(async () => { await wait(30); });
+  await act(async () => { root2.render(React.createElement(SWRConfig, { value: swr(new Map()) }, React.createElement(Editorish, { user: { uid: "B" } }))); });
+  await act(async () => { answerB({ model: { owner: "B-own" } }); await wait(30); });
+  assert.match(last().copy, /B-own/);
+  assert.equal(last().current?.identity.audience, "B");
+  await act(async () => root2.unmount());
 });

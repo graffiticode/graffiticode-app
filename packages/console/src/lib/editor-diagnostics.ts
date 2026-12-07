@@ -11,14 +11,36 @@ export const USAGE_LIMIT_DIAGNOSTIC: Diagnostic = {
   to: -1,
 };
 
-// The diagnostics for `taskId`: a list, null for none, or undefined while
-// nothing about this chain has arrived yet (the editor keeps what it has).
-export function editorCompileErrors({ taskId, inspection, fallbackData }: {
+// The inspection the editor may use: one read for this chain AND this
+// signed-in audience, else none. The editor keeps the last inspection in its
+// own state, which dropping a user's SWR entries doesn't touch, so every use
+// of it (the Code marks, Copy All) checks both.
+export const inspectionFor = ({ inspection, taskId, audience }: {
+  inspection: ModelChange | null;
   taskId: string | null | undefined;
+  audience: string | null | undefined;
+}): ModelChange | null =>
+  inspection && taskId && audience && inspection.identity.taskId === taskId && inspection.identity.audience === audience ? inspection : null;
+
+// What Copy All copies: the Spec tab's raw markdown, or the Model tab's model
+// as JSON (only an inspection that passed inspectionFor). "" for nothing.
+export const copyTextFor = ({ tab, specText, inspection }: { tab: string; specText: string; inspection: ModelChange | null }): string => {
+  if (tab === "Spec") return specText || "";
+  if (tab === "Model" && inspection && inspection.model !== null && inspection.model !== undefined) return JSON.stringify(inspection.model, null, 2);
+  return "";
+};
+
+// The diagnostics for `taskId` as `audience` reads it: a list, null for
+// none, or undefined while nothing about it has arrived yet (the editor keeps
+// what it has).
+export function editorCompileErrors({ taskId, audience, inspection, fallbackData }: {
+  taskId: string | null | undefined;
+  audience: string | null | undefined;
   inspection: ModelChange | null;
   fallbackData: unknown;
 }): Diagnostic[] | null | undefined {
-  if (!taskId || !inspection || inspection.identity.taskId !== taskId) return undefined;
+  inspection = inspectionFor({ inspection, taskId, audience });
+  if (!inspection) return undefined;
   if (inspection.identity.available) return inspection.diagnostics.length > 0 ? inspection.diagnostics : null;
   if (fallbackData === undefined) return undefined;
   const data = fallbackData as { errors?: unknown; usageLimitReached?: unknown } | null;

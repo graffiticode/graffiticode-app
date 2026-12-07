@@ -10,9 +10,11 @@ import { ProblemBanner } from "./ProblemBanner";
 import { useItemModel } from "../hooks/use-item-model";
 import type { ModelInspectionResult } from "../lib/model-inspection";
 
-// Which inspection a change describes: the chain and stage it was read for,
-// and enough to key anything derived from it (Spec, PR D) on.
+// Which inspection a change describes: whom it was read for (the signed-in
+// audience, whose access and overrides decided it), the chain and stage it
+// was read for, and enough to key anything derived from it (Spec, PR D) on.
 export type ModelIdentity = {
+  audience: string;
   taskId: string;
   stage: number;
   available: boolean;
@@ -34,7 +36,8 @@ export const MODEL_TEXT = {
   diagnostics: "Diagnostics",
 } as const;
 
-export const identityOf = (id: string, r: ModelInspectionResult): ModelIdentity => ({
+export const identityOf = (audience: string, id: string, r: ModelInspectionResult): ModelIdentity => ({
+  audience,
   taskId: id,
   stage: r.stage,
   available: r.available,
@@ -81,7 +84,7 @@ export const ModelPanel = forwardRef(function ModelPanel({
   // answer while a new one loads, and that answer is about another program.
   const current = inspection && id && inspection.taskId === id && inspection.stage === stage ? inspection : null;
   useEffect(() => {
-    if (current && id) onModelChange?.({ model: current.model, diagnostics: current.diagnostics, identity: identityOf(id, current) });
+    if (current && id && user?.uid) onModelChange?.({ model: current.model, diagnostics: current.diagnostics, identity: identityOf(user.uid, id, current) });
   }, [current]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (isLoading && !current) {

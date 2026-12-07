@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react'
 import { CodePanel } from './CodePanel';
-import { ModelPanel, type ModelChange } from "./ModelPanel";
+import { ModelPanel } from "./ModelPanel";
 import { SpecPanel } from "./SpecPanel";
 import { HelpPanel } from "./HelpPanel";
 import MarkSelector from '../components/mark-selector';
@@ -14,6 +14,7 @@ import { hasBlocking, requestFailureOf, type Diagnostic, type RequestFailure } f
 import { editorCompileErrors } from "../lib/editor-diagnostics";
 import { useItemData } from "../hooks/use-item-data";
 import { useDropModelsOnUserChange } from "../hooks/use-item-model";
+import { useEditorModel } from "../hooks/use-editor-model";
 import useLocalStorage from '../hooks/use-local-storage';
 
 function classNames(...classes) {
@@ -96,18 +97,22 @@ export default function Editor({
   const { user } = useGraffiticodeAuth();
   // Another user's models are never served from the cache (plan PR C, S1).
   useDropModelsOnUserChange(user?.uid);
-  // The Model tab's latest inspection, for the chain it was read for.
-  const [ inspection, setInspection ] = useState<ModelChange | null>(null);
-  const handleModelChange = React.useCallback((change: ModelChange) => setInspection(change), []);
-  const currentInspection = inspection && inspection.identity.taskId === taskId ? inspection : null;
+  // The Model tab's latest inspection, only for the chain and the signed-in
+  // audience it was read for.
+  const audience = user?.uid ?? null;
+  const { current: currentInspection, onModelChange: handleModelChange, copyText } = useEditorModel({ taskId, audience });
   // A stage with no model to inspect: its diagnostics come from /data, for the
   // Code marks only (never shown as the model).
   const modelUnavailable = currentInspection?.identity.available === false;
   const fallback = useItemData({ user, id: modelUnavailable ? taskId : null });
   useEffect(() => {
-    const next = editorCompileErrors({ taskId, inspection: currentInspection, fallbackData: fallback.data });
+    const next = editorCompileErrors({ taskId, audience, inspection: currentInspection, fallbackData: fallback.data });
     if (next !== undefined) setCompileErrors(next);
   }, [currentInspection, fallback.data]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Another audience: the previous one's diagnostics are not this one's.
+  useEffect(() => {
+    setCompileErrors(null);
+  }, [audience]);
   const fallbackFailure = modelUnavailable && fallback.error ? { failure: requestFailureOf(fallback.error), retry: () => { fallback.mutate(); } } : null;
   const shownFailure = requestFailure ?? fallbackFailure;
   const [ isPostingTask, setIsPostingTask ] = useState(false);
@@ -135,10 +140,9 @@ export default function Editor({
   const handleSpecLoaded = React.useCallback((text: string) => setSpecText(text || ""), []);
 
   // Copy All: the Spec tab copies the raw markdown, not the rendered DOM (see
-  // SpecPanel), and the Model tab the model as JSON.
-  const modelToCopy = currentInspection?.model ?? null;
+  // SpecPanel), and the Model tab the model as JSON, for this audience only.
   const handleCopy = () => {
-    const text = tab === "Spec" ? specText : tab === "Model" && modelToCopy !== null ? JSON.stringify(modelToCopy, null, 2) : "";
+    const text = copyText({ tab, specText });
     if (!text) return;
     navigator.clipboard?.writeText(text).catch((err) => {
       console.error('Failed to copy: ', err);
@@ -263,7 +267,7 @@ export default function Editor({
             tab={tab}
             setTab={setTab}
             onCopy={handleCopy}
-            showCopyButton={(tab === "Model" && modelToCopy !== null) || (tab === "Spec" && !!specText)}
+            showCopyButton={copyText({ tab, specText }) !== ""}
           />
         </div>
 

@@ -127,7 +127,7 @@ test("[U3] blocking diagnostics reach the editor's compile errors and the positi
   // ModelPanel lists them.
   assert.match(container.querySelector("[data-model-diagnostics]")?.textContent ?? "", /\[3–7\] unknown word/);
   // The editor's compile errors, from ModelPanel's change.
-  const compileErrors = editorCompileErrors({ taskId: "t1", inspection: changes.at(-1), fallbackData: undefined });
+  const compileErrors = editorCompileErrors({ taskId: "t1", audience: "u", inspection: changes.at(-1), fallbackData: undefined });
   assert.ok(compileErrors);
   // The Code tab reads { errors: compileErrors } and marks the positioned ones.
   const marks = diagnosticsOf({ errors: compileErrors }.errors).filter(isPositioned);
@@ -136,20 +136,23 @@ test("[U3] blocking diagnostics reach the editor's compile errors and the positi
 });
 
 test("the editor's compile errors: from the model when it has one, from /data when it has none", () => {
-  const change = (identity: any, diagnostics: any[] = []) => ({ model: null, diagnostics, identity: { taskId: "t1", stage: 0, lang: null, kind: null, revision: null, digest: null, ...identity } });
+  const change = (identity: any, diagnostics: any[] = []) => ({ model: null, diagnostics, identity: { audience: "u", taskId: "t1", stage: 0, lang: null, kind: null, revision: null, digest: null, ...identity } });
   // Nothing about this chain yet: keep what there is.
-  assert.equal(editorCompileErrors({ taskId: "t1", inspection: null, fallbackData: undefined }), undefined);
-  assert.equal(editorCompileErrors({ taskId: "t2", inspection: change({ available: true }, BLOCKING), fallbackData: undefined }), undefined);
+  assert.equal(editorCompileErrors({ taskId: "t1", audience: "u", inspection: null, fallbackData: undefined }), undefined);
+  assert.equal(editorCompileErrors({ taskId: "t2", audience: "u", inspection: change({ available: true }, BLOCKING), fallbackData: undefined }), undefined);
+  // Read for another audience, or with no one signed in: none of it applies.
+  assert.equal(editorCompileErrors({ taskId: "t1", audience: "other", inspection: change({ available: true }, BLOCKING), fallbackData: undefined }), undefined);
+  assert.equal(editorCompileErrors({ taskId: "t1", audience: null, inspection: change({ available: true }, BLOCKING), fallbackData: undefined }), undefined);
   // A model with none, or with some.
-  assert.equal(editorCompileErrors({ taskId: "t1", inspection: change({ available: true }), fallbackData: { errors: BLOCKING } }), null);
-  assert.equal(editorCompileErrors({ taskId: "t1", inspection: change({ available: true }, BLOCKING), fallbackData: undefined })?.length, 2);
+  assert.equal(editorCompileErrors({ taskId: "t1", audience: "u", inspection: change({ available: true }), fallbackData: { errors: BLOCKING } }), null);
+  assert.equal(editorCompileErrors({ taskId: "t1", audience: "u", inspection: change({ available: true }, BLOCKING), fallbackData: undefined })?.length, 2);
   // No model to inspect: the Code marks still come, from /data.
   const unavailable = change({ available: false });
-  assert.equal(editorCompileErrors({ taskId: "t1", inspection: unavailable, fallbackData: undefined }), undefined);
-  const marks = editorCompileErrors({ taskId: "t1", inspection: unavailable, fallbackData: { data: null, errors: BLOCKING } });
+  assert.equal(editorCompileErrors({ taskId: "t1", audience: "u", inspection: unavailable, fallbackData: undefined }), undefined);
+  const marks = editorCompileErrors({ taskId: "t1", audience: "u", inspection: unavailable, fallbackData: { data: null, errors: BLOCKING } });
   assert.deepEqual(marks?.filter(isPositioned).map(d => d.message), ["unknown word"]);
-  assert.deepEqual(editorCompileErrors({ taskId: "t1", inspection: unavailable, fallbackData: { usageLimitReached: true } }), [USAGE_LIMIT_DIAGNOSTIC]);
-  assert.equal(editorCompileErrors({ taskId: "t1", inspection: unavailable, fallbackData: { data: { ok: 1 } } }), null);
+  assert.deepEqual(editorCompileErrors({ taskId: "t1", audience: "u", inspection: unavailable, fallbackData: { usageLimitReached: true } }), [USAGE_LIMIT_DIAGNOSTIC]);
+  assert.equal(editorCompileErrors({ taskId: "t1", audience: "u", inspection: unavailable, fallbackData: { data: { ok: 1 } } }), null);
 });
 
 test("the editor tab: a saved Data opens Model; anything unknown opens Help", () => {
