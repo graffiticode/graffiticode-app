@@ -712,16 +712,15 @@ export const getItem = async ({ user, id }) => {
  */
 const MAX_CURRENT_DATA_CHARS = 8000;
 
-export const generateCode = async ({ user, prompt, language, options, currentSrc, currentData = null, conversationSummary = null, itemId = undefined }) => {
+export const generateCode = async ({ user, prompt, language, options, currentSrc, currentData = null, currentDataOrigin = undefined, conversationSummary = null, itemId = undefined }) => {
   if (!user) {
     return {};
   }
   const token = await user.getToken();
 
-  // The compiled record the editor already fetched for its Data tab, serialized
-  // for transport (the schema has no JSON scalar). Sent only on an EDIT: on a
-  // fresh create there is no current code for it to describe, and whatever the
-  // Data tab is still showing belongs to the previous item.
+  // What the current code compiles to (lib/chat-context.ts), serialized for
+  // transport (the schema has no JSON scalar). Sent only on an EDIT: on a fresh
+  // create there is no current code for it to describe.
   let currentDataJson: string | null = null;
   if (currentSrc && currentData && Object.keys(currentData).length > 0) {
     try {
@@ -748,6 +747,8 @@ export const generateCode = async ({ user, prompt, language, options, currentSrc
         options,
         currentSrc,
         currentData: currentDataJson,
+        // Its origin, only beside data that is sent.
+        currentDataOrigin: currentDataJson ? currentDataOrigin : undefined,
         conversationSummary,
         itemId,
       }),

@@ -39,7 +39,7 @@ const formatImageReferences = (text: string): string =>
 /**
  * Function to generate Graffiticode responses using the generateCode function
  */
-const generateBotResponse = async ({message, user, language, chatHistory = [], currentSrc = '', currentData = null, itemId = undefined}) => {
+const generateBotResponse = async ({message, user, language, chatHistory = [], currentSrc = '', currentData = null, currentDataOrigin = undefined, itemId = undefined}) => {
   try {
     // Use our fetcher function directly
 
@@ -99,6 +99,8 @@ const generateBotResponse = async ({message, user, language, chatHistory = [], c
       // program — L0182 names a survey whose ideas the compiler fetches — so an
       // edit that acts on them ("answer it") is unanswerable from the source.
       currentData,
+      // Where it came from (lib/chat-context.ts): labelled in the prompt.
+      currentDataOrigin,
       itemId,
       conversationSummary
     });
@@ -153,7 +155,7 @@ const generateBotResponse = async ({message, user, language, chatHistory = [], c
 /**
  * ChatBot component that provides a chat interface
  */
-export const ChatBot = ({ onSendMessage, user, language, chatHistory = [], currentSrc = '', currentData = null, itemId = undefined }) => {
+export const ChatBot = ({ onSendMessage, user, language, chatHistory = [], currentSrc = '', currentData = null, currentDataOrigin = undefined, itemId = undefined }) => {
 
   const [isLoading, setIsLoading] = useState(false);
 
@@ -164,6 +166,7 @@ export const ChatBot = ({ onSendMessage, user, language, chatHistory = [], curre
   const chatHistoryRef = useRef(chatHistory);
   const currentSrcRef = useRef(currentSrc);
   const currentDataRef = useRef(currentData);
+  const currentDataOriginRef = useRef(currentDataOrigin);
 
   // Update refs when props change
   useEffect(() => {
@@ -179,7 +182,8 @@ export const ChatBot = ({ onSendMessage, user, language, chatHistory = [], curre
   // data model as it is NOW, not as it was when the handler was created.
   useEffect(() => {
     currentDataRef.current = currentData;
-  }, [currentData]);
+    currentDataOriginRef.current = currentDataOrigin;
+  }, [currentData, currentDataOrigin]);
 
   // Function to cancel the current code generation
   const cancelGeneration = useCallback(() => {
@@ -219,6 +223,7 @@ export const ChatBot = ({ onSendMessage, user, language, chatHistory = [], curre
         chatHistory: latestChatHistory,
         currentSrc: latestSrc,
         currentData: latestData,
+        currentDataOrigin: currentDataOriginRef.current,
         itemId,
       });
 
