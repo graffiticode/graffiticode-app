@@ -136,3 +136,8 @@ test("malformed v2 messages change nothing", () => {
     assert.deepEqual(viewOfSnapshot(feed(s, bad)), viewOfSnapshot(s), JSON.stringify(bad));
   }
 });
+
+test("a load running again keeps earlier accepted data, labeled as earlier", () => {
+  const view = viewOfSnapshot(feed(loadedA(), status("loading")));
+  assert.deepEqual(view, { status: "v2", headline: "loading", accepted: { editSeq: 0, data: { a: 1 }, errors: [], earlier: true }, noAcceptedData: false, expiredAt: null });
+});

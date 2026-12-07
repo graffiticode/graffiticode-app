@@ -223,7 +223,8 @@ function viewOfV2(v2: V2State, expiredAt: string | null): V2View {
   const acceptedSeq = accepted?.editSeq ?? 0;
   const noAcceptedData = !accepted && v2.phase === "load-diagnostics";
   const acceptedAs = (earlier: boolean) => (accepted ? { accepted: { editSeq: accepted.editSeq, data: accepted.data, errors: accepted.errors, earlier } } : {});
-  if (v2.phase === "loading" && !accepted) return { status: "v2", headline: "loading", noAcceptedData: false, expiredAt };
+  // A load running again, or failed: whatever was accepted before is earlier data.
+  if (v2.phase === "loading") return { status: "v2", headline: "loading", ...acceptedAs(true), noAcceptedData: false, expiredAt };
   if (v2.phase === "load-failed") {
     return { status: "v2", headline: "load-failed", reason: v2.loadFailure ?? undefined, ...acceptedAs(true), noAcceptedData, expiredAt };
   }
@@ -248,6 +249,7 @@ function viewOfV2(v2: V2State, expiredAt: string | null): V2View {
     return { status: "v2", headline: accepted.editSeq === 0 ? "loaded" : "accepted", ...acceptedAs(false), noAcceptedData: false, expiredAt };
   }
   if (v2.phase === "load-diagnostics") return { status: "v2", headline: "load-diagnostics", errors: v2.loadErrors, noAcceptedData, expiredAt };
+  // "loaded" always carries its data; nothing else is left to say.
   return { status: "v2", headline: "loading", noAcceptedData: false, expiredAt };
 }
 

@@ -457,3 +457,13 @@ test("a v1 form keeps the v1 wording", async () => {
   assert.doesNotMatch(textOf(container), /accepted|Pending edit/);
   await unmount();
 });
+
+test("v2: loaded, then loading again: the loading headline, and the retained data as Earlier data", async () => {
+  const { container, unmount } = await mount(h(StatePanel, { snapshot: snapshotWith(...loadedV2, v2.status("loading")) }));
+  assert.match(container.querySelector("[data-state-headline-text]")!.textContent ?? "", new RegExp(STATE_V2_TEXT.loading));
+  assert.doesNotMatch(textOf(container), new RegExp(STATE_V2_TEXT.loaded));
+  const accepted = container.querySelector('[data-state-accepted="0"]')!;
+  assert.match(accepted.textContent ?? "", new RegExp(STATE_V2_TEXT.earlier));
+  assert.match(accepted.textContent ?? "", /total/);
+  await unmount();
+});
