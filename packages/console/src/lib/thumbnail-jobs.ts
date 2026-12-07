@@ -3,7 +3,7 @@
 //
 // State is an in-memory module singleton keyed by the SOURCE item id (the item being snapped),
 // shared across the whole SPA session. It is intentionally NOT persisted: a snapshot runs as an
-// in-flight `compile()` promise, so a full page reload aborts the work — surviving "generating"
+// in-flight command request (lib/snap-command.ts), so a reload stops waiting for it — surviving "generating"
 // state across a reload would be a lie. Client-side route changes keep the promise (and this
 // store) alive, which is what lets the spinner follow the user between pages.
 import { useSyncExternalStore } from "react";

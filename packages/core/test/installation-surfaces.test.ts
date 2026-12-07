@@ -180,6 +180,7 @@ test("metadata and copy: today's without a profile; the installation's, or deriv
   });
   assert.deepEqual(none.copy, { consoleHome: null, consoleAbout: null });
   assert.equal(none.hosts.thumbnails, BUILT_IN_THUMBNAILS);
+  assert.equal(BUILT_IN_THUMBNAILS, "https://storage.googleapis.com/graffiticode-thumbnails");
 
   loadInstallation({ ...ENV, PROFILE_DIR: EXAMPLE });
   const derived = buildPublicConfig({} as any);

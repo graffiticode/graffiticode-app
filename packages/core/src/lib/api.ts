@@ -296,3 +296,63 @@ export const postApiCompile = async ({ accessToken, id, data, connectionId = nul
     throw x;
   }
 };
+
+// The api's answer to a command request, whatever its status: `status` is the
+// HTTP status, 0 when nothing answered (a network error, or the caller's signal
+// cut the request or its body short), and `body` the api's JSON, or null when
+// nothing readable came back. It never throws, so the caller decides what a
+// refusal or a lost answer means for its key.
+export type CommandAnswer = { status: number; body: any };
+
+const NO_ANSWER: CommandAnswer = { status: 0, body: null };
+
+// Resolves when `signal` aborts; never, without one.
+const abortOf = (signal?: AbortSignal) => new Promise<typeof NO_ANSWER>(resolve => {
+  if (!signal) return;
+  if (signal.aborted) return resolve(NO_ANSWER);
+  signal.addEventListener("abort", () => resolve(NO_ANSWER), { once: true });
+});
+
+// The signal bounds the whole exchange: the request, and reading its body. A
+// fetch that ignores the signal, or a body that stalls, still ends when it fires.
+const commandFetch = async (path: string, init: RequestInit, signal?: AbortSignal): Promise<CommandAnswer> => {
+  const aborted = abortOf(signal);
+  let res: Response | typeof NO_ANSWER;
+  try {
+    res = await Promise.race([fetch(`${coreConfig().apiUrl}${path}`, { ...init, signal }), aborted]);
+  } catch {
+    return NO_ANSWER;
+  }
+  if (res === NO_ANSWER) return NO_ANSWER;
+  const response = res as Response;
+  try {
+    const text = await Promise.race([response.text(), aborted]);
+    if (text === NO_ANSWER) {
+      response.body?.cancel().catch(() => {});
+      return NO_ANSWER;
+    }
+    return { status: response.status, body: JSON.parse(text as string) };
+  } catch {
+    return signal?.aborted ? NO_ANSWER : { status: response.status, body: null };
+  }
+};
+
+// A connectionless command (api POST /command, C5 COMMAND_SCOPES): an L0013
+// capture is one. The idempotency key names this request: send the same key
+// for every retry of it, and a new one only for a deliberate new capture. The
+// token travels in a header, never the URL.
+export const postApiCommand = ({ accessToken, id, data = {}, idempotencyKey, signal }: {
+  accessToken: string; id: string; data?: unknown; idempotencyKey: string; signal?: AbortSignal;
+}): Promise<CommandAnswer> =>
+  commandFetch("/command", {
+    method: "POST",
+    headers: { authorization: accessToken, "content-type": "application/json" },
+    body: JSON.stringify({ id, data, idempotencyKey }),
+  }, signal);
+
+// A command's current state (api GET /command/:id: the statusUrl a command's
+// answer names), for its own user.
+export const getApiCommand = ({ accessToken, statusUrl, signal }: {
+  accessToken: string; statusUrl: string; signal?: AbortSignal;
+}): Promise<CommandAnswer> =>
+  commandFetch(statusUrl, { method: "GET", headers: { authorization: accessToken } }, signal);
