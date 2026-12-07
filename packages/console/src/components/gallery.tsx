@@ -17,6 +17,12 @@ import { getAccessToken, loadItems, loadItemClientTags, createItem, updateItem, 
 import { readItemsCache, writeItemsCache } from '../utils/items-cache';
 import useGraffiticodeAuth from "@graffiticode/auth-react";
 import FormView from "./FormView";
+import { PreviewTabBar, PreviewTabPanes, normalizePreviewTab, PREVIEW_TAB_STORAGE_KEY } from "./PreviewTabs";
+import { StatePanel } from "./StatePanel";
+import { usePreviewSnapshot } from "../hooks/use-preview-snapshot";
+import useLocalStorage from "../hooks/use-local-storage";
+import { previewContextKey } from "../lib/preview-snapshot";
+import { useFormForwarding, type FormEntry } from "../hooks/use-form-forwarding";
 import { Disclosure } from '@headlessui/react'
 import { ChevronRightIcon } from '@heroicons/react/20/solid'
 import ItemsNav from "./ItemsNav";
@@ -149,7 +155,8 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
   const [ selectedItemId, setSelectedItemId ] = useState("");
   const [ editorCode, setEditorCode ] = useState("");
   const [ editorHelp, setEditorHelp ] = useState([]);
-  const [ formData, setFormData ] = useState({});
+  // The form's latest edit, with the preview context it came from.
+  const [ formEntry, setFormEntry ] = useState<FormEntry | null>(null);
   // Build-time state-layer languages (planner-composed upstreams) for the
   // currently selected item. Length == number of '+' segments after the head.
   const [ upstreamLangs, setUpstreamLangs ] = useState<string[]>([]);
@@ -987,31 +994,49 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
     return () => window.removeEventListener(ITEM_RUN_EVENT, onRun);
   }, [selectedItemId]);
 
-  // Compile form data when taskId or formData changes
-  useEffect(() => {
-    if (!user || !taskId || Object.keys(formData).length === 0) {
-      return;
-    }
+  // The preview's context: the item, its task, the language, the connection,
+  // the viewer and the run. The form is keyed by it, so any change mounts a
+  // new iframe, and State's snapshot follows it (lib/preview-snapshot).
+  const previewConnectionId = viewConnectionId(items.find(i => i.id === selectedItemId), taskId) ?? null;
+  const previewKey = previewContextKey({
+    itemId: selectedItemId,
+    taskId,
+    lang: String(lang ?? ""),
+    connectionId: previewConnectionId,
+    audience: user?.uid ?? null,
+    previewRun,
+  });
+  const { snapshot: previewSnapshot, inspection: previewInspection } = usePreviewSnapshot(previewKey);
+  const [ storedPreviewTab, setPreviewTab ] = useLocalStorage(PREVIEW_TAB_STORAGE_KEY, "Form");
+  const previewTab = normalizePreviewTab(storedPreviewTab);
 
-    compile({ user, id: taskId, data: formData, buildLayerCount: upstreamLangs.length }).then(compiledData => {
-      // Send to opener window if we have one
-      const targetWindow = openerWindowRef.current || window.opener;
-      if (targetWindow && editorOrigin.current) {
-        const message = {
-          type: 'data-updated',
-          itemId: selectedItemId,
-          data: compiledData
-        };
-        try {
-          targetWindow.postMessage(message, editorOrigin.current);
-        } catch (e) {
-          console.error('[Gallery] data-updated postMessage failed:', e);
-        }
+  // The form reports an edit for the context it was mounted in.
+  const setFormData = useCallback((data: unknown) => setFormEntry({ contextKey: previewKey, data }), [previewKey]);
+
+  // Forward form edits, compiled, to a window that asked for them (an opener
+  // or an editor host); elsewhere the result was always discarded, so nothing
+  // is compiled. Bound to the context: an edit from another item is never
+  // compiled against this task, and a result is posted only if its context is
+  // still shown. Inspecting State never compiles.
+  useFormForwarding({
+    contextKey: previewKey,
+    entry: formEntry,
+    enabled: !!user && !!taskId,
+    getTarget: () => ({ window: openerWindowRef.current || window.opener, origin: editorOrigin.current }),
+    compile: (data) => compile({ user, id: taskId, data, buildLayerCount: upstreamLangs.length }),
+    post: (target, compiledData) => {
+      const message = {
+        type: 'data-updated',
+        itemId: selectedItemId,
+        data: compiledData
+      };
+      try {
+        (target.window as Window).postMessage(message, target.origin as string);
+      } catch (e) {
+        console.error('[Gallery] data-updated postMessage failed:', e);
       }
-    }).catch(err => {
-      console.error('Failed to compile form data:', err);
-    });
-  }, [taskId, selectedItemId, user, formData, upstreamLangs]);
+    },
+  });
 
   if (!user) {
     return (
@@ -1524,10 +1549,7 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
               }}
             >
               <div className="flex justify-between items-center p-2 border-b border-gray-200">
-                <span className={classNames(
-                  "text-sm font-medium text-gray-700",
-                  isFormPanelCollapsed && "hidden"
-                )}>Form view</span>
+                <PreviewTabBar tab={previewTab} setTab={setPreviewTab} hidden={isFormPanelCollapsed} />
                 <button
                   className="text-gray-400 hover:text-gray-500 focus:outline-none"
                   title={isFormPanelCollapsed ? "Expand form view panel" : "Collapse form view panel"}
@@ -1555,15 +1577,22 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
                   No item selected
                 </div>
               ) : (
-              <FormView
-                key={`form-${previewRun}`}
-                id={taskId}
-                lang={lang}
-                connectionId={viewConnectionId(items.find(i => i.id === selectedItemId), taskId)}
-                height="100%"
-                className="h-full w-full p-2"
-                setData={setFormData}
-                setNewTask={() => {}}
+              <PreviewTabPanes
+                tab={previewTab}
+                form={
+                  <FormView
+                    key={previewKey}
+                    id={taskId}
+                    lang={lang}
+                    connectionId={previewConnectionId}
+                    height="100%"
+                    className="h-full w-full p-2"
+                    setData={setFormData}
+                    setNewTask={() => {}}
+                    inspection={previewInspection}
+                  />
+                }
+                state={<StatePanel snapshot={previewSnapshot} />}
               />
               )}
               </div>
