@@ -71,9 +71,15 @@ const GOOD = (data: any) => ({ data });
 // `body` is the compile's `{ data, errors }` (a /data-style envelope, normalized as before); the
 // mock answers GET /model with it as the model and its diagnostics. `null` is a request that
 // failed outright. `identity` overrides the inspection's other fields.
+// A value model comes back as the language wraps it, `{ kind: "value", value }` (as L0177's
+// does), so every derived-block test reads through that wrapper; /model answers model:null for a
+// compile with blocking diagnostics. A plan is passed as given.
 const inspectionOf = (body: any, identity: any = {}) => {
   const { data, errors } = normalizeDataResponse(body);
-  return { available: true, lang: "0177", taskId: "t1", stage: 0, stageCount: 1, kind: "value", revision: "r1", digest: "d1", model: data, errors, ...identity };
+  const base: any = { available: true, lang: "0177", taskId: "t1", stage: 0, stageCount: 1, kind: "value", revision: "r1", digest: "d1", ...identity };
+  const blocked = data === null && errors.length > 0;
+  const model = "model" in identity ? identity.model : base.kind === "value" && !blocked ? { kind: "value", value: data } : data;
+  return { ...base, model, errors };
 };
 function mocked(body: any, identity: any = {}) {
   const calls = { model: 0, inspect: 0, task: 0 };
@@ -361,5 +367,70 @@ test("a blocking model diagnostic maps to SpecCompileFailedError, a failed read 
       cacheSpec: (async () => { throw new Error("must not cache"); }) as any,
     }), (err: any) => err instanceof type);
     assert.equal(calls.model, 0);
+  }
+});
+
+
+// Review of #183: the real L0177 model shape, and model-read refusals that keep their type.
+import { derivedOf } from "../src/lib/spec-generation-service.js";
+import { dataRequestErrorOf, DataRequestError } from "../src/lib/task-api.js";
+
+test("L0177's derived blocks are read from the model's value, and <MODEL> keeps the whole model", async () => {
+  const value = {
+    mode: "item_edit", complete: true, warnings: [],
+    paths: { "question-type-groups": "config.dependencies.question_editor_api.init_options.question_type_groups" },
+    group_defaults: false,
+    question_type_groups: [{ reference: "chart", name: "Charts", template_references: [BAR_CHART] }],
+    picker_templates: [{ reference: BAR_CHART, name: "Bar chart", type: "simplechart", group: "chart" }],
+  };
+  const real = { kind: "value", value };
+  assert.equal(derivedOf(real), value);
+  assert.deepEqual(derivedOf({ steps: [] }), { steps: [] });
+  assert.equal(derivedOf(null), null);
+  const { deps } = mocked(GOOD(value), { model: real });
+  let user = "";
+  deps.callClaudeForSpec = (async (args: any) => { user = args.user; return { content: "recipe" }; }) as any;
+  await generateSpec({ auth: {}, taskId: "t1" }, deps);
+  assert.match(user, /<COMPILED_PATHS>/);
+  assert.match(user, /<COMPILED_PICKER>/);
+  assert.ok(user.slice(user.indexOf("<COMPILED_PICKER>"), user.indexOf("<MODEL")).includes(BAR_CHART));
+  assert.match(user, /<MODEL kind="value">\n\{\n {2}"kind": "value",\n {2}"value": \{/);
+  // Holes, through the wrapper too.
+  const holes = mocked(GOOD({ complete: false, warnings: ["no domain"] }), {});
+  let holed = "";
+  holes.deps.callClaudeForSpec = (async (args: any) => { holed = args.user; return { content: "r" }; }) as any;
+  await generateSpec({ auth: {}, taskId: "t1" }, holes.deps);
+  assert.ok(holed.includes("<COMPILED_HOLES>") && holed.includes("no domain"));
+});
+
+const refusing = (error: unknown) => ({
+  ...GET_SPEC_DEPS,
+  getItem: (async () => ({ taskId: "t1", lang: "0177" })) as any,
+  getApiModel: (async () => { throw error; }) as any,
+  generateSpec: (async () => { throw new Error("must not generate"); }) as any,
+  cacheSpec: (async () => { throw new Error("must not cache"); }) as any,
+});
+
+test("a refused model read keeps the api's reason, category and recovery", async () => {
+  const badToken = dataRequestErrorOf({ status: 401, body: { error: { message: "bad token", reason: "bad-token", category: "authentication" } } });
+  await assert.rejects(getSpec({ auth: {}, id: "item-1" }, refusing(badToken)), (err: any) => {
+    assert.equal(err, badToken);
+    assert.deepEqual([err.extensions.code, err.extensions.reason, err.extensions.category, (err.extensions.recovery as any).action, err.extensions.status],
+      ["data_request_failed", "bad-token", "authentication", "reauthenticate", 401]);
+    return true;
+  });
+  const forbidden = dataRequestErrorOf({ status: 403, body: { error: { message: "not yours" } } });
+  await assert.rejects(getSpec({ auth: {}, id: "item-1" }, refusing(forbidden)), (err: any) =>
+    err === forbidden && err.extensions.category === "permission" && (err.extensions.recovery as any).action === "none");
+});
+
+test("only a transport failure becomes a retryable SpecDataUnavailableError", async () => {
+  for (const failure of [dataRequestErrorOf({ status: 0, body: null }), dataRequestErrorOf({ status: 200, body: null, bodyLost: true }), dataRequestErrorOf({ status: 503, body: null }), new Error("socket hang up")]) {
+    await assert.rejects(getSpec({ auth: {}, id: "item-1" }, refusing(failure)), (err: any) => {
+      assert.ok(err instanceof Unavailable, String(failure));
+      assert.ok(!(err instanceof DataRequestError));
+      assert.deepEqual([err.extensions.category, (err.extensions.recovery as any).action], ["unavailable", "retry-same-key"]);
+      return true;
+    });
   }
 });

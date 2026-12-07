@@ -46,6 +46,15 @@ test("a spec for a language without model inspection is 409 spec_unavailable, no
   assert.equal(p.fields.headers, undefined);
 });
 
+test("a refused model read keeps its status, reason and recovery, not a retryable 503", async () => {
+  answer({ message: "bad token", extensions: ext("data_request_failed", "authentication", "reauthenticate", { reason: "bad-token", status: 401 }) });
+  let p = await problemOf();
+  assert.deepEqual([p.status, p.code, p.fields.reason, (p.fields.recovery as any).action, p.fields.headers], [401, "data_request_failed", "bad-token", "reauthenticate", undefined]);
+  answer({ message: "not yours", extensions: ext("data_request_failed", "permission", "none", { status: 403 }) });
+  p = await problemOf();
+  assert.deepEqual([p.status, p.code, p.fields.category], [403, "data_request_failed", "permission"]);
+});
+
 test("typed unavailable and untyped errors are 503 with Retry-After; a message is never parsed", async () => {
   answer({ message: "compiled design temporarily unavailable", extensions: ext("unavailable", "unavailable", "retry-same-key") });
   let p = await problemOf();

@@ -11,7 +11,7 @@
 import axios from "axios";
 import { unparse } from "@graffiticode/parser";
 import { getApiTask, getLanguageLexicon, getLanguageHints, getLanguageSpecDirective } from "./api.js";
-import { getApiModel, type ModelInspection } from "./task-api.js";
+import { getApiModel, DataRequestError, type ModelInspection } from "./task-api.js";
 import { readDialectInstructions, modelRejectsTemperature } from "./code-generation-service.js";
 import { modeTierFor } from "./model-priority.js";
 import { modelForProvider } from "./llm-models.js";
@@ -134,6 +134,16 @@ export function withModel(prompt: string, { kind, model }: { kind: string | null
     ? `${json.slice(0, MODEL_BLOCK_LIMIT)}\n… (truncated: the first ${MODEL_BLOCK_LIMIT} of ${json.length} characters)`
     : json;
   return `${prompt}\n\n<MODEL kind="${kind ?? "value"}">\n${shown}\n</MODEL>\n`;
+}
+
+/**
+ * What the derived blocks read: a value model's value. /model answers a value as
+ * `{ kind: "value", value }` (the language's own wrapper), while L0177's paths, picker fields and
+ * holes are top-level fields of the value, as they were of /data. A plan is read as it is.
+ */
+export function derivedOf(model: unknown): any {
+  if (model && typeof model === "object" && (model as any).kind === "value" && "value" in (model as any)) return (model as any).value;
+  return model ?? null;
 }
 
 export interface SpecResult {
@@ -344,7 +354,12 @@ export class SpecUnavailableError extends Error {
   }
 }
 
-/** The model a spec is written from: stage 0 (the head). A failed request is retryable. */
+/**
+ * The model a spec is written from: stage 0 (the head). A request that went unanswered, or whose
+ * answer was lost, is retryable (SpecDataUnavailableError). A refusal is passed on as the api typed
+ * it (a DataRequestError with its reason, category and recovery): a 401 bad-token stays
+ * reauthenticate and a 403 stays a permission refusal, through GraphQL, MCP and REST alike.
+ */
 export async function readSpecModel(
   read: (args: { authToken: string; id: string; stage?: number }) => Promise<ModelInspection>,
   auth: any,
@@ -353,7 +368,8 @@ export async function readSpecModel(
 ): Promise<ModelInspection> {
   try {
     return await read({ authToken: auth?.token, id: taskId, stage: 0 });
-  } catch {
+  } catch (err) {
+    if (err instanceof DataRequestError && err.extensions.category !== "unavailable") throw err;
     throw new SpecDataUnavailableError(lang ?? "", taskId);
   }
 }
@@ -440,9 +456,10 @@ export async function generateSpec(
   // Error handling 3d, now from the model's diagnostics: a blocking one stops the spec for every
   // dialect. A dialect whose directive reads compiled blocks also needs the model itself; for any
   // other, a successful null model is valid.
-  const failed = compiledFailure({ data: inspection.model, errors: inspection.errors }, directiveNeedsCompiledData(specDirective));
-  if (failed) throw new SpecCompileFailedError(lang, taskId, failed);
   const model = inspection.model ?? null;
+  const derived = derivedOf(model);
+  const failed = compiledFailure({ data: derived, errors: inspection.errors }, directiveNeedsCompiledData(specDirective));
+  if (failed) throw new SpecCompileFailedError(lang, taskId, failed);
 
   const annSrc = unparse(task.code, lexicon || {}, { hints });
 
@@ -456,9 +473,9 @@ export async function generateSpec(
   const directive = specDirective?.trim() || SPEC_DIRECTIVE;
   const system = `${instructions}\n\n${directive}\n\n${MODEL_DIRECTIVE}`;
   const llm = specModelFor(lang);
-  // The derived blocks (paths, picker, holes) are read from the model: L0177's model value
-  // carries them, as its /data did.
-  const user = withModel(withCompiledData(annSrc, model), { kind: inspection.kind, model });
+  // The derived blocks (paths, picker, holes) are read from the model's value, which carries them
+  // as L0177's /data did; <MODEL> keeps the whole model.
+  const user = withModel(withCompiledData(annSrc, derived), { kind: inspection.kind, model });
   const { content: spec } = await callClaudeForSpec({ system, user, model: llm, rid, itemId, auth });
   const coverage = assertCoverage(spec, task.code);
 
