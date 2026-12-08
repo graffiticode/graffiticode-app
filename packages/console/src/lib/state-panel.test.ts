@@ -21,7 +21,7 @@ const { SWRConfig } = await import("swr");
 const { PublicConfigContext } = await import("./public-config");
 const { FormIFrame } = await import("../components/FormIFrame");
 const { VerifiedFormFrame } = await import("../components/VerifiedFormFrame");
-const { StatePanel, STATE_TEXT } = await import("../components/StatePanel");
+const { StatePanel, STATE_TEXT, STATE_V2_TEXT } = await import("../components/StatePanel");
 const { PreviewTabBar, PreviewTabPanes } = await import("../components/PreviewTabs");
 const { usePreviewSnapshot } = await import("../hooks/use-preview-snapshot");
 const { useFormForwarding, usePreviewInstance } = await import("../hooks/use-form-forwarding");
@@ -350,5 +350,120 @@ test("Copy JSON copies the snapshot itself", async () => {
   const button = [...container.querySelectorAll("button")].find(b => b.textContent === "Copy JSON")!;
   await act(async () => { button.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })); await wait(0); });
   assert.deepEqual(copied, [JSON.stringify(data, null, 2)]);
+  await unmount();
+});
+
+// ---- protocol v2 (PR A3) -------------------------------------------------------
+
+const v2 = {
+  status: (phase: string, extra: object = {}) => ({ type: "view-status", v: 2, phase, ...extra }),
+  updated: (data: unknown, editSeq: number, source: string) => ({ type: "data-updated", v: 2, data, version: 0, editSeq, source, phase: "loaded" }),
+  result: (outcome: string, editSeq: number, extra: object = {}) => ({ type: "update-result", v: 2, outcome, editSeq, ...extra }),
+};
+const loadedV2 = [v2.status("loading"), v2.updated({}, 0, "initial"), v2.status("loaded", { editSeq: 0, data: { total: 1 }, errors: [] })];
+const textOf = (c: HTMLElement) => c.textContent ?? "";
+
+test("v2: each status reads as what the form reported, and nothing claims it was stored", async () => {
+  const cases: Array<[unknown[], RegExp[]]> = [
+    [[v2.status("loading")], [new RegExp(STATE_V2_TEXT.loading)]],
+    [[v2.status("loading"), v2.status("loaded", { editSeq: 0, data: {}, errors: [] })], [new RegExp(STATE_V2_TEXT.loadedEmpty), /\{\}/]],
+    [[v2.status("loading"), v2.status("loaded", { editSeq: 0, data: null, errors: [] })], [new RegExp(STATE_V2_TEXT.loadedEmpty), /null/]],
+    [[v2.status("loading"), v2.status("load-failed", { reason: "token expired" })], [new RegExp(STATE_V2_TEXT.loadFailed), /token expired/]],
+    [[v2.status("loading"), v2.status("load-diagnostics", { errors: [{ message: "Error in HD operation", from: 3, to: 5 }] })], [new RegExp(STATE_V2_TEXT.loadDiagnostics), /\[3–5\] Error in HD operation/]],
+    [[...loadedV2, { type: "data-expired", refreshAt: "2026-12-07T00:00:00.000Z" }], [new RegExp(STATE_V2_TEXT.loaded), /Presentation expired at 2026-12-07T00:00:00.000Z/]],
+  ];
+  for (const [messages, patterns] of cases) {
+    const { container, unmount } = await mount(h(StatePanel, { snapshot: snapshotWith(...messages) }));
+    for (const p of patterns) assert.match(textOf(container), p, JSON.stringify(messages.at(-1)));
+    assert.doesNotMatch(textOf(container), /stored|saved/i);
+    // v2 never falls back to the v1 wording.
+    assert.doesNotMatch(textOf(container), new RegExp(STATE_TEXT.reportedNote.slice(0, 20)));
+    await unmount();
+  }
+});
+
+test("v2: a warning-only load shows the data and its warnings", async () => {
+  const { container, unmount } = await mount(h(StatePanel, { snapshot: snapshotWith(v2.status("loading"), v2.status("loaded", { editSeq: 0, data: { total: 1 }, errors: [{ message: "unused column", severity: "warning" }] })) }));
+  assert.match(textOf(container), new RegExp(STATE_V2_TEXT.loaded));
+  assert.match(textOf(container), /warning: unused column/);
+  await unmount();
+});
+
+test("v2: a pending edit is shown above the last accepted data, each labeled", async () => {
+  const { container, unmount } = await mount(h(StatePanel, { snapshot: snapshotWith(...loadedV2, v2.updated({ total: 7 }, 1, "edit")) }));
+  const edit = container.querySelector('[data-state-edit="pending"]')!;
+  const accepted = container.querySelector('[data-state-accepted="0"]')!;
+  assert.match(textOf(container), new RegExp(STATE_V2_TEXT.pending(1).replace(/[()]/g, "\\$&")));
+  assert.match(edit.textContent ?? "", /7/);
+  assert.match(accepted.textContent ?? "", new RegExp(STATE_V2_TEXT.lastAccepted(0)));
+  assert.ok(edit.compareDocumentPosition(accepted) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING, "pending is shown first");
+  await unmount();
+});
+
+test("v2: a rejected edit shows why, and the last accepted data as earlier data", async () => {
+  for (const [outcome, why] of [[v2.result("diagnostics", 1, { errors: [{ message: "not a number", from: 4, to: 6 }] }), /\[4–6\] not a number/], [v2.result("failed", 1, { reason: "network down" }), /network down/]] as const) {
+    const { container, unmount } = await mount(h(StatePanel, { snapshot: snapshotWith(...loadedV2, v2.updated({ total: "x" }, 1, "edit"), outcome) }));
+    assert.match(textOf(container), new RegExp(STATE_V2_TEXT.rejectedHeadline(1)));
+    assert.match(textOf(container), why);
+    assert.match(container.querySelector('[data-state-edit="rejected"]')!.textContent ?? "", new RegExp(STATE_V2_TEXT.rejected(1)));
+    assert.match(container.querySelector('[data-state-accepted="0"]')!.textContent ?? "", new RegExp(STATE_V2_TEXT.lastAcceptedEarlier.replace(/[()]/g, "\\$&")));
+    await unmount();
+  }
+});
+
+test("v2: an accepted edit replaces the pending one", async () => {
+  const { container, unmount } = await mount(h(StatePanel, { snapshot: snapshotWith(...loadedV2, v2.updated({ total: 7 }, 1, "edit"), v2.result("accepted", 1, { data: { total: 7, doubled: 14 }, errors: [] })) }));
+  assert.match(textOf(container), new RegExp(STATE_V2_TEXT.accepted(1)));
+  assert.equal(container.querySelector("[data-state-edit]"), null);
+  assert.match(textOf(container), /14/);
+  await unmount();
+});
+
+test("v2: Copy JSON copies what State shows first", async () => {
+  const copied: string[] = [];
+  const { container, unmount } = await mount(h(StatePanel, { snapshot: snapshotWith(...loadedV2, v2.updated({ total: 7 }, 1, "edit")), writeText: async (t: string) => { copied.push(t); } }));
+  const button = [...container.querySelectorAll("button")].find(b => b.textContent === "Copy JSON")!;
+  await act(async () => { button.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })); await wait(0); });
+  assert.deepEqual(copied, [JSON.stringify({ total: 7 }, null, 2)]);
+  await unmount();
+});
+
+test("v2 through the verified iframe: loading, loaded, a pending edit, then accepted", async () => {
+  const { container, unmount } = await mount(h(Preview, { fetchOrigin: async () => FORM_ORIGIN, tab: "State" }));
+  await act(async () => { await wait(10); });
+  const frame = iframeOf(container)!;
+  const send = (m: unknown) => post(frame.contentWindow, FORM_ORIGIN, m);
+  await send({ type: "onload", data: {} });
+  await send(v2.status("loading"));
+  await send(v2.updated({}, 0, "initial"));
+  assert.match(textOf(container), new RegExp(STATE_V2_TEXT.loading));
+  await send(v2.status("loaded", { editSeq: 0, data: { total: 1 }, errors: [] }));
+  assert.match(textOf(container), new RegExp(STATE_V2_TEXT.loaded));
+  await send(v2.updated({ total: 2 }, 1, "edit"));
+  assert.match(textOf(container), /Pending edit #1/);
+  // From another origin: ignored.
+  await post(frame.contentWindow, "https://evil.test", v2.result("accepted", 1, { data: { total: 999 }, errors: [] }));
+  assert.doesNotMatch(textOf(container), /999/);
+  await send(v2.result("accepted", 1, { data: { total: 2 }, errors: [] }));
+  assert.match(textOf(container), new RegExp(STATE_V2_TEXT.accepted(1)));
+  await unmount();
+});
+
+test("a v1 form keeps the v1 wording", async () => {
+  const { container, unmount } = await mount(h(Preview, { fetchOrigin: async () => FORM_ORIGIN, tab: "State" }));
+  await act(async () => { await wait(10); });
+  await post(iframeOf(container)!.contentWindow, FORM_ORIGIN, { type: "data-updated", data: { total: 3 } });
+  assert.match(textOf(container), new RegExp(STATE_TEXT.reportedNote.slice(0, 20)));
+  assert.doesNotMatch(textOf(container), /accepted|Pending edit/);
+  await unmount();
+});
+
+test("v2: loaded, then loading again: the loading headline, and the retained data as Earlier data", async () => {
+  const { container, unmount } = await mount(h(StatePanel, { snapshot: snapshotWith(...loadedV2, v2.status("loading")) }));
+  assert.match(container.querySelector("[data-state-headline-text]")!.textContent ?? "", new RegExp(STATE_V2_TEXT.loading));
+  assert.doesNotMatch(textOf(container), new RegExp(STATE_V2_TEXT.loaded));
+  const accepted = container.querySelector('[data-state-accepted="0"]')!;
+  assert.match(accepted.textContent ?? "", new RegExp(STATE_V2_TEXT.earlier));
+  assert.match(accepted.textContent ?? "", /total/);
   await unmount();
 });
