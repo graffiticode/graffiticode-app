@@ -9,6 +9,15 @@ import SignIn from "./SignIn";
 import { isNonEmptyString } from "../utils";
 import useGraffiticodeAuth from "@graffiticode/auth-react";
 import { usePublicConfig } from "../lib/public-config";
+import { isInspectableMessage, type FormOrigin } from "../lib/preview-snapshot";
+
+// The preview's State inspector (lib/preview-snapshot): what this iframe's own
+// form reports, accepted only from its window and its verified origin.
+export type FormInspection = {
+  contextKey: string;
+  origin: FormOrigin;
+  onMessage: (contextKey: string, message: unknown) => void;
+};
 
 // The form view is served by the installation's API host (from its public
 // configuration; a local console's config names the local API).
@@ -35,8 +44,11 @@ const HEIGHTS = [150, 240, 360, 480, 640, 860, 1020];
 
 const cache = {};
 
-const IFrame = ({ id, src, setData, className, width, height, onFocus }) => {
+const IFrame = ({ id, src, setData, className, width, height, onFocus, inspection = null }: any) => {
   const iframeRef = useRef(null);
+  // Read when a message arrives, so a new origin or context needs no resubscribe.
+  const inspectionRef = useRef<FormInspection | null>(inspection);
+  inspectionRef.current = inspection;
   const hasReceivedInitialData = useRef(false);
   const hasReceivedFocus = useRef(false);
   const currentIdRef = useRef(id);
@@ -88,6 +100,19 @@ const IFrame = ({ id, src, setData, className, width, height, onFocus }) => {
 
   useEffect(() => {
     const handleMessage = (event) => {
+      // Under inspection (the console's preview), form data is accepted only
+      // from this iframe's window and its verified origin: for State, and
+      // equally before it may change the form data a host compiles. Without
+      // inspection (no origin to check), the handling below is as it was.
+      const inspect = inspectionRef.current;
+      const verified = !!inspect && isInspectableMessage(event, { source: iframeRef.current?.contentWindow, origin: inspect.origin });
+      const mayChangeData = !inspect || verified;
+      if (verified) {
+        const type = event.data?.type;
+        if (type === "data-updated" || type === "data-expired") {
+          inspect.onMessage(inspect.contextKey, event.data);
+        }
+      }
 
       // Skip if the message is from the same origin (not from iframe)
       if (event.origin === window.location.origin) {
@@ -95,7 +120,7 @@ const IFrame = ({ id, src, setData, className, width, height, onFocus }) => {
       }
 
       // Check for focus events first
-      if (event.data.focus) {
+      if (event.data?.focus) {
         hasReceivedFocus.current = true;
         lastFocusDataRef.current = event.data.focus; // Store for re-sending
         onFocus && onFocus(event.data.focus);
@@ -113,7 +138,7 @@ const IFrame = ({ id, src, setData, className, width, height, onFocus }) => {
       // Handle data-updated messages from view.jsx
       if (event.data.type === 'data-updated') {
         const data = event.data.data;
-        if (data) {
+        if (data && mayChangeData) {
           setData && setData(data);
           setIsLoading(false);
           // Cache the data
@@ -152,6 +177,9 @@ const IFrame = ({ id, src, setData, className, width, height, onFocus }) => {
       }
       const data = event.data[id];
       if (!data) {
+        return;
+      }
+      if (!mayChangeData) {
         return;
       }
       const hash = JSON.stringify(data);
@@ -288,6 +316,7 @@ export const FormIFrame = ({
   height,
   onFocus,
   connectionId = null,
+  inspection = null,
 }: any) => {
   const origin = window.location.origin;
   const src = useTaskIdFormUrl({accessToken, lang, id, origin, connectionId});
@@ -297,6 +326,7 @@ export const FormIFrame = ({
       src={src}
       setData={setData}
       onFocus={onFocus}
+      inspection={inspection}
       className={className || "w-full h-full"}
       width="100%"
       height={height || "100vh"}

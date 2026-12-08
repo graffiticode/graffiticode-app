@@ -117,6 +117,8 @@ export async function generateCodeForRequest({
   // live outside the program (a set the compiler fetched from a back end). See
   // renderCurrentDataSection in code-generation-service.ts.
   currentData = null,
+  // Where the console editor took currentData from (CurrentDataOrigin); absent elsewhere.
+  currentDataOrigin = undefined,
   conversationSummary = null,
   itemId = undefined,
   // The surface this request came from ("mcp" | "console" | "front"), threaded
@@ -501,6 +503,7 @@ export async function generateCodeForRequest({
           options: codegenOptions,
           currentCode: currentSrc,
           currentData,
+          currentDataOrigin,
           rid,
           conversationSummary,
           precomputedExamples: headExamples,
@@ -738,6 +741,7 @@ export async function generateCodeForRequest({
             options: codegenOptions,
             currentCode: currentSrc,
             currentData,
+            currentDataOrigin,
             rid,
             conversationSummary,
             precomputedExamples: headLang === language ? headExamples : null,
