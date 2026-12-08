@@ -100,7 +100,7 @@ test("a model: its header, no banner, and the change reported with its identity"
   assert.ok(failures.every(f => f === null));
   assert.deepEqual(changes, [{
     model: { steps: ["fetch"] }, diagnostics: [],
-    identity: { audience: "u", taskId: "t1", stage: 1, available: true, lang: "L0185", kind: "plan", revision: "r1", digest: "d1" },
+    identity: { audience: "u", taskId: "t1", stage: 1, available: true, reason: null, lang: "L0185", kind: "plan", revision: "r1", digest: "d1" },
   }]);
   await unmount();
   // Read for stage 0, answered for stage 1: not this panel's answer.

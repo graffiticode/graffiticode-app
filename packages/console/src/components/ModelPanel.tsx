@@ -18,6 +18,8 @@ export type ModelIdentity = {
   taskId: string;
   stage: number;
   available: boolean;
+  /** Why there is no model, when `available` is false (e.g. model-inspection-unsupported). */
+  reason: string | null;
   lang: string | null;
   kind: string | null;
   revision: string | null;
@@ -41,6 +43,7 @@ export const identityOf = (audience: string, id: string, r: ModelInspectionResul
   taskId: id,
   stage: r.stage,
   available: r.available,
+  reason: r.reason ?? null,
   lang: r.lang,
   kind: r.kind,
   revision: r.revision,

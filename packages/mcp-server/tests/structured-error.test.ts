@@ -73,3 +73,15 @@ test("the server's result for a free-plan refusal keeps its text, with its publi
   const older = freePlanLimitResult(parseFreePlanError({ code: "free_plan_limit_reached", message: "Limit." })!);
   assert.equal("_meta" in older, false);
 });
+
+// Review of app#183: get_spec's refused model read reaches the tool result as
+// the api typed it (a 401 bad-token says sign in again), never as a retry.
+test("a refused model read behind get_spec keeps its reason and reauthenticate recovery", async () => {
+  const { dataRequestErrorOf } = await import("@graffiticode-app/core/lib/task-api");
+  const refused = dataRequestErrorOf({ status: 401, body: { error: { message: "bad token", reason: "bad-token", category: "authentication" } } });
+  const error = asGraphqlError(refused) as StructuredToolError;
+  assert.ok(error instanceof StructuredToolError);
+  assert.deepEqual([error.publicError.code, error.publicError.reason, error.publicError.category, error.publicError.recovery.action],
+    ["data_request_failed", "bad-token", "authentication", "reauthenticate"]);
+  assert.match(structuredErrorLine(error.publicError), /^Reason: bad-token \(authentication\)\. Next: the user needs to sign in again\.$/);
+});

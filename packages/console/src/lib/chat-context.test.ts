@@ -10,7 +10,7 @@ import type { ModelChange } from "../components/ModelPanel";
 const inspection = (model: unknown, over: Partial<ModelChange["identity"]> = {}): ModelChange => ({
   model,
   diagnostics: [],
-  identity: { audience: "u1", taskId: "t1", stage: 0, available: true, lang: "0184", kind: (model as any)?.kind ?? null, revision: null, digest: "d1", ...over },
+  identity: { audience: "u1", taskId: "t1", stage: 0, available: true, reason: null, lang: "0184", kind: (model as any)?.kind ?? null, revision: null, digest: "d1", ...over },
 });
 const VALUE = { lang: "0184", kind: "value", digest: "d1", value: { type: "bar", rows: [1, 2] } };
 const PLAN = { lang: "0185", kind: "plan", digest: "d2", program: { op: "fetch" } };

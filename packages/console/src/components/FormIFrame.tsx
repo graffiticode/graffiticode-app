@@ -109,7 +109,8 @@ const IFrame = ({ id, src, setData, className, width, height, onFocus, inspectio
       const mayChangeData = !inspect || verified;
       if (verified) {
         const type = event.data?.type;
-        if (type === "data-updated" || type === "data-expired") {
+        // v1's reports, and protocol v2's load phase and edit outcomes (PR A3).
+        if (type === "data-updated" || type === "data-expired" || type === "view-status" || type === "update-result") {
           inspect.onMessage(inspect.contextKey, event.data);
         }
       }
