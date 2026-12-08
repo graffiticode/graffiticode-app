@@ -4,6 +4,7 @@
 // every view. The console only asks, as the signed-in user.
 import bent from "bent";
 import { getBaseUrlForApi } from "./api.js";
+import { withApiIdentity } from "./api-identity.js";
 
 export class PublicationError extends Error {
   status: number;
@@ -14,7 +15,7 @@ export class PublicationError extends Error {
 }
 
 const call = async (method: "POST" | "DELETE", path: string, authToken: string, body?: unknown) => {
-  const request = bent(getBaseUrlForApi(), method, "json", 200, 400, 401, 403, 404, 409, 501, { authorization: authToken });
+  const request = bent(getBaseUrlForApi(), method, "json", 200, 400, 401, 403, 404, 409, 501, await withApiIdentity({ authorization: authToken }));
   const res: any = await request(path, body);
   if (res?.status !== "success") {
     const status = typeof res?.error?.code === "number" ? res.error.code : 502;

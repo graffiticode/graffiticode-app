@@ -64,6 +64,14 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env) {
       grantSecret: env.ACT_AS_GRANT_SECRET || "",
       audience: env.ACT_AS_AUDIENCE || "urn:graffiticode:auth",
     },
+    // I4: whether this server attests itself to the api with X-Caller-Identity
+    // (lib/api-identity.ts). Off until the api's pinned installation registry
+    // lists this server's account under callers.api: an identity the api
+    // can't verify is refused (401) on every route.
+    apiIdentity: {
+      enabled: env.GC_API_ATTESTATION === "on",
+      audience: env.API_IDENTITY_AUDIENCE || "urn:graffiticode:api",
+    },
     // Generation protocol this revision produces (1 or 2); see generation-protocol.ts.
     generationProtocol: env.GENERATION_PROTOCOL === "v2" || env.GENERATION_PROTOCOL === "2" ? 2 : 1,
     ragDebug: !!env.RAG_DEBUG,
@@ -88,6 +96,7 @@ export function configFromPublic(pc: PublicConfig): CoreConfig {
     alerts: { sendgridApiKey: "", emailFrom: "", twilioAccountSid: "", twilioAuthToken: "", twilioFrom: "", smsTo: "" },
     funnel: { excludeSessions: [], internalNamespaces: [], internalToken: "" },
     actAs: { grantSecret: "", audience: "" },
+    apiIdentity: { enabled: false, audience: "" },
     generationProtocol: 1,
     ragDebug: false,
     judgeMaxTokens: 8192,

@@ -17,6 +17,7 @@
 // compiler, not the record. (L0172, 2026-09-04: three regenerated programs came out
 // byte-identical to April ones and inherited their April verdicts.)
 import { getBaseUrlForApi } from "@graffiticode-app/core/lib/api";
+import { withApiIdentity } from "@graffiticode-app/core/lib/api-identity";
 
 const RETRY_DELAYS_MS = [2_000, 5_000, 15_000];
 const MAX_RETRY_AFTER_MS = 30_000;
@@ -24,7 +25,7 @@ const MAX_RETRY_AFTER_MS = 30_000;
 export async function fetchTaskData(taskId: string, accessToken: string, timeoutMs: number): Promise<Response> {
   for (let attempt = 0; ; attempt++) {
     const resp = await fetch(`${getBaseUrlForApi()}/data?id=${encodeURIComponent(taskId)}&refresh=1`, {
-      headers: { Authorization: accessToken },
+      headers: await withApiIdentity({ Authorization: accessToken }),
       signal: AbortSignal.timeout(timeoutMs),
     });
     const retryable = resp.status === 429 || resp.status === 404;

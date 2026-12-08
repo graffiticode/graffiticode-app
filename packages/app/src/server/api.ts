@@ -1,5 +1,6 @@
 import bent from "bent";
 import { coreConfig } from "@graffiticode-app/core/config";
+import { withApiIdentity } from "@graffiticode-app/core/lib/api-identity";
 
 // The installation's API host, read at use time (core config).
 const apiUrl = () => coreConfig().apiUrl;
@@ -15,7 +16,7 @@ export async function getApiTask({ auth, id }: { auth?: TaskAuth; id: string }) 
   const headers: Record<string, string> = {};
   if (auth?.token) headers["Authorization"] = auth.token;
   const getApiJSON = bent(apiUrl(), "GET", "json");
-  const { status, error, data: task } = await getApiJSON(`/task?id=${encodeURIComponent(id)}`, null, headers);
+  const { status, error, data: task } = await getApiJSON(`/task?id=${encodeURIComponent(id)}`, null, await withApiIdentity(headers));
   if (status !== "success") {
     throw new Error(`failed to get task ${id}: ${error?.message}`);
   }
@@ -41,14 +42,14 @@ export async function postTask({
     headers["Authorization"] = auth.token;
   }
   const postApiJSON = bent(apiUrl(), "POST", "json");
-  const { data } = await postApiJSON("/task", { task }, headers);
+  const { data } = await postApiJSON("/task", { task }, await withApiIdentity(headers));
   return data;
 }
 
 // GET /data?id= — returns the compiled data model for a task (the input the
 // form view renders from). Useful for debugging what /form receives.
 export async function getData({ accessToken, id }: { accessToken?: string; id: string }) {
-  const get = bent(apiUrl(), "GET", "json", 200);
+  const get = bent(apiUrl(), "GET", "json", 200, await withApiIdentity());
   const qs = new URLSearchParams({ id });
   if (accessToken) qs.set("access_token", accessToken);
   const resp = await get(`/data?${qs.toString()}`);
@@ -70,7 +71,7 @@ export async function postApiCompile({
     "x-graffiticode-storage-type": "persistent",
   };
   if (accessToken) headers["authorization"] = accessToken;
-  const post = bent(apiUrl(), "POST", "json", headers);
+  const post = bent(apiUrl(), "POST", "json", await withApiIdentity(headers));
   const resp = await post("/compile", { id, data });
   if (resp.status !== "success") {
     throw new Error(`failed to post compile ${id}: ${resp.status}`);
