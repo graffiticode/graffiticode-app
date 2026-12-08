@@ -94,8 +94,10 @@ export const HelpPanel = ({
   taskId,
   itemId,
   itemVersions,
-  // What `code` compiles to, as the editor already fetched it for the Data tab.
+  // What `code` compiles to, and where that came from: the value model, or the
+  // item's runtime result (lib/chat-context.ts).
   compiledData,
+  compiledDataOrigin = undefined,
 }) => {
   const [data, setData] = useState({});
   const messageInputRef = useRef(null);
@@ -986,6 +988,7 @@ export const HelpPanel = ({
     // program — L0182 names a survey whose ideas the compiler fetches — and then
     // an edit acting on them ("answer it") cannot be served from the source.
     currentData: compiledData,
+    currentDataOrigin: compiledDataOrigin,
     itemId,
   });
 

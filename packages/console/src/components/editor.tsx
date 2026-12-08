@@ -3,6 +3,7 @@ import { CodePanel } from './CodePanel';
 import { ModelPanel } from "./ModelPanel";
 import { SpecPanel } from "./SpecPanel";
 import { HelpPanel } from "./HelpPanel";
+import { chatDataFor, needsRuntimeData } from "../lib/chat-context";
 import MarkSelector from '../components/mark-selector';
 import PublicToggle from '../components/public-toggle';
 import { parse, postTask } from '../utils/swr/fetchers';
@@ -102,9 +103,11 @@ export default function Editor({
   const audience = user?.uid ?? null;
   const { current: currentInspection, onModelChange: handleModelChange, copyText } = useEditorModel({ taskId, audience });
   // A stage with no model to inspect: its diagnostics come from /data, for the
-  // Code marks only (never shown as the model).
+  // Code marks only (never shown as the model). The same /data result is the
+  // chat's context when there is no value model to send (lib/chat-context.ts).
   const modelUnavailable = currentInspection?.identity.available === false;
-  const fallback = useItemData({ user, id: modelUnavailable ? taskId : null });
+  const runtimeWanted = needsRuntimeData({ taskId, audience, inspection: currentInspection });
+  const fallback = useItemData({ user, id: runtimeWanted ? taskId : null });
   useEffect(() => {
     const next = editorCompileErrors({ taskId, audience, inspection: currentInspection, fallbackData: fallback.data });
     if (next !== undefined) setCompileErrors(next);
@@ -113,6 +116,7 @@ export default function Editor({
   useEffect(() => {
     setCompileErrors(null);
   }, [audience]);
+  const chatData = chatDataFor({ taskId, audience, inspection: currentInspection, runtimeData: fallback.data, blocked: hasBlocking(compileErrors) });
   const fallbackFailure = modelUnavailable && fallback.error ? { failure: requestFailureOf(fallback.error), retry: () => { fallback.mutate(); } } : null;
   const shownFailure = requestFailure ?? fallbackFailure;
   const [ isPostingTask, setIsPostingTask ] = useState(false);
@@ -302,12 +306,10 @@ export default function Editor({
               onError={onError}
               taskId={taskId}
               itemVersions={itemVersions}
-              // What the chat is told the current code compiles to. `data` is
-              // never set here, so this is `{}` (or null with blocking errors),
-              // as it was before the Model tab: what to send instead, and how
-              // to label it, is a change to the code-generation prompt and is
-              // left to its own PR.
-              compiledData={hasBlocking(compileErrors) ? null : data}
+              // What the chat is told the current code compiles to, labelled
+              // with where it came from: the value model, or the runtime result.
+              compiledData={chatData?.data ?? null}
+              compiledDataOrigin={chatData?.origin}
             />
           </div>
           <div style={{ display: tab === "Model" ? undefined : "none" }}>

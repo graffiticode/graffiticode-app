@@ -628,7 +628,24 @@ When in doubt, attempt to generate code. Only use OUT_OF_SCOPE when you are conf
  */
 const MAX_CURRENT_DATA_CHARS = 6000;
 
-function renderCurrentDataSection(currentData: unknown): string {
+/**
+ * Where the console's editor took <CURRENT_DATA> from (console plan, chat context): the compiled
+ * VALUE model, which is what the code compiles to for any input, or the item's RUNTIME result
+ * (`/data`), which for an interpreter language is what it produced when it last ran — values it
+ * fetched may since have changed. Absent for every other caller (MCP revise, the corpus ping),
+ * whose block keeps its text exactly.
+ */
+export type CurrentDataOrigin = "model" | "runtime";
+export const currentDataOriginOf = (value: unknown): CurrentDataOrigin | undefined =>
+  value === "model" || value === "runtime" ? value : undefined;
+
+const CURRENT_DATA_LEAD: Record<CurrentDataOrigin | "default", string> = {
+  default: "What the current code compiles to.",
+  model: "What the current code compiles to: its compiled model, the same for any input.",
+  runtime: "What the current code produced when it last ran. Values it fetched at run time may have changed since.",
+};
+
+export function renderCurrentDataSection(currentData: unknown, origin?: CurrentDataOrigin): string {
   if (currentData == null) return "";
   let rendered: string;
   try {
@@ -643,7 +660,7 @@ function renderCurrentDataSection(currentData: unknown): string {
     ? rendered.slice(0, MAX_CURRENT_DATA_CHARS) + "\n… (truncated)"
     : rendered;
   return `\n<CURRENT_DATA>
-What the current code compiles to. This is context to read, not code to edit — the program to change is <CURRENT_CODE> above. Values that live here rather than in the source (a set the compiler fetched, say) are visible to you ONLY here, so name them exactly as they appear.
+${CURRENT_DATA_LEAD[origin ?? "default"]} This is context to read, not code to edit — the program to change is <CURRENT_CODE> above. Values that live here rather than in the source (a set the compiler fetched, say) are visible to you ONLY here, so name them exactly as they appear.
 \`\`\`json
 ${clipped}
 \`\`\`
@@ -661,6 +678,7 @@ async function createCodeGenerationPrompt(
   accessToken?: string,
   currentData: unknown = null,
   downstreamContext: { lang: string; src: string } | null = null,
+  currentDataOrigin?: CurrentDataOrigin,
 ) {
   // Dialect-specific blocks (cached per-language). The dialect block already
   // carries cache_control: ephemeral, so the per-language prefix is reused
@@ -747,7 +765,7 @@ ${downstreamContext.src.slice(0, 3000)}
 `
     : "";
 
-  const currentDataSection = renderCurrentDataSection(currentData);
+  const currentDataSection = renderCurrentDataSection(currentData, currentDataOrigin);
 
   // Build user message using USER_TEMPLATE format (matches dspy-service)
   const userMessage = `<USER_REQUEST>
@@ -1372,6 +1390,7 @@ export async function generateCode({
   options = {},
   currentCode = null,
   currentData = null,
+  currentDataOrigin,
   rid = null,
   userId = null,
   sessionId = null,
@@ -1392,6 +1411,8 @@ export async function generateCode({
    * createCodeGenerationPrompt for why a dialect can need it.
    */
   currentData?: unknown;
+  /** Where `currentData` came from, labelled in its block; see CurrentDataOrigin. */
+  currentDataOrigin?: CurrentDataOrigin;
   rid?: string | null;
   userId?: string | null;
   sessionId?: string | null;
@@ -1631,7 +1652,7 @@ export async function generateCode({
           // the DSPy service, not here), so append it to the last user message
           // rather than let this path silently drop it — an update that needs the
           // data model needs it under either prompt builder.
-          const dataSection = renderCurrentDataSection(currentData);
+          const dataSection = renderCurrentDataSection(currentData, currentDataOrigin);
           if (dataSection) {
             for (let i = rendered.messages.length - 1; i >= 0; i--) {
               if (rendered.messages[i].role === "user") {
@@ -1694,6 +1715,7 @@ export async function generateCode({
         accessToken,
         currentData,
         downstreamContext,
+        currentDataOrigin,
       );
     }
 

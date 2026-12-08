@@ -2,6 +2,7 @@ import { makeExecutableSchema } from "@graphql-tools/schema";
 import { AuthenticationError, ConnectionRefusedError, type ConnectionRequestKind, ForbiddenError, InvalidInputError, NotFoundError, requireFullAccount } from "@graffiticode-app/core/errors";
 import { describeReconcileRefusal, reconcileTarget } from "@graffiticode-app/core/lib/write-errors";
 import { generateCodeForRequest } from "@graffiticode-app/core/lib/code-generation/generate-for-request";
+import { currentDataOriginOf } from "@graffiticode-app/core/lib/code-generation-service";
 import {
   getGraphQLParameters,
   processRequest,
@@ -496,7 +497,7 @@ ${MODEL_INSPECTION_TYPE_DEFS}
   type Mutation {
     logCompile(units: Int, id: String!, status: String!, timestamp: String!, data: String!): String!
     postTask(lang: String!, code: String!, ephemeral: Boolean, item: String): String!
-    generateCode(prompt: String!, language: String!, options: CodeGenerationOptions, currentSrc: String, currentData: String, conversationSummary: ConversationSummaryInput, itemId: String): GeneratedCode!
+    generateCode(prompt: String!, language: String!, options: CodeGenerationOptions, currentSrc: String, currentData: String, currentDataOrigin: String, conversationSummary: ConversationSummaryInput, itemId: String): GeneratedCode!
     startCodeGeneration(itemId: String, siblingOf: String, lang: String!, name: String, client: String, clientKind: String, geoCountry: String, prompt: String!, modification: String!, currentSrc: String, currentData: String): GenerationJob!
     createItem(lang: String!, name: String, taskId: String, mark: Int, help: String, isPublic: Boolean, client: String, upstreamLangs: [String!], source: String, label: String, sourceItemId: String): Item!
     updateItem(id: String!, name: String, taskId: String, mark: Int, help: String, isPublic: Boolean, client: String, upstreamLangs: [String!], source: String, label: String): Item!
@@ -764,7 +765,7 @@ const resolvers = {
   Mutation: {
     generateCode: async (_, args, ctx) => {
       const auth = await resolveAuth(ctx);
-      const { prompt, language, options, currentSrc, currentData, conversationSummary, itemId } = args;
+      const { prompt, language, options, currentSrc, currentData, currentDataOrigin, conversationSummary, itemId } = args;
       // What `currentSrc` compiled to, as the client already had it (a JSON
       // string — the schema has no JSON scalar, and every other data-shaped
       // field here travels the same way). CONTEXT ONLY: some dialects keep
@@ -789,7 +790,8 @@ const resolvers = {
           if (!(err instanceof RespondentSessionRefused)) throw err;
           return { src: null, taskId: null, language, errors: [{ message: err.message, code: err.reason, from: -1, to: -1 }], upstreamLangs: [] };
         }
-        return await generateCodeForRequest({ auth, prompt, language, options, currentSrc, currentData: parsedCurrentData, conversationSummary, itemId, respondentSession: respondentSession ?? undefined });
+        const origin = parsedCurrentData == null ? undefined : currentDataOriginOf(currentDataOrigin);
+        return await generateCodeForRequest({ auth, prompt, language, options, currentSrc, currentData: parsedCurrentData, currentDataOrigin: origin, conversationSummary, itemId, respondentSession: respondentSession ?? undefined });
       } catch (error) {
         if (error instanceof FreePlanError) throw error;
         console.error("Error in generateCode mutation:", error);

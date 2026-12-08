@@ -1,5 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from "next";
 import { generateCodeForRequest } from "@graffiticode-app/core/lib/code-generation/generate-for-request";
+import { currentDataOriginOf } from "@graffiticode-app/core/lib/code-generation-service";
 import { admitRequest, resolveAuth } from "@graffiticode-app/core/auth";
 import { RespondentSessionRefused, respondentSessionForRequest } from "@graffiticode-app/core/respondent-session";
 import { respondWithKeepalive } from "../../lib/keepalive-json";
@@ -39,7 +40,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     return;
   }
 
-  const { prompt, language, options, currentSrc, currentData, conversationSummary, itemId } = req.body || {};
+  const { prompt, language, options, currentSrc, currentData, currentDataOrigin, conversationSummary, itemId } = req.body || {};
   if (typeof prompt !== "string" || !prompt || typeof language !== "string" || !language) {
     res.status(400).json({ error: "prompt and language are required" });
     return;
@@ -72,6 +73,8 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       options,
       currentSrc,
       currentData: parsedCurrentData,
+      // Only with data, and only a known origin: anything else keeps the block's usual text.
+      currentDataOrigin: parsedCurrentData == null ? undefined : currentDataOriginOf(currentDataOrigin),
       conversationSummary,
       itemId,
       respondentSession: respondentSession ?? undefined,

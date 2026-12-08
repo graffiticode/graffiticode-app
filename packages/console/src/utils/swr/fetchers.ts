@@ -1,6 +1,7 @@
 import bent from "bent";
 import { parseModelInspection, type ModelInspectionResult } from "../../lib/model-inspection";
 import { GraphQLClient, gql } from 'graphql-request';
+import { currentDataJsonOf } from '../../lib/chat-context';
 import { postApiCompile } from "@graffiticode-app/core/lib/api";
 
 const buildRequestClient = async ({ token }) => {
@@ -700,39 +701,15 @@ export const getItem = async ({ user, id }) => {
   return client.request(query, { id }).then(data => data.item);
 };
 
-/**
- * What a data model may weigh before it stops travelling with the request.
- *
- * The server renders at most 6KB of it into the prompt, so a cap a little above
- * that loses nothing it would have used — while keeping a large compiled item
- * (a Learnosity record runs to tens of KB) from padding every generation request
- * toward the API route's 1MB body limit, where it would fail the generation
- * outright rather than merely decorate it. Context worth having here is the kind
- * the SOURCE cannot carry, and that kind is small.
- */
-const MAX_CURRENT_DATA_CHARS = 8000;
-
-export const generateCode = async ({ user, prompt, language, options, currentSrc, currentData = null, conversationSummary = null, itemId = undefined }) => {
+export const generateCode = async ({ user, prompt, language, options, currentSrc, currentData = null, currentDataOrigin = undefined, conversationSummary = null, itemId = undefined }) => {
   if (!user) {
     return {};
   }
   const token = await user.getToken();
 
-  // The compiled record the editor already fetched for its Data tab, serialized
-  // for transport (the schema has no JSON scalar). Sent only on an EDIT: on a
-  // fresh create there is no current code for it to describe, and whatever the
-  // Data tab is still showing belongs to the previous item.
-  let currentDataJson: string | null = null;
-  if (currentSrc && currentData && Object.keys(currentData).length > 0) {
-    try {
-      const serialized = JSON.stringify(currentData);
-      if (serialized && serialized.length <= MAX_CURRENT_DATA_CHARS) {
-        currentDataJson = serialized;
-      }
-    } catch {
-      currentDataJson = null;
-    }
-  }
+  // What the current code compiles to (lib/chat-context.ts): any JSON value,
+  // sent only on an EDIT, since a fresh create has no current code to describe.
+  const currentDataJson = currentDataJsonOf(currentSrc, currentData);
 
   // /api/generate rather than the GraphQL mutation: a long generation outlasts Cloudflare's
   // 100 s limit, and that endpoint keeps the connection alive until the result is ready (see
@@ -748,6 +725,8 @@ export const generateCode = async ({ user, prompt, language, options, currentSrc
         options,
         currentSrc,
         currentData: currentDataJson,
+        // Its origin, only beside data that is sent.
+        currentDataOrigin: currentDataJson === null ? undefined : currentDataOrigin,
         conversationSummary,
         itemId,
       }),
