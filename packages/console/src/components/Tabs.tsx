@@ -7,9 +7,17 @@ function classNames(...classes) {
 const tabs = [
   { name: 'Help', current: false },
   { name: 'Code', current: true },
-  { name: 'Data', current: false },
+  { name: 'Model', current: false },
   { name: 'Spec', current: false },
 ];
+
+export const EDITOR_TABS = tabs.map(t => t.name);
+
+// The editor tab a saved value names (graffiticode:editor:tab). The Data tab
+// became Model (plan PR C): a saved "Data" opens Model, and anything unknown
+// opens Help, the default.
+export const normalizeEditorTab = (saved: unknown): string =>
+  saved === "Data" ? "Model" : typeof saved === "string" && EDITOR_TABS.includes(saved) ? saved : "Help";
 
 export function Tabs({ tab: tabName, setTab, onCopy, showCopyButton }) {
   const [copied, setCopied] = useState(false);

@@ -1,4 +1,5 @@
 import bent from "bent";
+import { parseModelInspection, type ModelInspectionResult } from "../../lib/model-inspection";
 import { GraphQLClient, gql } from 'graphql-request';
 import { postApiCompile } from "@graffiticode-app/core/lib/api";
 
@@ -319,6 +320,27 @@ export const getData = async ({ user, id, connectionId = null }: { user: any; id
     }
   `;
   return client.request(query, { id, connectionId }).then((data: any) => JSON.parse(data.data));
+};
+
+// One stage of a chain's compiler model (console Model tab, plan PR C). A
+// failed request rejects (a GraphQL error with the public fields), and so does
+// a payload that can't be parsed; diagnostics are an answer, never a failure.
+export const getModel = async ({ user, id, stage = 0 }: { user: any; id: string; stage?: number }): Promise<ModelInspectionResult> => {
+  const token = await user.getToken();
+  const client = new GraphQLClient("/api", {
+    headers: {
+      authorization: token,
+    }
+  });
+  const query = gql`
+    query getModel($id: String!, $stage: Int) {
+      model(id: $id, stage: $stage) {
+        available reason lang taskId stage stageCount kind revision digest modelJson diagnosticsJson
+      }
+    }
+  `;
+  const res: any = await client.request(query, { id, stage });
+  return parseModelInspection(res.model);
 };
 
 export const getSpec = async ({ user, id }) => {
