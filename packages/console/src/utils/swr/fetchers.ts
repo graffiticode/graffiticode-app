@@ -746,3 +746,40 @@ export const generateCode = async ({ user, prompt, language, options, currentSrc
   }
   return result;
 };
+
+const FORM_ORIGIN_TIMEOUT_MS = 10_000;
+
+// GET /form/origin (graffiticode api): the origin GET /form redirects this
+// view to, i.e. the only origin the preview's form messages may come from.
+// Same parameters and credentials as the form URL. Anything but a well-formed
+// origin is a failure: State then inspects nothing for that iframe.
+export const getFormOrigin = async ({ apiHost, accessToken, id, lang, connectionId }: {
+  apiHost: string;
+  accessToken?: string | null;
+  id: string;
+  lang: string;
+  connectionId?: string | null;
+}): Promise<string> => {
+  const params = new URLSearchParams({ id, lang });
+  if (connectionId) params.set("connection", connectionId);
+  const res = await fetch(`${apiHost}/form/origin?${params.toString()}`, {
+    headers: accessToken ? { Authorization: accessToken } : {},
+    cache: "no-store",
+    // The form waits for this answer: never indefinitely.
+    signal: AbortSignal.timeout(FORM_ORIGIN_TIMEOUT_MS),
+  });
+  if (!res.ok) throw new Error(`form origin request failed (${res.status})`);
+  const body = await res.json();
+  const origin = body?.data?.origin;
+  if (typeof origin !== "string") throw new Error("form origin response named no origin");
+  let parsed: URL;
+  try {
+    parsed = new URL(origin);
+  } catch {
+    throw new Error("form origin response named a malformed origin");
+  }
+  if (parsed.origin !== origin || !/^https?:$/.test(parsed.protocol)) {
+    throw new Error("form origin response named a malformed origin");
+  }
+  return origin;
+};

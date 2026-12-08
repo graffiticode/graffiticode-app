@@ -9,7 +9,8 @@ import { loadPublicConfig, type PublicConfig } from "@graffiticode-app/core/prof
 import { configFromPublic, setCoreConfig } from "@graffiticode-app/core/config";
 import { DocumentMetadata } from "./document-metadata";
 
-const PublicConfigContext = createContext<PublicConfig | null>(null);
+// Exported for tests that render below it without loading /api/config.
+export const PublicConfigContext = createContext<PublicConfig | null>(null);
 
 export function usePublicConfig(): PublicConfig {
   const config = useContext(PublicConfigContext);

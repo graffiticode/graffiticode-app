@@ -12,6 +12,9 @@ import { isNonEmptyString } from "../utils";
 import useGraffiticodeAuth from "@graffiticode/auth-react";
 import { FormIFrame } from "./FormIFrame";
 import { FormReact } from "./FormReact";
+import { VerifiedFormFrame } from "./VerifiedFormFrame";
+import { usePublicConfig } from "../lib/public-config";
+import type { PreviewInspection } from "../hooks/use-preview-snapshot";
 //const reactForms = ["0002"];
 const reactForms = [];
 
@@ -24,14 +27,17 @@ interface FormViewProps {
   height?: any;
   // The item's connection: the view shows its stored result through it.
   connectionId?: string | null;
+  // The preview's State inspector: the form mounts once its origin is known.
+  inspection?: PreviewInspection | null;
 }
 
-export default function FormView({ lang, id, setData, setNewTask, className, height, connectionId = null }: FormViewProps) {
+export default function FormView({ lang, id, setData, setNewTask, className, height, connectionId = null, inspection = null }: FormViewProps) {
   const [open, setOpen] = useState(true);
   const [task, setTask] = useState();
   const [dataId, setDataId] = useState();
   const { user } = useGraffiticodeAuth();
-  const { isValidating, isLoading, data: accessToken } = useSWR(
+  const apiHost = usePublicConfig().hosts.api;
+  const { isValidating, isLoading, data: accessToken, error: tokenError } = useSWR(
     user && { user } || null,
     getAccessToken,
   );
@@ -51,20 +57,40 @@ export default function FormView({ lang, id, setData, setNewTask, className, hei
   const { uid } = user;
 
   const Form = reactForms.includes(lang) && FormReact || FormIFrame;
+  const form = (formInspection = null) => (
+    <Form
+      accessToken={accessToken}
+      lang={lang}
+      id={id}
+      data={{}}
+      setData={setData}
+      className={className || "w-full h-full"}
+      height={height || "100%"}
+      user={user}
+      onFocus={() => {}}
+      connectionId={connectionId}
+      inspection={formInspection}
+    />
+  );
+  if (!inspection) {
+    return <div className="h-full w-full">{form()}</div>;
+  }
   return (
     <div className="h-full w-full">
-      <Form
+      <VerifiedFormFrame
+        apiHost={apiHost}
         accessToken={accessToken}
+        // Settled once, and never unsettled by a revalidation: that would
+        // unmount the running form.
+        tokenSettled={accessToken !== undefined || !!tokenError}
+        uid={uid}
         lang={lang}
         id={id}
-        data={{}}
-        setData={setData}
-        className={className || "w-full h-full"}
-        height={height || "100%"}
-        user={user}
-        onFocus={() => {}}
         connectionId={connectionId}
-      />
+        inspection={inspection}
+      >
+        {(origin) => form({ contextKey: inspection.contextKey, origin, onMessage: inspection.onMessage })}
+      </VerifiedFormFrame>
     </div>
   );
 }
