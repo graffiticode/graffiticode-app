@@ -1,0 +1,25 @@
+// I4: a view through a connection, opened through this server's attestation
+// (core lib/attested-view.ts). FormIFrame points such a view here, not at the
+// api, so its Policy-backed read carries a frontend identity.
+import { installationHosts } from "@graffiticode-app/core/profile/runtime";
+import { attestedFormRedirect } from "@graffiticode-app/core/lib/attested-view";
+
+export default async function handler(req, res) {
+  if (req.method !== "GET") {
+    res.setHeader("Allow", "GET");
+    res.status(405).end();
+    return;
+  }
+  try {
+    const answer = await attestedFormRedirect({
+      query: req.query,
+      consoleUrl: installationHosts().console,
+      authorization: typeof req.headers.authorization === "string" ? req.headers.authorization : undefined,
+    });
+    for (const [name, value] of Object.entries(answer.headers)) res.setHeader(name, value);
+    res.status(answer.status).send(answer.body);
+  } catch {
+    res.setHeader("Cache-Control", "no-store");
+    res.status(502).json({ status: "error", error: { code: 502, message: "the view could not be opened" }, data: null });
+  }
+}

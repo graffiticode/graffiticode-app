@@ -10,6 +10,7 @@ import { isNonEmptyString } from "../utils";
 import useGraffiticodeAuth from "@graffiticode/auth-react";
 import { usePublicConfig } from "../lib/public-config";
 import { isInspectableMessage, type FormOrigin } from "../lib/preview-snapshot";
+import { formViewUrl } from "../lib/form-url";
 
 // The preview's State inspector (lib/preview-snapshot): what this iframe's own
 // form reports, accepted only from its window and its verified origin.
@@ -20,24 +21,11 @@ export type FormInspection = {
 };
 
 // The form view is served by the installation's API host (from its public
-// configuration; a local console's config names the local API).
+// configuration; a local console's config names the local API), or, through a
+// connection, by this console's attesting relay (lib/form-url.ts).
 const useTaskIdFormUrl = ({ accessToken, lang, id, origin, connectionId = null }) => {
   const apiHost = usePublicConfig().hosts.api;
-  if (!id) {
-    return "";
-  }
-  const params = new URLSearchParams();
-  if (accessToken) {
-    params.set("access_token", accessToken);
-  }
-  if (origin) {
-    params.set("origin", origin);
-  }
-  // Through a connection, the view shows the item's stored result for it.
-  if (connectionId) {
-    params.set("connection", connectionId);
-  }
-  return `${apiHost}/form?lang=${lang}&id=${id}&${params.toString()}`;
+  return formViewUrl({ apiHost, accessToken, lang, id, origin, connectionId });
 };
 
 const HEIGHTS = [150, 240, 360, 480, 640, 860, 1020];
