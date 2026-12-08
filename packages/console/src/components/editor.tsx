@@ -322,7 +322,7 @@ export default function Editor({
             />
           </div>
           {tab === "Spec" && (
-            <SpecPanel id={itemId} user={user} taskId={taskId} onLoaded={handleSpecLoaded} />
+            <SpecPanel id={itemId} user={user} taskId={taskId} identity={currentInspection?.identity ?? null} onLoaded={handleSpecLoaded} />
           )}
           {tab === "Code" && (
             <CodePanel
