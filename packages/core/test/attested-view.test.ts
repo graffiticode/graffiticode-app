@@ -118,13 +118,23 @@ test("the relay passes only a view's parameters, and the caller's Authorization;
   assert.equal(seen[0].identity, "id-token");
 });
 
-test("the relay serves only views through a connection, and refuses repeated parameters", async () => {
-  for (const query of [{ id: "task-1" }, { connection: "conn-1" }, { id: "task-1", connection: "" }]) {
+test("the relay needs an id, and refuses repeated parameters", async () => {
+  for (const query of [{ connection: "conn-1" }, { id: "", connection: "conn-1" }]) {
     assert.equal((await attestedData({ query })).status, 400, JSON.stringify(query));
     assert.equal((await attestedFormRedirect({ query: { ...query, lang: "0176" }, consoleUrl: CONSOLE })).status, 400, JSON.stringify(query));
   }
   assert.equal((await attestedData({ query: { id: ["a", "b"], connection: "conn-1" } })).status, 400);
   assert.deepEqual(seen, []);
+});
+
+test("a view without a connection is relayed too, attested (I6: its system signing needs it)", async () => {
+  const form = await attestedFormRedirect({ query: { id: "task-1", lang: "0176", origin: CONSOLE }, consoleUrl: CONSOLE });
+  assert.equal(form.status, 302);
+  const data = dataUrlOf(form.headers.Location);
+  assert.equal(`${data.origin}${data.pathname}`, `${CONSOLE}${ATTESTED_VIEW_DATA_PATH}`);
+  const answer = await attestedData({ query: Object.fromEntries(data.searchParams), authorization: "user-token" });
+  assert.equal(answer.status, 200);
+  assert.deepEqual(seen.map(s => [s.path, s.identity]), [["/form", "id-token"], ["/data", "id-token"]]);
 });
 
 test("only the api's own /data is rewritten: any other data URL in the api's redirect is refused", async () => {

@@ -1,18 +1,18 @@
 // The URL a preview iframe opens for a task's form view.
 //
-// A view through a connection reads the user's stored result through Policy,
-// which, once the api runs strict (I6), only a request carrying a frontend's
-// identity may do; a browser has none. Such a view opens through this
-// console's attesting relay (core lib/attested-view.ts), same origin, so no
-// service token ever reaches the browser. Every other view is a public read
-// and opens on the api as before.
+// Every preview opens through this console's attesting relay (core
+// lib/attested-view.ts), same origin, so no service token ever reaches the
+// browser. A browser has no service identity, and once the api runs strict
+// (I6) a request without one gets nothing from Policy: no read through a
+// connection, no system-signed (L0176) preview, on its first load or any
+// recompile after an edit. Through the relay, the View (l0000-view >= 0.6.2)
+// loads and recompiles through the console, attested as Graffiticode's.
 //
 // Browser code: it names the relay's path itself rather than import core's
 // server module (form-url.test.ts checks the two agree).
 export const ATTESTED_VIEW_FORM_PATH = "/api/view/form";
 
-export function formViewUrl({ apiHost, accessToken, lang, id, origin, connectionId = null }: {
-  apiHost: string;
+export function formViewUrl({ accessToken, lang, id, origin, connectionId = null }: {
   accessToken?: string | null;
   lang: string;
   id: string;
@@ -25,10 +25,7 @@ export function formViewUrl({ apiHost, accessToken, lang, id, origin, connection
   params.set("id", id);
   if (accessToken) params.set("access_token", accessToken);
   if (origin) params.set("origin", origin);
-  if (connectionId) {
-    // Through a connection, the view shows the item's stored result for it.
-    params.set("connection", connectionId);
-    return `${ATTESTED_VIEW_FORM_PATH}?${params.toString()}`;
-  }
-  return `${apiHost}/form?${params.toString()}`;
+  // Through a connection, the view shows the item's stored result for it.
+  if (connectionId) params.set("connection", connectionId);
+  return `${ATTESTED_VIEW_FORM_PATH}?${params.toString()}`;
 }
