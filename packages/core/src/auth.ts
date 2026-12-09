@@ -29,6 +29,15 @@ export async function authenticate(token: string): Promise<{ uid: string; idToke
   }
 }
 
+// A user's own sign-in token (a Firebase ID token or the auth service's JWT),
+// verified by the auth service; never an api key. For routes that act only on
+// the token's own user (the console's act-as grant route).
+export async function verifyUserToken(token: string): Promise<{ uid: string }> {
+  const { uid } = await client().verifyToken(token);
+  if (typeof uid !== "string" || !uid) throw new Error("token has no uid");
+  return { uid };
+}
+
 export type Principal = {
   uid: string;
   token: string;

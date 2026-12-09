@@ -28,7 +28,7 @@ import { ConflictError, InvalidInputError, NotFoundError, UnavailableError, requ
 import { copyRespondentItem, shareRespondentItem } from "./respondent-copy.js";
 import { randomUUID } from "crypto";
 import { assertNoActiveGeneration, effectiveProtocol } from "./generation-protocol.js";
-import { connectionIntent, processEffectsFor, recordConnectionWrite } from "./effects.js";
+import { connectionIntent, connectionWriteGrant, processEffectsFor, recordConnectionWrite } from "./effects.js";
 import {
   RespondentSessionRefused, assertCopyAllowed, commitGuard, gatherEvidence, isRespondentBound, refusal, respondentSessionsEnabled,
   taskHead, withoutRespondentSession, type TaskHead,
@@ -218,17 +218,19 @@ export async function createItem({
       // The template was folded with this id; the commit reads the document and checks the
       // program carries it, establishing the item's session in the same write.
       const connection = saveId ? await connectionIntent(auth, lang, code) : null;
+      const effectGrant = saveId ? await connectionWriteGrant(auth, { sourceId: saveId, taskId, connection }, timestamp) : null;
       await db().runTransaction(async (tx) => {
         const fresh = (await tx.get(itemRef)).data() ?? null;
         Object.assign(item, commitGuard({ item: fresh, itemId: id, label: lang, canonical: generatedLang, code: item.code ?? null }));
         tx.set(itemRef, item, { merge: true });
-        if (saveId) recordConnectionWrite(tx, { sourceId: saveId, uid: auth.uid, itemId: id, taskId, lang, connection, now: timestamp });
+        if (saveId) recordConnectionWrite(tx, { sourceId: saveId, uid: auth.uid, itemId: id, taskId, lang, connection, effectGrant, now: timestamp });
       });
     } else if (saveId) {
       const connection = await connectionIntent(auth, lang, code);
+      const effectGrant = await connectionWriteGrant(auth, { sourceId: saveId, taskId, connection }, timestamp);
       const batch = db().batch();
       batch.set(itemRef, item, { merge: true });
-      recordConnectionWrite(batch, { sourceId: saveId, uid: auth.uid, itemId: id, taskId, lang, connection, now: timestamp });
+      recordConnectionWrite(batch, { sourceId: saveId, uid: auth.uid, itemId: id, taskId, lang, connection, effectGrant, now: timestamp });
       await batch.commit();
     } else {
       await itemRef.set(item, { merge: true });
@@ -529,6 +531,8 @@ export async function updateItem({
     // (effects.ts), instead of a write that a crash between the two could lose.
     const saveId = taskIdChanged && (await effectiveProtocol()).effective >= 2 ? `save-${randomUUID()}` : null;
     const saveConnection = saveId ? await connectionIntent(auth, updates.lang ?? itemData.lang, updates.code) : null;
+    const saveAt = Date.now();
+    const saveGrant = saveId ? await connectionWriteGrant(auth, { sourceId: saveId, taskId: taskId!, connection: saveConnection }, saveAt) : null;
     const tWrite = Date.now();
     if (taskIdChanged) {
       // Content changes commit only if no v2 job owns the item.
@@ -545,7 +549,7 @@ export async function updateItem({
         tx.update(itemRef, { ...updates, ...nextContentRevision() });
         if (saveId) {
           recordConnectionWrite(tx, {
-            sourceId: saveId, uid: auth.uid, itemId: id, taskId, lang: updates.lang ?? itemData.lang, connection: saveConnection, now: Date.now(),
+            sourceId: saveId, uid: auth.uid, itemId: id, taskId: taskId!, lang: updates.lang ?? itemData.lang, connection: saveConnection, effectGrant: saveGrant, now: saveAt,
           });
         }
       });

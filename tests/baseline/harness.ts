@@ -375,7 +375,15 @@ export async function start(): Promise<Harness> {
   }
 
   // Policy calls carry Google-signed service identity tokens; stub the minting.
-  const { GoogleAuth } = await import("google-auth-library");
+  const { GoogleAuth, OAuth2Client } = await import("google-auth-library");
+  // …and their verification, for the console's internal routes: the fake
+  // identity tokens (setIdentityTokenProvider below) are `idt|<email>|<audience>`,
+  // verified only for the audience they name.
+  (OAuth2Client.prototype as any).verifyIdToken = async ({ idToken, audience }: { idToken: string; audience: string }) => {
+    const [kind, email, aud] = String(idToken).split("|");
+    if (kind !== "idt" || !email || aud !== audience) throw new Error("baseline: identity token did not verify");
+    return { getPayload: () => ({ iss: "https://accounts.google.com", email, email_verified: true, aud }) };
+  };
   (GoogleAuth.prototype as any).getIdTokenClient = async () => ({
     getRequestHeaders: async () => ({ Authorization: "Bearer baseline-service-identity" }),
   });
@@ -433,6 +441,7 @@ export async function start(): Promise<Harness> {
 
   const apiHandler = (await import("../../packages/console/src/pages/api/index")).default;
   jobHandler = (await import("../../packages/console/src/pages/api/generate-job")).default;
+  const grantHandler = (await import("../../packages/console/src/pages/api/internal/act-as-grant")).default;
   // The installation's Firestore, as core resolves it (core/src/storage.ts):
   // the harness reads and writes the same handle the code under test uses.
   // (core's db module: utils/db/index default-exports the firebase-admin
@@ -445,7 +454,9 @@ export async function start(): Promise<Harness> {
     const r: any = req;
     r.query = Object.fromEntries(url.searchParams);
     r.body = raw ? JSON.parse(raw) : undefined;
-    const handler = url.pathname === "/api/generate-job" ? jobHandler : apiHandler;
+    const handler = url.pathname === "/api/generate-job" ? jobHandler
+      : url.pathname === "/api/internal/act-as-grant" ? grantHandler
+        : apiHandler;
     await handler(r, nextRes(res));
   });
 
