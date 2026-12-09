@@ -2,22 +2,11 @@
 // (core lib/attested-view.ts). The View, on the language's origin, posts here
 // when it was opened through /api/view/form (l0000-view >= 0.6.2).
 import { attestedCompile, ATTESTED_COMPILE_CORS, ATTESTED_COMPILE_LIMIT_BYTES } from "@graffiticode-app/core/lib/attested-view";
+import { readBoundedRequest, refuseOversized } from "../../../lib/server/bounded-body";
 
-// The body is read raw, so its size is checked before it is parsed.
+// The body is read raw, and only up to the limit (lib/server/bounded-body.ts),
+// so its size is checked before it is parsed, or even fully read.
 export const config = { api: { bodyParser: false } };
-
-const readBody = (req, limit: number): Promise<string | null> => new Promise((resolve, reject) => {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  // Past the limit nothing more is kept; the rest is read and dropped, so the
-  // 413 reaches the caller (Cloud Run bounds a request's size).
-  req.on("data", (chunk: Buffer) => {
-    size += chunk.length;
-    if (size <= limit) chunks.push(chunk);
-  });
-  req.on("end", () => resolve(size > limit ? null : Buffer.concat(chunks).toString("utf8")));
-  req.on("error", reject);
-});
 
 export default async function handler(req, res) {
   for (const [name, value] of Object.entries(ATTESTED_COMPILE_CORS)) res.setHeader(name, value);
@@ -32,9 +21,9 @@ export default async function handler(req, res) {
   }
   res.setHeader("Cache-Control", "no-store");
   try {
-    const rawBody = await readBody(req, ATTESTED_COMPILE_LIMIT_BYTES);
+    const rawBody = await readBoundedRequest(req, ATTESTED_COMPILE_LIMIT_BYTES);
     if (rawBody === null) {
-      res.status(413).json({ status: "error", error: { code: 413, message: "the recompile is too large" }, data: null });
+      refuseOversized(req, res, "the recompile is too large");
       return;
     }
     const header = name => (typeof req.headers[name] === "string" ? req.headers[name] : undefined);

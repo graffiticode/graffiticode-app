@@ -12,13 +12,15 @@
 // is tested in graffiticode languages/l0000/packages/view.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer, type Server, type IncomingMessage, type ServerResponse } from 'node:http';
+import { createServer, request as httpRequest, type Server, type IncomingMessage, type ServerResponse } from 'node:http';
 import { configFromEnv, setCoreConfig } from '@graffiticode-app/core/config';
 import { setIdentityTokenProvider } from '@graffiticode-app/core/identity-token';
 import { resetApiIdentityCache } from '@graffiticode-app/core/lib/api-identity';
 import formHandler from '../pages/api/view/form';
 import dataHandler from '../pages/api/view/data';
 import compileHandler from '../pages/api/view/compile';
+import signHandler from '../pages/api/view/sign';
+import { ATTESTED_COMPILE_LIMIT_BYTES, ATTESTED_SIGN_LIMIT_BYTES } from '@graffiticode-app/core/lib/attested-view';
 
 // The console's identity token, and another installation's frontend's.
 const CONSOLE_TOKEN = 'console-id-token';
@@ -37,8 +39,20 @@ const listen = async (server: Server) => {
   return `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}`;
 };
 
+// Bytes each console route read from its request body, and the status it
+// answered, by path.
+const bodyRead: Record<string, number> = {};
+const answered: Record<string, number> = {};
+
 // Just enough of Next's API route request and response.
 const nextAdapter = (handler: (req: any, res: any) => Promise<void>) => (req: IncomingMessage, raw: ServerResponse) => {
+  // Counts what the handler reads: a 'data' listener sees exactly the chunks
+  // the stream delivers while it flows, and nothing once the handler pauses it.
+  const path = new URL(req.url ?? '/', 'http://placeholder').pathname;
+  bodyRead[path] = 0;
+  const count = (chunk: Buffer) => { bodyRead[path] += chunk.length; };
+  req.on('data', count);
+  raw.on('finish', () => { answered[path] = raw.statusCode; });
   const url = new URL(req.url ?? '/', 'http://placeholder');
   const query: Record<string, string | string[]> = {};
   for (const name of new Set(url.searchParams.keys())) {
@@ -65,6 +79,11 @@ before(async () => {
       body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
     }
     seen.push({ path: url.pathname, query: Object.fromEntries(url.searchParams), identity, authorization: req.headers.authorization, storageType: req.headers['x-graffiticode-storage-type'] as string | undefined, body });
+    if (url.pathname === '/preview/sign') {
+      // Stateless: the system session signs only for a verified Graffiticode frontend.
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(identity === CONSOLE_TOKEN ? { request: { signature: '$02$signed' } } : { signing: { unsigned: identity ? 'no-system-connection' : 'no-gateway-identity', message: 'unsigned' } }));
+      return;
+    }
     if (url.pathname === '/compile') {
       // An L0176 recompile: system-signed for a verified Graffiticode
       // frontend only. No identity: no context, no gateway identity, unsigned.
@@ -95,11 +114,13 @@ before(async () => {
   const form = nextAdapter(formHandler);
   const data = nextAdapter(dataHandler);
   const compile = nextAdapter(compileHandler);
+  const sign = nextAdapter(signHandler);
   consoleServer = createServer((req, res) => {
     const path = new URL(req.url ?? '/', 'http://placeholder').pathname;
     if (path === '/api/view/form') return form(req, res);
     if (path === '/api/view/data') return data(req, res);
     if (path === '/api/view/compile') return compile(req, res);
+    if (path === '/api/view/sign') return sign(req, res);
     res.writeHead(404).end();
   });
   consoleUrl = await listen(consoleServer);
@@ -227,3 +248,80 @@ test('the routes refuse other methods and views without an id', async () => {
   assert.equal((await fetch(`${consoleUrl}/api/view/data?connection=conn-1`)).status, 400);
   assert.equal((await fetch(`${consoleUrl}/api/view/form?lang=0176&connection=conn-1`, { redirect: 'manual' })).status, 400);
 });
+
+test('strict: L0176\'s signing through the relay is attested and carries the user\'s token; only the activity passes', async () => {
+  seen.length = 0;
+  const preflight = await fetch(`${consoleUrl}/api/view/sign`, { method: 'OPTIONS', headers: { Origin: LANG_FORM, 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'authorization,content-type' } });
+  assert.equal(preflight.status, 204);
+  assert.match(preflight.headers.get('access-control-allow-headers') ?? '', /Authorization/);
+  const res = await fetch(`${consoleUrl}/api/view/sign`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'user-token', Origin: LANG_FORM, 'X-Caller-Identity': 'forged' },
+    body: JSON.stringify({ activity: { type: 'questions', data: { questions: [] }, signing: { unsigned: 'x' } }, connectionId: 'conn-1' }),
+  });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('cache-control'), 'no-store');
+  assert.equal(res.headers.get('access-control-allow-origin'), '*');
+  assert.deepEqual(await res.json(), { request: { signature: '$02$signed' } });
+  assert.deepEqual([seen[0].path, seen[0].identity, seen[0].authorization], ['/preview/sign', CONSOLE_TOKEN, 'user-token']);
+  assert.deepEqual(seen[0].body, { activity: { type: 'questions', data: { questions: [] } } });
+});
+
+test('strict: the same signing from the browser to the api is unsigned', async () => {
+  const res = await fetch(`${api}/preview/sign`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ activity: { type: 'questions', data: {} } }) });
+  assert.equal((await res.json()).signing.unsigned, 'no-gateway-identity');
+});
+
+test('signing is refused unless it is a JSON POST with an activity', async () => {
+  seen.length = 0;
+  const post = (headers: Record<string, string>, body: string) => fetch(`${consoleUrl}/api/view/sign`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body });
+  assert.equal((await fetch(`${consoleUrl}/api/view/sign`)).status, 405);
+  assert.equal((await post({ 'Content-Type': 'text/plain' }, '{"activity":{}}')).status, 415);
+  assert.equal((await post({}, 'not json')).status, 400);
+  assert.equal((await post({}, '{"activity":[]}')).status, 400);
+  assert.deepEqual(seen, []);
+});
+
+// A body streamed in 64 KiB chunks with no Content-Length (chunked
+// transfer-encoding), as long as the server keeps reading.
+const CHUNK = 64 * 1024;
+// The server answers 413 and closes the connection without reading the rest,
+// so the client may see the 413 or, still writing, a reset after it.
+const postChunked = (path: string, total: number) => new Promise<{ status: number | 'reset' }>((resolve, reject) => {
+  const url = new URL(path, consoleUrl);
+  const req = httpRequest({ host: url.hostname, port: url.port, path: url.pathname, method: 'POST', headers: { 'Content-Type': 'application/json', 'Transfer-Encoding': 'chunked' } });
+  let sent = 0;
+  let answered = false;
+  req.on('response', res => { answered = true; res.resume(); resolve({ status: res.statusCode ?? 0 }); });
+  // Once the server answers and closes, writes fail: that is the point.
+  req.on('error', (err: NodeJS.ErrnoException) => {
+    if (answered) return;
+    if (err.code === 'EPIPE' || err.code === 'ECONNRESET') resolve({ status: 'reset' });
+    else reject(err);
+  });
+  const write = () => {
+    while (sent < total) {
+      sent += CHUNK;
+      if (!req.write(Buffer.alloc(CHUNK, 0x20))) {
+        req.once('drain', write);
+        return;
+      }
+    }
+    req.end();
+  };
+  write();
+});
+
+for (const [label, path, limit] of [
+  ['recompile', '/api/view/compile', ATTESTED_COMPILE_LIMIT_BYTES],
+  ['signing', '/api/view/sign', ATTESTED_SIGN_LIMIT_BYTES],
+] as const) {
+  test(`a chunked ${label} body over the limit, with no Content-Length, is refused without being read past it`, async () => {
+    seen.length = 0;
+    const { status } = await postChunked(path, 5 * 1024 * 1024);
+    assert.ok(status === 413 || status === 'reset', String(status));
+    assert.equal(answered[path], 413);
+    assert.ok(bodyRead[path] <= limit + CHUNK, `read ${bodyRead[path]} of a ${limit}-byte limit`);
+    assert.deepEqual(seen, []);
+  });
+}

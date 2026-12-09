@@ -5,8 +5,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { installationHosts } from "@graffiticode-app/core/profile/runtime";
 import {
-  attestedCompile, attestedData, attestedFormRedirect,
-  ATTESTED_COMPILE_CORS, ATTESTED_COMPILE_LIMIT_BYTES, ATTESTED_VIEW_CORS, type RelayAnswer,
+  attestedCompile, attestedData, attestedFormRedirect, attestedSign, readBounded,
+  ATTESTED_COMPILE_CORS, ATTESTED_COMPILE_LIMIT_BYTES, ATTESTED_SIGN_CORS, ATTESTED_SIGN_LIMIT_BYTES,
+  ATTESTED_VIEW_CORS, type RelayAnswer,
 } from "@graffiticode-app/core/lib/attested-view";
 
 const queryOf = (req: NextRequest) => {
@@ -44,14 +45,28 @@ export async function dataGET(req: NextRequest) {
 
 export const dataOPTIONS = () => new NextResponse(null, { status: 204, headers: ATTESTED_VIEW_CORS });
 
+// The body, read only up to `limit` (core readBounded): null as soon as it
+// passes it, declared Content-Length or not (a chunked body included), and
+// the stream is then cancelled, never read further.
+const boundedBody = async (req: NextRequest, limit: number): Promise<string | null> => {
+  const declared = Number(req.headers.get("content-length") ?? "0");
+  if (declared > limit) {
+    await req.body?.cancel().catch(() => {});
+    return null;
+  }
+  if (!req.body) return "";
+  return readBounded(req.body as unknown as AsyncIterable<Uint8Array>, limit);
+};
+
+const tooLarge = (message: string, cors: Record<string, string>) =>
+  NextResponse.json({ status: "error", error: { code: 413, message }, data: null }, { status: 413, headers: { ...cors, "Cache-Control": "no-store", Connection: "close" } });
+
 export async function compilePOST(req: NextRequest) {
   try {
-    const declared = Number(req.headers.get("content-length") ?? "0");
-    if (declared > ATTESTED_COMPILE_LIMIT_BYTES) {
-      return NextResponse.json({ status: "error", error: { code: 413, message: "the recompile is too large" }, data: null }, { status: 413, headers: { ...ATTESTED_COMPILE_CORS, "Cache-Control": "no-store" } });
-    }
+    const rawBody = await boundedBody(req, ATTESTED_COMPILE_LIMIT_BYTES);
+    if (rawBody === null) return tooLarge("the recompile is too large", ATTESTED_COMPILE_CORS);
     return answer(await attestedCompile({
-      rawBody: await req.text(),
+      rawBody,
       contentType: req.headers.get("content-type") ?? undefined,
       authorization: authorizationOf(req),
       storageType: req.headers.get("x-graffiticode-storage-type") ?? undefined,
@@ -62,3 +77,21 @@ export async function compilePOST(req: NextRequest) {
 }
 
 export const compileOPTIONS = () => new NextResponse(null, { status: 204, headers: ATTESTED_COMPILE_CORS });
+
+// L0176's Form signing an activity (l0176-view sign.ts), to the api's
+// stateless POST /preview/sign, attested (core attestedSign).
+export async function signPOST(req: NextRequest) {
+  try {
+    const rawBody = await boundedBody(req, ATTESTED_SIGN_LIMIT_BYTES);
+    if (rawBody === null) return tooLarge("the activity is too large", ATTESTED_SIGN_CORS);
+    return answer(await attestedSign({
+      rawBody,
+      contentType: req.headers.get("content-type") ?? undefined,
+      authorization: authorizationOf(req),
+    }), ATTESTED_SIGN_CORS);
+  } catch {
+    return failed("the activity could not be signed", ATTESTED_SIGN_CORS);
+  }
+}
+
+export const signOPTIONS = () => new NextResponse(null, { status: 204, headers: ATTESTED_SIGN_CORS });

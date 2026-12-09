@@ -13,7 +13,7 @@ import { createServer, type Server, type IncomingMessage } from "node:http";
 import { configFromEnv, setCoreConfig } from "../src/config.js";
 import { setIdentityTokenProvider } from "../src/identity-token.js";
 import { resetApiIdentityCache, CALLER_IDENTITY_HEADER } from "../src/lib/api-identity.js";
-import { attestedData, attestedFormRedirect, rewriteDataUrl, ATTESTED_VIEW_DATA_PATH } from "../src/lib/attested-view.js";
+import { attestedData, attestedFormRedirect, readBounded, rewriteDataUrl, ATTESTED_VIEW_DATA_PATH } from "../src/lib/attested-view.js";
 
 const CONSOLE = "https://console.example.test";
 const LANG_FORM = "https://l0176.example.test/form";
@@ -156,4 +156,18 @@ test("an api refusal of the form is relayed as it was given", async () => {
   const answer = await attestedFormRedirect({ query: view, consoleUrl: CONSOLE });
   assert.equal(answer.status, 401);
   assert.match(answer.body, /invalid caller identity/);
+});
+
+test("readBounded stops at the first chunk past the limit and cancels the stream", async () => {
+  let pulled = 0;
+  let cancelled = false;
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) { pulled += 10; controller.enqueue(new Uint8Array(10).fill(0x61)); },
+    cancel() { cancelled = true; },
+  }, { highWaterMark: 0 });
+  assert.equal(await readBounded(stream as unknown as AsyncIterable<Uint8Array>, 25), null);
+  assert.ok(pulled <= 35, String(pulled));
+  assert.equal(cancelled, true);
+  async function* small() { yield "ab"; yield new Uint8Array([0x63]); }
+  assert.equal(await readBounded(small(), 3), "abc");
 });

@@ -11,7 +11,8 @@ import { NextRequest } from "next/server";
 import { configFromEnv, setCoreConfig } from "@graffiticode-app/core/config";
 import { setIdentityTokenProvider } from "@graffiticode-app/core/identity-token";
 import { resetApiIdentityCache } from "@graffiticode-app/core/lib/api-identity";
-import { compileOPTIONS, compilePOST, dataGET, formGET } from "./attested-view-routes";
+import { compileOPTIONS, compilePOST, dataGET, formGET, signOPTIONS, signPOST } from "./attested-view-routes";
+import { ATTESTED_COMPILE_LIMIT_BYTES, ATTESTED_SIGN_LIMIT_BYTES } from "@graffiticode-app/core/lib/attested-view";
 import { buildSrc } from "../components/FormHarness";
 
 const APP_TOKEN = "app-id-token";
@@ -39,6 +40,11 @@ before(async () => {
     }
     if (url.pathname === "/data") {
       res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ status: "success", data: { signed: identity === APP_TOKEN } }));
+      return;
+    }
+    if (url.pathname === "/preview/sign") {
+      // Stateless: the system session signs only for a verified frontend.
+      res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" }).end(JSON.stringify(identity === APP_TOKEN ? { request: { signature: "$02$signed" } } : { signing: { unsigned: "no-system-session", message: "unsigned" } }));
       return;
     }
     if (url.pathname === "/compile") {
@@ -94,7 +100,59 @@ test("strict: a preview opens, loads and recompiles through the app, attested as
   assert.deepEqual(seen[2].body, { id: "task-1", data: { a: 1 } });
 });
 
-test("a recompile over the size limit is refused before it is read", async () => {
-  const res = await compilePOST(new NextRequest(`${APP}/api/view/compile`, { method: "POST", headers: { "Content-Type": "application/json", "Content-Length": String(5 * 1024 * 1024) }, body: "{}" }));
-  assert.equal(res.status, 413);
+test("strict: L0176's signing through the app is attested and carries the user's token; only the activity passes", async () => {
+  seen.length = 0;
+  assert.equal(signOPTIONS().status, 204);
+  assert.match(signOPTIONS().headers.get("access-control-allow-headers") ?? "", /Authorization/);
+  const res = await signPOST(new NextRequest(`${APP}/api/view/sign`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "user-token" },
+    body: JSON.stringify({ activity: { type: "questions", data: { questions: [] }, request: { old: 1 } }, connectionId: "conn-1" }),
+  }));
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await res.json(), { request: { signature: "$02$signed" } });
+  assert.deepEqual([seen[0].path, seen[0].identity, seen[0].authorization], ["/preview/sign", APP_TOKEN, "user-token"]);
+  assert.deepEqual(seen[0].body, { activity: { type: "questions", data: { questions: [] } } });
 });
+
+// A body streamed in 64 KiB chunks with no Content-Length (chunked), counting
+// what the handler pulls from it.
+const CHUNK = 64 * 1024;
+const countingBody = (total: number) => {
+  let pulled = 0;
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (pulled >= total) {
+        controller.close();
+        return;
+      }
+      pulled += CHUNK;
+      controller.enqueue(new Uint8Array(CHUNK).fill(0x20));
+    },
+  }, { highWaterMark: 0 });
+  return { stream, pulled: () => pulled };
+};
+
+for (const [label, handler, path, limit] of [
+  ["recompile", compilePOST, "/api/view/compile", ATTESTED_COMPILE_LIMIT_BYTES],
+  ["signing", signPOST, "/api/view/sign", ATTESTED_SIGN_LIMIT_BYTES],
+] as const) {
+  test(`a chunked ${label} body over the limit, with no Content-Length, is refused without being read past it`, async () => {
+    seen.length = 0;
+    const body = countingBody(5 * 1024 * 1024);
+    const req = new NextRequest(`${APP}${path}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: body.stream, duplex: "half" } as any);
+    assert.equal(req.headers.get("content-length"), null);
+    const res = await handler(req);
+    assert.equal(res.status, 413);
+    assert.ok(body.pulled() <= limit + CHUNK, `pulled ${body.pulled()} of a ${limit}-byte limit`);
+    assert.deepEqual(seen, []);
+  });
+
+  test(`a declared ${label} body over the limit is refused unread`, async () => {
+    const body = countingBody(5 * 1024 * 1024);
+    const res = await handler(new NextRequest(`${APP}${path}`, { method: "POST", headers: { "Content-Type": "application/json", "Content-Length": String(5 * 1024 * 1024) }, body: body.stream, duplex: "half" } as any));
+    assert.equal(res.status, 413);
+    assert.ok(body.pulled() <= CHUNK, `pulled ${body.pulled()}`);
+  });
+}

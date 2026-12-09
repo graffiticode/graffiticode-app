@@ -21,8 +21,12 @@
 //   view     POST <frontend>/api/view/compile { id, data[, generation] }, each
 //            recompile after an edit, the user's token as Authorization
 //            (CORS preflight: OPTIONS)
-//   frontend GET <api>/data, POST <api>/compile (allowed parameters and
-//            fields only) with X-Caller-Identity
+//   form     POST <frontend>/api/view/sign { activity }, L0176's Form signing
+//            an activity it resolved (l0176-view sign.ts), the user's token as
+//            Authorization so the api's per-client signing limit keys the user,
+//            not this frontend's address
+//   frontend GET <api>/data, POST <api>/compile, POST <api>/preview/sign
+//            (allowed parameters and fields only) with X-Caller-Identity
 //
 // The user's own token still authorizes every read and compile; the
 // attestation only says which installation's frontend the request came
@@ -35,6 +39,11 @@ import { withApiIdentity } from "./api-identity.js";
 export const ATTESTED_VIEW_FORM_PATH = "/api/view/form";
 export const ATTESTED_VIEW_DATA_PATH = "/api/view/data";
 export const ATTESTED_VIEW_COMPILE_PATH = "/api/view/compile";
+export const ATTESTED_VIEW_SIGN_PATH = "/api/view/sign";
+
+// The api's own cap on POST /preview/sign (routes/preview.js
+// PREVIEW_SIGN_LIMIT_BYTES): nothing larger could be signed.
+export const ATTESTED_SIGN_LIMIT_BYTES = 256 * 1024;
 
 // A recompile's body: the View's form state can be large (a sheet), well under
 // the api's own limit.
@@ -192,11 +201,69 @@ export async function attestedCompile({ rawBody, contentType, authorization, sto
   return relayed(res);
 }
 
+// POST <frontend>/api/view/sign: L0176's Form signing an activity, to the
+// api's stateless POST /preview/sign, attested. Stateless here too: nothing
+// is kept, and only { activity: { type, data } } passes (the api reduces the
+// activity to those and ignores everything else; its type and content are
+// the api's and L0176's to check). The user's token goes as Authorization:
+// the api never forwards it to L0176 (the signing compile has no user), but
+// its per-client signing limit keys a verified user on its own bucket, so the
+// users of this frontend don't share one (signing-limit.js).
+export async function attestedSign({ rawBody, contentType, authorization }: {
+  rawBody: string;
+  contentType?: string;
+  authorization?: string;
+}): Promise<RelayAnswer> {
+  if (!/^application\/json(\s*;|$)/i.test(contentType ?? "")) return refusal(415, "a signing request is JSON");
+  if (Buffer.byteLength(rawBody, "utf8") > ATTESTED_SIGN_LIMIT_BYTES) return refusal(413, "the activity is too large");
+  let body: any;
+  try {
+    body = JSON.parse(rawBody);
+  } catch {
+    return refusal(400, "the signing request isn't JSON");
+  }
+  const activity = body && typeof body === "object" && !Array.isArray(body) ? body.activity : undefined;
+  if (!activity || typeof activity !== "object" || Array.isArray(activity)) return refusal(400, "activity must be an object");
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (authorization) headers.Authorization = authorization;
+  const res = await fetch(`${coreConfig().apiUrl}/preview/sign`, {
+    method: "POST",
+    headers: await withApiIdentity(headers),
+    body: JSON.stringify({ activity: { type: activity.type, data: activity.data } }),
+    cache: "no-store",
+  });
+  return relayed(res);
+}
+
+// A request body, read only up to `limit` bytes: null as soon as the running
+// total passes it, and the source is then abandoned (a for-await loop left
+// early cancels a web ReadableStream), so an oversized body (a chunked one
+// with no Content-Length included) is never read, let alone kept, past the
+// limit plus the chunk that crossed it.
+export async function readBounded(source: AsyncIterable<Uint8Array | string>, limit: number): Promise<string | null> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of source) {
+    const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : Buffer.from(chunk);
+    size += buf.length;
+    if (size > limit) return null;
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
 // The View runs on the language's origin: like the api, answer any origin,
 // without credentials (the user's token is in Authorization).
 export const ATTESTED_VIEW_CORS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, OPTIONS",
+  "Access-Control-Allow-Headers": "Authorization, Content-Type",
+  "Access-Control-Expose-Headers": "Retry-After",
+};
+
+export const ATTESTED_SIGN_CORS: Record<string, string> = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
   "Access-Control-Allow-Headers": "Authorization, Content-Type",
   "Access-Control-Expose-Headers": "Retry-After",
 };
