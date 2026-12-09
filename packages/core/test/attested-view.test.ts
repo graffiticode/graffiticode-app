@@ -89,14 +89,15 @@ test("strict: through the relay, the same view renders, attested at every hop, w
   const data = dataUrlOf(location);
   // The View's data comes from the console, never from the api directly.
   assert.equal(`${data.origin}${data.pathname}`, `${CONSOLE}${ATTESTED_VIEW_DATA_PATH}`);
-  assert.deepEqual(Object.fromEntries(data.searchParams), { id: "task-1", connection: "conn-1", access_token: "user-token" });
+  // The token never goes into the relay's URL: the View sends it as Authorization.
+  assert.deepEqual(Object.fromEntries(data.searchParams), { id: "task-1", connection: "conn-1" });
   // The View loads it (what pages/api/view/data.ts relays).
-  const answer = await attestedData({ query: Object.fromEntries(data.searchParams) });
+  const answer = await attestedData({ query: Object.fromEntries(data.searchParams), authorization: "user-token" });
   assert.equal(answer.status, 200);
   assert.deepEqual(JSON.parse(answer.body).data, { item: "task-1" });
   assert.equal(answer.headers["Cache-Control"], "no-store");
   assert.deepEqual(seen.map(s => [s.path, s.identity]), [["/form", "id-token"], ["/data", "id-token"]]);
-  assert.equal(seen[1].query.get("access_token"), "user-token");
+  assert.equal(seen[1].authorization, "user-token");
 });
 
 test("attestation off: the relay sends no identity, and strict still refuses the read", async () => {
@@ -136,7 +137,7 @@ test("only the api's own /data is rewritten: any other data URL in the api's red
     const answer = await attestedFormRedirect({ query: view, consoleUrl: CONSOLE });
     assert.equal(answer.status, 502);
   }
-  assert.equal(rewriteDataUrl(`${api}/data?id=1&connection=c`, `${CONSOLE}/ignored/path`), `${CONSOLE}${ATTESTED_VIEW_DATA_PATH}?id=1&connection=c`);
+  assert.equal(rewriteDataUrl(`${api}/data?id=1&connection=c&access_token=t&generations=s`, `${CONSOLE}/ignored/path`), `${CONSOLE}${ATTESTED_VIEW_DATA_PATH}?id=1&connection=c&generations=s`);
 });
 
 test("an api refusal of the form is relayed as it was given", async () => {

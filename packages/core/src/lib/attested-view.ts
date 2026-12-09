@@ -10,8 +10,11 @@
 //   console  GET <api>/form (same query) with X-Caller-Identity, redirect: manual
 //            → the language's /form URL, whose `url` names the api's /data;
 //            that `url` is rewritten to <console>/api/view/data (same query)
-//   browser  302 to the language's /form; its View loads `url`:
-//   view     GET <console>/api/view/data?id&connection&...
+//   browser  302 to the language's /form; its View (l0000-view >= 0.6.1,
+//            lib/api.ts dataSourceFor) loads its data from `url` when `url` is
+//            this relay on its `?origin=` host, for its id and connection:
+//   view     GET <console>/api/view/data?id&connection[&generation][&generations],
+//            the user's token as Authorization (CORS preflight: OPTIONS)
 //   console  GET <api>/data (allowed parameters only) with X-Caller-Identity
 //
 // The user's own token still authorizes every read; the attestation only says
@@ -70,7 +73,11 @@ export function rewriteDataUrl(url: string, consoleUrl: string): string | null {
     return null;
   }
   if (parsed.origin !== apiOrigin() || parsed.pathname !== "/data") return null;
-  return `${new URL(consoleUrl).origin}${ATTESTED_VIEW_DATA_PATH}${parsed.search}`;
+  // The View sends the user's token as Authorization (l0000-view lib/api.ts);
+  // it is never copied into the relay's URL.
+  const params = new URLSearchParams();
+  for (const [name, value] of parsed.searchParams) if (name !== "access_token") params.append(name, value);
+  return `${new URL(consoleUrl).origin}${ATTESTED_VIEW_DATA_PATH}?${params.toString()}`;
 }
 
 // GET <console>/api/view/form: the redirect to the language's form, with its
