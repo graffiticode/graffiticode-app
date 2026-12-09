@@ -1,16 +1,21 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { usePublicConfig } from "@/lib/public-config";
 
-// `apiBase` is the installation's API host, from its public configuration.
-function buildSrc(apiBase: string, taskId: string, lang: string | null, accessToken: string | null, origin: string) {
+// The app's attesting relay (server/attested-view-routes.ts, core
+// lib/attested-view.ts): a preview opens through this app, so the View's
+// loads and recompiles reach the api with the app's identity (I4), as a
+// strict api (I6) requires for anything Policy decides, system-signed L0176
+// previews included. No service token reaches the browser.
+export const ATTESTED_VIEW_FORM_PATH = "/api/view/form";
+
+export function buildSrc(taskId: string, lang: string | null, accessToken: string | null, origin: string) {
   const params = new URLSearchParams();
   if (lang) params.set("lang", lang);
   params.set("id", taskId);
   if (accessToken) params.set("access_token", accessToken);
   if (origin) params.set("origin", origin);
-  return `${apiBase}/form?${params.toString()}`;
+  return `${ATTESTED_VIEW_FORM_PATH}?${params.toString()}`;
 }
 
 export function FormHarness({
@@ -28,7 +33,6 @@ export function FormHarness({
   lang?: string | null;
   accessToken: string | null;
 }) {
-  const apiBase = usePublicConfig().hosts.api;
   const [src, setSrc] = useState("");
   const [isLoading, setIsLoading] = useState(true);
 
@@ -49,11 +53,11 @@ export function FormHarness({
   const applyTaskId = useCallback(
     (tid: string) => {
       if (typeof window === "undefined") return;
-      setSrc(buildSrc(apiBase, tid, lang, accessToken, window.location.origin));
+      setSrc(buildSrc(tid, lang, accessToken, window.location.origin));
       setIsLoading(true);
       appliedTaskIdRef.current = tid;
     },
-    [apiBase, lang, accessToken],
+    [lang, accessToken],
   );
 
   useEffect(() => {

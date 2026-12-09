@@ -1,32 +1,54 @@
-// I4: a protected view, opened in a browser, through this server's attestation.
+// I4: a preview, opened in a browser, through this frontend's attestation.
 //
-// A view through a connection reads the user's stored result through Policy
-// (the api's GET /data with `connection`). A browser has no service identity,
-// so once the api runs strict (I6) it refuses that read (`caller-rejected`):
-// no identity, no installation. The console therefore opens such a view
+// A browser has no service identity. Once the api runs strict (I6), every
+// Policy call made for a request without one is refused (`caller-rejected`),
+// and an L0176 compile without one goes to the language without the gateway's
+// identity or an I3p preview context, so it is never system-signed. That
+// covers a view through a connection (its read is Policy's), a system-signed
+// preview's load and every recompile of it, and compiles that allocate
+// through Policy. So a frontend (the console, the app) opens its previews
 // through itself, and never hands a browser a service token:
 //
-//   browser  GET <console>/api/view/form?id&lang&connection[&origin][&access_token]
-//   console  GET <api>/form (same query) with X-Caller-Identity, redirect: manual
+//   browser  GET <frontend>/api/view/form?id&lang[&connection][&origin][&access_token]
+//   frontend GET <api>/form (same query) with X-Caller-Identity, redirect: manual
 //            → the language's /form URL, whose `url` names the api's /data;
-//            that `url` is rewritten to <console>/api/view/data (same query)
-//   browser  302 to the language's /form; its View (l0000-view >= 0.6.1,
-//            lib/api.ts dataSourceFor) loads its data from `url` when `url` is
-//            this relay on its `?origin=` host, for its id and connection:
-//   view     GET <console>/api/view/data?id&connection[&generation][&generations],
-//            the user's token as Authorization (CORS preflight: OPTIONS)
-//   console  GET <api>/data (allowed parameters only) with X-Caller-Identity
+//            that `url` is rewritten to <frontend>/api/view/data (same query,
+//            the token removed)
+//   browser  302 to the language's /form; its View (l0000-view >= 0.6.2,
+//            lib/api.ts dataSourceFor) trusts `url` when it is this relay on
+//            its `?origin=` host, for its id (and connection, if any):
+//   view     GET <frontend>/api/view/data?id[&connection][&generation][&generations]
+//   view     POST <frontend>/api/view/compile { id, data[, generation] }, each
+//            recompile after an edit, the user's token as Authorization
+//            (CORS preflight: OPTIONS)
+//   form     POST <frontend>/api/view/sign { activity }, L0176's Form signing
+//            an activity it resolved (l0176-view sign.ts), the user's token as
+//            Authorization so the api's per-client signing limit keys the user,
+//            not this frontend's address
+//   frontend GET <api>/data, POST <api>/compile, POST <api>/preview/sign
+//            (allowed parameters and fields only) with X-Caller-Identity
 //
-// The user's own token still authorizes every read; the attestation only says
-// which installation's frontend the request came through. Both routes relay
-// only views through a connection, the one protected view a console browser
-// opens; anything else keeps going to the api directly. Only the api's own
-// /data is ever rewritten or fetched.
+// The user's own token still authorizes every read and compile; the
+// attestation only says which installation's frontend the request came
+// through, which the api tells Policy (and, through the I3p preview context,
+// L0176's system session). Only the api's own /data is ever rewritten, and
+// only the api's /form, /data and /compile are fetched.
 import { coreConfig } from "../config.js";
 import { withApiIdentity } from "./api-identity.js";
 
 export const ATTESTED_VIEW_FORM_PATH = "/api/view/form";
 export const ATTESTED_VIEW_DATA_PATH = "/api/view/data";
+export const ATTESTED_VIEW_COMPILE_PATH = "/api/view/compile";
+export const ATTESTED_VIEW_SIGN_PATH = "/api/view/sign";
+
+// The api's own cap on POST /preview/sign (routes/preview.js
+// PREVIEW_SIGN_LIMIT_BYTES): nothing larger could be signed.
+export const ATTESTED_SIGN_LIMIT_BYTES = 256 * 1024;
+
+// A recompile's body: the View's form state can be large (a sheet), well under
+// the api's own limit.
+export const ATTESTED_COMPILE_LIMIT_BYTES = 4 * 1024 * 1024;
+const STORAGE_TYPES = new Set(["ephemeral", "persistent"]);
 
 // What each relay passes on; everything else is dropped.
 const FORM_PARAMS = ["id", "lang", "connection", "origin", "access_token"] as const;
@@ -63,7 +85,7 @@ const refusal = (status: number, message: string): RelayAnswer => ({
 
 const apiOrigin = () => new URL(coreConfig().apiUrl).origin;
 
-// The console URL a view's data is loaded from, for the api's data URL `url`;
+// The frontend URL a view's data is loaded from, for the api's data URL `url`;
 // null unless `url` is the api's own /data.
 export function rewriteDataUrl(url: string, consoleUrl: string): string | null {
   let parsed: URL;
@@ -80,8 +102,10 @@ export function rewriteDataUrl(url: string, consoleUrl: string): string | null {
   return `${new URL(consoleUrl).origin}${ATTESTED_VIEW_DATA_PATH}?${params.toString()}`;
 }
 
-// GET <console>/api/view/form: the redirect to the language's form, with its
-// data URL pointing back at this server.
+// GET <frontend>/api/view/form: the redirect to the language's form, with its
+// data URL pointing back at this server. `consoleUrl` is this frontend's
+// public origin (the console's, or the app's), which the View must see as its
+// `?origin=`.
 export async function attestedFormRedirect({ query, consoleUrl, authorization }: {
   query: Query;
   consoleUrl: string;
@@ -89,7 +113,7 @@ export async function attestedFormRedirect({ query, consoleUrl, authorization }:
 }): Promise<RelayAnswer> {
   const params = pick(query, FORM_PARAMS);
   if (!params) return refusal(400, "repeated parameter");
-  if (!params.get("id") || !params.get("connection")) return refusal(400, "a view through a connection needs id and connection");
+  if (!params.get("id")) return refusal(400, "a view needs an id");
   const res = await fetch(`${coreConfig().apiUrl}/form?${params.toString()}`, {
     headers: await withApiIdentity(authorization ? { Authorization: authorization } : {}),
     redirect: "manual",
@@ -112,33 +136,141 @@ export async function attestedFormRedirect({ query, consoleUrl, authorization }:
   return { status: 302, headers: { Location: target.toString(), "Cache-Control": "no-store" }, body: "" };
 }
 
-// GET <console>/api/view/data: the api's /data for the view, attested.
+// GET <frontend>/api/view/data: the api's /data for the view, attested.
 export async function attestedData({ query, authorization }: {
   query: Query;
   authorization?: string;
 }): Promise<RelayAnswer> {
   const params = pick(query, DATA_PARAMS);
   if (!params) return refusal(400, "repeated parameter");
-  if (!params.get("id") || !params.get("connection")) return refusal(400, "a view through a connection needs id and connection");
+  if (!params.get("id")) return refusal(400, "a view needs an id");
   const res = await fetch(`${coreConfig().apiUrl}/data?${params.toString()}`, {
     headers: await withApiIdentity(authorization ? { Authorization: authorization } : {}),
     cache: "no-store",
   });
+  return relayed(res);
+}
+
+// The api's answer, relayed: its status, type and Retry-After, never kept by
+// anything between (a read through a connection is the user's own, and a
+// preview's signature is short-lived).
+const relayed = async (res: Response): Promise<RelayAnswer> => {
   const headers: Record<string, string> = {
     "Content-Type": res.headers.get("content-type") ?? "application/json",
-    // A connection's read is the user's own: never kept by anything between.
     "Cache-Control": "no-store",
   };
   const retryAfter = res.headers.get("retry-after");
   if (retryAfter) headers["Retry-After"] = retryAfter;
   return { status: res.status, headers, body: await res.text() };
+};
+
+// POST <frontend>/api/view/compile: a View's recompile after an edit, to the
+// api's POST /compile, attested. `rawBody` is the request's body as sent (its
+// size is checked before it is parsed). Only { id, data, generation } pass:
+// a recompile never runs through a connection (l0000-view view.tsx), and
+// nothing else in the body is the View's.
+export async function attestedCompile({ rawBody, contentType, authorization, storageType }: {
+  rawBody: string;
+  contentType?: string;
+  authorization?: string;
+  storageType?: string;
+}): Promise<RelayAnswer> {
+  if (!/^application\/json(\s*;|$)/i.test(contentType ?? "")) return refusal(415, "a recompile is JSON");
+  if (Buffer.byteLength(rawBody, "utf8") > ATTESTED_COMPILE_LIMIT_BYTES) return refusal(413, "the recompile is too large");
+  let body: any;
+  try {
+    body = JSON.parse(rawBody);
+  } catch {
+    return refusal(400, "the recompile isn't JSON");
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body) || typeof body.id !== "string" || !body.id) {
+    return refusal(400, "a recompile needs an id");
+  }
+  if (body.data !== undefined && (body.data === null || typeof body.data !== "object")) return refusal(400, "a recompile's data is an object");
+  if (body.generation !== undefined && typeof body.generation !== "string") return refusal(400, "a recompile's generation is a string");
+  const forwarded = { id: body.id, data: body.data ?? {}, ...(body.generation ? { generation: body.generation } : {}) };
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (authorization) headers.Authorization = authorization;
+  if (storageType && STORAGE_TYPES.has(storageType)) headers["x-graffiticode-storage-type"] = storageType;
+  const res = await fetch(`${coreConfig().apiUrl}/compile`, {
+    method: "POST",
+    headers: await withApiIdentity(headers),
+    body: JSON.stringify(forwarded),
+    cache: "no-store",
+  });
+  return relayed(res);
+}
+
+// POST <frontend>/api/view/sign: L0176's Form signing an activity, to the
+// api's stateless POST /preview/sign, attested. Stateless here too: nothing
+// is kept, and only { activity: { type, data } } passes (the api reduces the
+// activity to those and ignores everything else; its type and content are
+// the api's and L0176's to check). The user's token goes as Authorization:
+// the api never forwards it to L0176 (the signing compile has no user), but
+// its per-client signing limit keys a verified user on its own bucket, so the
+// users of this frontend don't share one (signing-limit.js).
+export async function attestedSign({ rawBody, contentType, authorization }: {
+  rawBody: string;
+  contentType?: string;
+  authorization?: string;
+}): Promise<RelayAnswer> {
+  if (!/^application\/json(\s*;|$)/i.test(contentType ?? "")) return refusal(415, "a signing request is JSON");
+  if (Buffer.byteLength(rawBody, "utf8") > ATTESTED_SIGN_LIMIT_BYTES) return refusal(413, "the activity is too large");
+  let body: any;
+  try {
+    body = JSON.parse(rawBody);
+  } catch {
+    return refusal(400, "the signing request isn't JSON");
+  }
+  const activity = body && typeof body === "object" && !Array.isArray(body) ? body.activity : undefined;
+  if (!activity || typeof activity !== "object" || Array.isArray(activity)) return refusal(400, "activity must be an object");
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (authorization) headers.Authorization = authorization;
+  const res = await fetch(`${coreConfig().apiUrl}/preview/sign`, {
+    method: "POST",
+    headers: await withApiIdentity(headers),
+    body: JSON.stringify({ activity: { type: activity.type, data: activity.data } }),
+    cache: "no-store",
+  });
+  return relayed(res);
+}
+
+// A request body, read only up to `limit` bytes: null as soon as the running
+// total passes it, and the source is then abandoned (a for-await loop left
+// early cancels a web ReadableStream), so an oversized body (a chunked one
+// with no Content-Length included) is never read, let alone kept, past the
+// limit plus the chunk that crossed it.
+export async function readBounded(source: AsyncIterable<Uint8Array | string>, limit: number): Promise<string | null> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of source) {
+    const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : Buffer.from(chunk);
+    size += buf.length;
+    if (size > limit) return null;
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks).toString("utf8");
 }
 
 // The View runs on the language's origin: like the api, answer any origin,
-// without credentials (the user's token is in the URL or Authorization).
+// without credentials (the user's token is in Authorization).
 export const ATTESTED_VIEW_CORS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, OPTIONS",
   "Access-Control-Allow-Headers": "Authorization, Content-Type",
+  "Access-Control-Expose-Headers": "Retry-After",
+};
+
+export const ATTESTED_SIGN_CORS: Record<string, string> = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Authorization, Content-Type",
+  "Access-Control-Expose-Headers": "Retry-After",
+};
+
+export const ATTESTED_COMPILE_CORS: Record<string, string> = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Authorization, Content-Type, x-graffiticode-storage-type",
   "Access-Control-Expose-Headers": "Retry-After",
 };

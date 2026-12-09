@@ -13,7 +13,7 @@ import { createServer, type Server, type IncomingMessage } from "node:http";
 import { configFromEnv, setCoreConfig } from "../src/config.js";
 import { setIdentityTokenProvider } from "../src/identity-token.js";
 import { resetApiIdentityCache, CALLER_IDENTITY_HEADER } from "../src/lib/api-identity.js";
-import { attestedData, attestedFormRedirect, rewriteDataUrl, ATTESTED_VIEW_DATA_PATH } from "../src/lib/attested-view.js";
+import { attestedData, attestedFormRedirect, readBounded, rewriteDataUrl, ATTESTED_VIEW_DATA_PATH } from "../src/lib/attested-view.js";
 
 const CONSOLE = "https://console.example.test";
 const LANG_FORM = "https://l0176.example.test/form";
@@ -118,13 +118,23 @@ test("the relay passes only a view's parameters, and the caller's Authorization;
   assert.equal(seen[0].identity, "id-token");
 });
 
-test("the relay serves only views through a connection, and refuses repeated parameters", async () => {
-  for (const query of [{ id: "task-1" }, { connection: "conn-1" }, { id: "task-1", connection: "" }]) {
+test("the relay needs an id, and refuses repeated parameters", async () => {
+  for (const query of [{ connection: "conn-1" }, { id: "", connection: "conn-1" }]) {
     assert.equal((await attestedData({ query })).status, 400, JSON.stringify(query));
     assert.equal((await attestedFormRedirect({ query: { ...query, lang: "0176" }, consoleUrl: CONSOLE })).status, 400, JSON.stringify(query));
   }
   assert.equal((await attestedData({ query: { id: ["a", "b"], connection: "conn-1" } })).status, 400);
   assert.deepEqual(seen, []);
+});
+
+test("a view without a connection is relayed too, attested (I6: its system signing needs it)", async () => {
+  const form = await attestedFormRedirect({ query: { id: "task-1", lang: "0176", origin: CONSOLE }, consoleUrl: CONSOLE });
+  assert.equal(form.status, 302);
+  const data = dataUrlOf(form.headers.Location);
+  assert.equal(`${data.origin}${data.pathname}`, `${CONSOLE}${ATTESTED_VIEW_DATA_PATH}`);
+  const answer = await attestedData({ query: Object.fromEntries(data.searchParams), authorization: "user-token" });
+  assert.equal(answer.status, 200);
+  assert.deepEqual(seen.map(s => [s.path, s.identity]), [["/form", "id-token"], ["/data", "id-token"]]);
 });
 
 test("only the api's own /data is rewritten: any other data URL in the api's redirect is refused", async () => {
@@ -146,4 +156,18 @@ test("an api refusal of the form is relayed as it was given", async () => {
   const answer = await attestedFormRedirect({ query: view, consoleUrl: CONSOLE });
   assert.equal(answer.status, 401);
   assert.match(answer.body, /invalid caller identity/);
+});
+
+test("readBounded stops at the first chunk past the limit and cancels the stream", async () => {
+  let pulled = 0;
+  let cancelled = false;
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) { pulled += 10; controller.enqueue(new Uint8Array(10).fill(0x61)); },
+    cancel() { cancelled = true; },
+  }, { highWaterMark: 0 });
+  assert.equal(await readBounded(stream as unknown as AsyncIterable<Uint8Array>, 25), null);
+  assert.ok(pulled <= 35, String(pulled));
+  assert.equal(cancelled, true);
+  async function* small() { yield "ab"; yield new Uint8Array([0x63]); }
+  assert.equal(await readBounded(small(), 3), "abc");
 });

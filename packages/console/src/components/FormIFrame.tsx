@@ -8,7 +8,6 @@ import Editor from './editor';
 import SignIn from "./SignIn";
 import { isNonEmptyString } from "../utils";
 import useGraffiticodeAuth from "@graffiticode/auth-react";
-import { usePublicConfig } from "../lib/public-config";
 import { isInspectableMessage, type FormOrigin } from "../lib/preview-snapshot";
 import { formViewUrl } from "../lib/form-url";
 
@@ -20,13 +19,10 @@ export type FormInspection = {
   onMessage: (contextKey: string, message: unknown) => void;
 };
 
-// The form view is served by the installation's API host (from its public
-// configuration; a local console's config names the local API), or, through a
-// connection, by this console's attesting relay (lib/form-url.ts).
-const useTaskIdFormUrl = ({ accessToken, lang, id, origin, connectionId = null }) => {
-  const apiHost = usePublicConfig().hosts.api;
-  return formViewUrl({ apiHost, accessToken, lang, id, origin, connectionId });
-};
+// Every form view opens through this console's attesting relay
+// (lib/form-url.ts), which asks the installation's API for it.
+const useTaskIdFormUrl = ({ accessToken, lang, id, origin, connectionId = null }) =>
+  formViewUrl({ accessToken, lang, id, origin, connectionId });
 
 const HEIGHTS = [150, 240, 360, 480, 640, 860, 1020];
 
