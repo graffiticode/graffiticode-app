@@ -1394,10 +1394,10 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
                 <span className={classNames(
                   "text-sm font-medium text-gray-700",
                   isEditorPanelCollapsed && "hidden"
-                )}>Editor</span>
+                )}>Edit</span>
                 <button
                   className="text-gray-400 hover:text-gray-500 focus:outline-none"
-                  title={isEditorPanelCollapsed ? "Expand editor panel" : "Collapse editor panel"}
+                  title={isEditorPanelCollapsed ? "Expand edit panel" : "Collapse edit panel"}
                   onClick={toggleEditorPanel}>
                   {isEditorPanelCollapsed ? (
                     <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-4 h-4">
@@ -1552,10 +1552,13 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
               }}
             >
               <div className="flex justify-between items-center p-2 border-b border-gray-200">
-                <PreviewTabBar tab={previewTab} setTab={setPreviewTab} hidden={isFormPanelCollapsed} />
+                <span className={classNames(
+                  "text-sm font-medium text-gray-700",
+                  isFormPanelCollapsed && "hidden"
+                )}>Preview</span>
                 <button
                   className="text-gray-400 hover:text-gray-500 focus:outline-none"
-                  title={isFormPanelCollapsed ? "Expand form view panel" : "Collapse form view panel"}
+                  title={isFormPanelCollapsed ? "Expand preview panel" : "Collapse preview panel"}
                   onClick={toggleFormPanel}>
                   {isFormPanelCollapsed ? (
                     <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-4 h-4">
@@ -1568,12 +1571,11 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
                   )}
                 </button>
               </div>
+              <PreviewTabBar tab={previewTab} setTab={setPreviewTab} hidden={isFormPanelCollapsed} />
               {!isFormPanelCollapsed && writeBannerView}
               <div className={classNames(
                 isFormPanelCollapsed && "hidden",
-                writeBannerView ? "min-h-0" : "h-[calc(100%-42px)]",
-                "overflow-auto",
-                "flex-1"
+                "min-h-0 flex-1 overflow-auto"
               )}>
               {items.length === 0 ? (
                 <div className="flex h-full items-center justify-center text-sm text-gray-400 select-none">
