@@ -156,3 +156,20 @@ for (const [label, handler, path, limit] of [
     assert.ok(body.pulled() <= CHUNK, `pulled ${body.pulled()}`);
   });
 }
+
+test("off: the app's preview opens at the api's own /form, same query, the app fetching nothing", async () => {
+  setCoreConfig(configFromEnv({ GRAFFITICODE_API_URL: api } as unknown as NodeJS.ProcessEnv));
+  try {
+    seen.length = 0;
+    const query = new URLSearchParams({ lang: "0180", id: "task-1", access_token: "user-token", origin: APP });
+    const open = await formGET(new NextRequest(`${APP}/api/view/form?${query}`));
+    assert.equal(open.status, 302);
+    const target = new URL(open.headers.get("location") ?? "");
+    assert.equal(`${target.origin}${target.pathname}`, `${api}/form`);
+    assert.deepEqual(Object.fromEntries(target.searchParams), Object.fromEntries(query));
+    assert.equal(seen.length, 0);
+  } finally {
+    setCoreConfig(configFromEnv({ GRAFFITICODE_API_URL: api, GC_API_ATTESTATION: "on" } as unknown as NodeJS.ProcessEnv));
+    resetApiIdentityCache();
+  }
+});

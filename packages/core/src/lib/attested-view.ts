@@ -33,6 +33,18 @@
 // through, which the api tells Policy (and, through the I3p preview context,
 // L0176's system session). Only the api's own /data is ever rewritten, and
 // only the api's /form, /data and /compile are fetched.
+//
+// Attestation off (GC_API_ATTESTATION unset, coreConfig().apiIdentity): the
+// form relay is not a relay. It redirects the browser to the api's own /form
+// with the same query, so the language's form gets the api's /data as its
+// `url`, unrewritten, exactly as before the relay: the View loads, recompiles
+// and signs from the browser at the api, and an older View (l0000-view 0.6.0,
+// which reads `generation` and `generations` only from a `url` whose path is
+// /data) keeps the item's compile store and immutability. The decision is
+// the server's, made per request; browser code always opens
+// /api/view/form. The data, compile and sign relays are reached only through
+// a rewritten `url` or an attested View; called while off they pass the
+// request on with no identity, which is what the browser at the api would do.
 import { coreConfig } from "../config.js";
 import { withApiIdentity } from "./api-identity.js";
 
@@ -40,6 +52,10 @@ export const ATTESTED_VIEW_FORM_PATH = "/api/view/form";
 export const ATTESTED_VIEW_DATA_PATH = "/api/view/data";
 export const ATTESTED_VIEW_COMPILE_PATH = "/api/view/compile";
 export const ATTESTED_VIEW_SIGN_PATH = "/api/view/sign";
+
+// Whether this server's previews open through its attesting relay: only when
+// it attests itself to the api (GC_API_ATTESTATION=on). Read per request.
+export const attestedViewsEnabled = (): boolean => coreConfig().apiIdentity.enabled;
 
 // The api's own cap on POST /preview/sign (routes/preview.js
 // PREVIEW_SIGN_LIMIT_BYTES): nothing larger could be signed.
@@ -114,6 +130,10 @@ export async function attestedFormRedirect({ query, consoleUrl, authorization }:
   const params = pick(query, FORM_PARAMS);
   if (!params) return refusal(400, "repeated parameter");
   if (!params.get("id")) return refusal(400, "a view needs an id");
+  if (!attestedViewsEnabled()) {
+    // Off: the api's own /form, as the browser opened it before the relay.
+    return { status: 302, headers: { Location: `${coreConfig().apiUrl}/form?${params.toString()}`, "Cache-Control": "no-store" }, body: "" };
+  }
   const res = await fetch(`${coreConfig().apiUrl}/form?${params.toString()}`, {
     headers: await withApiIdentity(authorization ? { Authorization: authorization } : {}),
     redirect: "manual",

@@ -8,6 +8,12 @@
 // recompile after an edit. Through the relay, the View (l0000-view >= 0.6.2)
 // loads and recompiles through the console, attested as Graffiticode's.
 //
+// Whether it attests is the server's decision, per request: with
+// GC_API_ATTESTATION off the relay redirects straight to the api's own /form
+// with this same query, and the View loads, recompiles and signs at the api
+// as before the relay, with the api's own data URL (generation and
+// generations included). The browser needs no flag.
+//
 // Browser code: it names the relay's path itself rather than import core's
 // server module (form-url.test.ts checks the two agree).
 export const ATTESTED_VIEW_FORM_PATH = "/api/view/form";

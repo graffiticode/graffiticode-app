@@ -100,6 +100,33 @@ test("strict: through the relay, the same view renders, attested at every hop, w
   assert.equal(seen[1].authorization, "user-token");
 });
 
+test("attestation off: the form relay is no relay: the api's own /form, same query, nothing fetched", async () => {
+  config({});
+  const form = await attestedFormRedirect({ query: { ...view, ignored: "x" }, consoleUrl: CONSOLE });
+  assert.equal(form.status, 302);
+  assert.equal(form.headers["Cache-Control"], "no-store");
+  const target = new URL(form.headers.Location);
+  assert.equal(`${target.origin}${target.pathname}`, `${api}/form`);
+  assert.deepEqual(Object.fromEntries(target.searchParams), { id: "task-1", lang: "0176", connection: "conn-1", origin: CONSOLE, access_token: "user-token" });
+  assert.equal(seen.length, 0);
+  // Still refuses what it refused.
+  assert.equal((await attestedFormRedirect({ query: { lang: "0176" }, consoleUrl: CONSOLE })).status, 400);
+  assert.equal((await attestedFormRedirect({ query: { id: ["a", "b"] }, consoleUrl: CONSOLE })).status, 400);
+});
+
+test("attestation off: the browser's form is the api's, its data URL unrewritten, generations kept", async () => {
+  config({});
+  redirectData = host => `http://${host}/data?${new URLSearchParams({ id: "task-1", access_token: "user-token", generation: "l0158-cutover-1", generations: "@L0158=l0158-cutover-1" })}`;
+  const form = await attestedFormRedirect({ query: { id: "task-1", lang: "0158", access_token: "user-token", origin: CONSOLE }, consoleUrl: CONSOLE });
+  // The browser follows it to the api.
+  const page = await fetch(form.headers.Location, { redirect: "manual" });
+  const data = dataUrlOf(page.headers.get("location") ?? "");
+  assert.equal(`${data.origin}${data.pathname}`, `${api}/data`);
+  assert.equal(data.searchParams.get("generation"), "l0158-cutover-1");
+  assert.equal(data.searchParams.get("generations"), "@L0158=l0158-cutover-1");
+  assert.deepEqual(seen.map(s => [s.path, s.identity]), [["/form", undefined]]);
+});
+
 test("attestation off: the relay sends no identity, and strict still refuses the read", async () => {
   config({});
   const answer = await attestedData({ query: { id: "task-1", connection: "conn-1", access_token: "user-token" } });

@@ -6,7 +6,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 // lib/attested-view.ts): a preview opens through this app, so the View's
 // loads and recompiles reach the api with the app's identity (I4), as a
 // strict api (I6) requires for anything Policy decides, system-signed L0176
-// previews included. No service token reaches the browser.
+// previews included. No service token reaches the browser. With
+// GC_API_ATTESTATION off the relay redirects to the api's own /form with the
+// same query (the server decides, per request), as this opened before it.
 export const ATTESTED_VIEW_FORM_PATH = "/api/view/form";
 
 export function buildSrc(taskId: string, lang: string | null, accessToken: string | null, origin: string) {
