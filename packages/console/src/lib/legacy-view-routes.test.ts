@@ -9,6 +9,8 @@
 // open through the console's attesting relay, as every console preview does
 // (FormIFrame, lib/form-url.ts), so the View and the L0176 Form load,
 // recompile and sign through the console (tested in attested-view-routes).
+// Only while the console attests itself: with GC_API_ATTESTATION off they
+// redirect to the api as they did before (the last tests here).
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, type Server, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -45,6 +47,8 @@ const nextAdapter = (handler: (req: any, res: any) => Promise<void>, id: string)
     status(code: number) { raw.statusCode = code; return res; },
     send(body: string) { raw.end(body); return res; },
     json(body: unknown) { raw.setHeader('Content-Type', 'application/json'); raw.end(JSON.stringify(body)); return res; },
+    // Next's res.redirect: 307 unless a status is given.
+    redirect(a: number | string, b?: string) { raw.statusCode = typeof a === 'number' ? a : 307; raw.setHeader('Location', typeof a === 'number' ? b ?? '' : a); raw.end(); return res; },
   });
   handler(req, res).catch(() => { raw.statusCode = 500; raw.end(); });
 };
@@ -133,4 +137,46 @@ test('the legacy routes refuse other methods and a missing id, and pass nothing 
   seen.length = 0;
   await fetch(`${consoleUrl}/api/data/task-1?access_token=t&connection=c&refresh=1`);
   assert.deepEqual(seen[0].query, { id: 'task-1', access_token: 't' });
+});
+
+// GC_API_ATTESTATION off: the links are what they were before the relay.
+const attestation = (on: boolean) => {
+  setCoreConfig(configFromEnv({ GRAFFITICODE_API_URL: api, ...(on ? { GC_API_ATTESTATION: 'on' } : {}) } as unknown as NodeJS.ProcessEnv));
+  resetApiIdentityCache();
+};
+
+test('off: a legacy /api/form/<id> link redirects to the api\'s own /form, as before the relay', async () => {
+  attestation(false);
+  try {
+    seen.length = 0;
+    const res = await fetch(`${consoleUrl}/api/form/task-1?token=user-token`, { redirect: 'manual' });
+    assert.equal(res.status, 307);
+    assert.equal(res.headers.get('location'), `${api}/form?id=task-1&access_token=user-token`);
+    assert.equal(seen.length, 0, 'the console fetches nothing');
+    // The browser follows it: the language's form gets the api's own /data,
+    // its generations unrewritten.
+    const page = new URL((await fetch(res.headers.get('location') ?? '', { redirect: 'manual' })).headers.get('location') ?? '');
+    const data = new URL(page.searchParams.get('url') ?? '');
+    assert.equal(`${data.origin}${data.pathname}`, `${api}/data`);
+    assert.equal(data.searchParams.get('generations'), '@L0176=rust-1');
+    assert.equal(seen[0].identity, undefined);
+    const bare = await fetch(`${consoleUrl}/api/form/task-1`, { redirect: 'manual' });
+    assert.equal(bare.headers.get('location'), `${api}/form?id=task-1`);
+  } finally {
+    attestation(true);
+  }
+});
+
+test('off: a legacy /api/data/<id> link redirects to the api\'s own /data, as before the relay', async () => {
+  attestation(false);
+  try {
+    seen.length = 0;
+    const res = await fetch(`${consoleUrl}/api/data/task-1?access_token=user-token`, { redirect: 'manual' });
+    assert.equal(res.status, 307);
+    assert.equal(res.headers.get('location'), `${api}/data?id=task-1&access_token=user-token`);
+    assert.equal(seen.length, 0, 'the console fetches nothing');
+    assert.equal((await fetch(`${consoleUrl}/api/data/task-1`, { redirect: 'manual' })).headers.get('location'), `${api}/data?id=task-1`);
+  } finally {
+    attestation(true);
+  }
 });

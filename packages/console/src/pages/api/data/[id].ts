@@ -6,7 +6,11 @@
 // It now reads the api's /data through this console's attestation, as the
 // View's data does (pages/api/view/data.ts, core lib/attested-view.ts): only
 // the id and the caller's token pass, and the answer is never cached.
-import { attestedData, ATTESTED_VIEW_CORS } from "@graffiticode-app/core/lib/attested-view";
+//
+// Only while this console attests itself (GC_API_ATTESTATION=on). Off, it
+// redirects to the api's /data as it always did.
+import { getBaseUrlForApi } from "@graffiticode-app/core/lib/api";
+import { attestedData, attestedViewsEnabled, ATTESTED_VIEW_CORS } from "@graffiticode-app/core/lib/attested-view";
 import { isNonEmptyString } from "../../../utils";
 
 export default async function handler(req, res) {
@@ -27,6 +31,14 @@ export default async function handler(req, res) {
     return;
   }
   try {
+    if (!attestedViewsEnabled()) {
+      const qs = new URLSearchParams();
+      qs.set("id", id);
+      if (isNonEmptyString(access_token)) qs.set("access_token", access_token);
+      res.setHeader("Cache-Control", "no-store");
+      res.redirect(`${getBaseUrlForApi()}/data?${qs.toString()}`);
+      return;
+    }
     const answer = await attestedData({
       query: { id, ...(isNonEmptyString(access_token) ? { access_token } : {}) },
       authorization: typeof req.headers.authorization === "string" ? req.headers.authorization : undefined,
