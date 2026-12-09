@@ -141,3 +141,66 @@ test("a load running again keeps earlier accepted data, labeled as earlier", () 
   const view = viewOfSnapshot(feed(loadedA(), status("loading")));
   assert.deepEqual(view, { status: "v2", headline: "loading", accepted: { editSeq: 0, data: { a: 1 }, errors: [], earlier: true }, noAcceptedData: false, expiredAt: null });
 });
+
+// ---- frames: a new document in the same context ------------------------------
+// Seen in production (L0180 pilot, 2026-12-09): docking DevTools switched the
+// console to its stacked layout, which remounted the form iframe for the same
+// item. The new document loaded afresh (edit 0) and numbered its edits from 1,
+// but State kept the old document's "Edit #2 accepted" and ignored the new
+// document's failed edit #1.
+
+const frame = (s: SnapshotState, frameId: number) => reduceSnapshot(s, { type: "frame", contextKey: "k", frameId });
+const feedFrame = (s: SnapshotState, frameId: number, ...messages: unknown[]) =>
+  messages.reduce<SnapshotState>((st, message, i) => reduceSnapshot(st, { type: "message", contextKey: "k", message, receivedAt: i, frameId }), s);
+const LOADED = status("loaded", { editSeq: 0, data: { q: 1 }, errors: [] });
+
+const firstDocument = () =>
+  feedFrame(frame(verified(), 1), 1,
+    status("loading"), INITIAL, LOADED,
+    updated({ q: 1, response: ["B"] }, 1, "edit"), result("accepted", 1, { data: { q: 1, response: ["B"] } }),
+    updated({ q: 1, response: ["C"] }, 2, "edit"), result("accepted", 2, { data: { q: 1, response: ["C"] } }));
+
+test("a new document in the same context starts State afresh, keeping the verified origin", () => {
+  const before = viewOfSnapshot(firstDocument());
+  assert.equal(before.status === "v2" && before.headline, "accepted");
+  const remounted = frame(firstDocument(), 2);
+  assert.equal(remounted.origin.status, "verified");
+  assert.deepEqual(viewOfSnapshot(remounted), { status: "waiting", expiredAt: null });
+  const loaded = viewOfSnapshot(feedFrame(remounted, 2, status("loading"), INITIAL, LOADED));
+  assert.equal(loaded.status === "v2" && loaded.headline, "loaded");
+  assert.deepEqual(loaded.status === "v2" && loaded.accepted, { editSeq: 0, data: { q: 1 }, errors: [], earlier: false });
+});
+
+test("the new document's edits are numbered from 1 again, and its failure is shown", () => {
+  const s = feedFrame(frame(firstDocument(), 2), 2,
+    status("loading"), INITIAL, LOADED,
+    updated({ q: 1, response: ["A"] }, 1, "edit"), result("failed", 1, { reason: "Failed to fetch" }));
+  const view = viewOfSnapshot(s);
+  assert.equal(view.status === "v2" && view.headline, "rejected");
+  assert.equal(view.status === "v2" && view.reason, "Failed to fetch");
+  assert.deepEqual(view.status === "v2" && view.edit, { label: "rejected", editSeq: 1, data: { q: 1, response: ["A"] } });
+  assert.deepEqual(view.status === "v2" && view.accepted, { editSeq: 0, data: { q: 1 }, errors: [], earlier: true });
+});
+
+test("a message from an older document is dropped after a newer one is announced", () => {
+  const s = frame(firstDocument(), 2);
+  const late = feedFrame(s, 1, result("accepted", 3, { data: { q: 1, response: ["A"] } }), updated({ stale: true }, 3, "edit"));
+  assert.deepEqual(late, s);
+  // An older announcement never displaces a newer document either.
+  assert.deepEqual(frame(s, 1), s);
+  assert.deepEqual(frame(s, 2), s);
+});
+
+test("a message from a newer document starts it even when its announcement was missed", () => {
+  const s = feedFrame(firstDocument(), 3, status("loading"), INITIAL, LOADED);
+  assert.equal(s.frameId, 3);
+  const view = viewOfSnapshot(s);
+  assert.equal(view.status === "v2" && view.headline, "loaded");
+});
+
+test("messages without a frame keep the earlier behavior", () => {
+  const s = feed(verified(), status("loading"), LOADED, updated({ q: 2 }, 1, "edit"), result("accepted", 1, { data: { q: 2 } }));
+  assert.equal(s.frameId, null);
+  const view = viewOfSnapshot(s);
+  assert.equal(view.status === "v2" && view.headline, "accepted");
+});

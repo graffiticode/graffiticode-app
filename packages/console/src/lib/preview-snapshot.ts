@@ -23,6 +23,16 @@
 // mounts a new iframe (gallery keys the form by the context), so a message
 // from the old document fails the source check, and a late event for an old
 // context is discarded here by its key.
+//
+// Frames. Within one context the form's DOCUMENT can still be replaced: the
+// iframe remounts when the console's layout changes, and a reload navigates
+// the same element. Each document numbers its edits from 1 again and loads
+// afresh, so what an earlier document reported must not be read as this
+// one's: its accepted edit #2 would hide this document's load and every edit
+// up to #2. The form host gives each document a frame id, increasing within
+// the page, when the iframe mounts and when the document reports `onload`
+// (the first message a View posts). A newer frame starts the snapshot afresh,
+// keeping the verified origin; a message from an older frame is dropped.
 
 export type PreviewContext = {
   itemId: string;
@@ -56,6 +66,8 @@ export type SnapshotState = {
   expiredAt: string | null;
   // Set from the first `v: 2` message in this context; null for a v1 form.
   v2: V2State | null;
+  // The form document this snapshot describes; null before any is announced.
+  frameId: number | null;
 };
 
 // A diagnostic as a form reports it. Only `message` is required.
@@ -84,12 +96,22 @@ export const initialSnapshot = (contextKey: string): SnapshotState => ({
   reported: null,
   expiredAt: null,
   v2: null,
+  frameId: null,
 });
 
 export type SnapshotEvent =
   | { type: "context"; contextKey: string }
   | { type: "origin"; contextKey: string; origin: FormOrigin }
-  | { type: "message"; contextKey: string; message: unknown; receivedAt: number };
+  | { type: "frame"; contextKey: string; frameId: number }
+  | { type: "message"; contextKey: string; message: unknown; receivedAt: number; frameId?: number };
+
+// A newer document in the same context: nothing it reports continues what the
+// previous one reported, so start again, keeping only the verified origin.
+const startFrame = (state: SnapshotState, frameId: number): SnapshotState => ({
+  ...initialSnapshot(state.contextKey),
+  origin: state.origin,
+  frameId,
+});
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -161,6 +183,17 @@ export function reduceSnapshot(state: SnapshotState, event: SnapshotEvent): Snap
   if (event.contextKey !== state.contextKey) return state;
   if (event.type === "origin") {
     return { ...state, origin: event.origin };
+  }
+  if (event.type === "frame") {
+    return state.frameId !== null && event.frameId <= state.frameId ? state : startFrame(state, event.frameId);
+  }
+  // A message from an older document is dropped; one from a newer document
+  // whose announcement was missed starts that document's snapshot.
+  if (typeof event.frameId === "number" && state.frameId !== null && event.frameId !== state.frameId) {
+    if (event.frameId < state.frameId) return state;
+    state = startFrame(state, event.frameId);
+  } else if (typeof event.frameId === "number" && state.frameId === null) {
+    state = { ...state, frameId: event.frameId };
   }
   // Messages count only once the origin they were checked against is known.
   if (state.origin.status !== "verified") return state;
