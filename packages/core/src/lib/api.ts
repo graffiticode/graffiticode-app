@@ -1,10 +1,14 @@
 import bent from "bent";
 import { coreConfig } from "../config.js";
+import { withApiIdentity } from "./api-identity.js";
 
 // Built on use from the configured api URL, so importing this module has no
-// side effect (Phase 1e).
-const getApiString = (...args: any[]) => (bent(coreConfig().apiUrl, "GET", "string") as any)(...args);
-const getApiJSON = (...args: any[]) => (bent(coreConfig().apiUrl, "GET", "json") as any)(...args);
+// side effect (Phase 1e). Each request carries this server's attestation
+// (api-identity.ts; none in a browser).
+const getApiString = async (path: string, body: any = null, headers?: Record<string, string>) =>
+  (bent(coreConfig().apiUrl, "GET", "string") as any)(path, body, await withApiIdentity(headers));
+const getApiJSON = async (path: string, body: any = null, headers?: Record<string, string>) =>
+  (bent(coreConfig().apiUrl, "GET", "json") as any)(path, body, await withApiIdentity(headers));
 
 export const getBaseUrlForApi = () => coreConfig().apiUrl;
 
@@ -272,10 +276,10 @@ export const postApiCompile = async ({ accessToken, id, data, connectionId = nul
     //   "id=" + id,
     //   "data=" + JSON.stringify(data, null, 2)
     // );
-    const headers = {
+    const headers = await withApiIdentity({
       authorization: accessToken,
       "x-graffiticode-storage-type": "persistent",
-    };
+    });
     const post = bent(coreConfig().apiUrl, "POST", "json", headers);
     const body = connectionId ? { id, data, connectionId, ...(idempotencyKey ? { idempotencyKey } : {}) } : { id, data };
     const resp = await post('/compile', body);
@@ -319,7 +323,8 @@ const commandFetch = async (path: string, init: RequestInit, signal?: AbortSigna
   const aborted = abortOf(signal);
   let res: Response | typeof NO_ANSWER;
   try {
-    res = await Promise.race([fetch(`${coreConfig().apiUrl}${path}`, { ...init, signal }), aborted]);
+    const headers = await withApiIdentity(init.headers as Record<string, string> | undefined);
+    res = await Promise.race([fetch(`${coreConfig().apiUrl}${path}`, { ...init, headers, signal }), aborted]);
   } catch {
     return NO_ANSWER;
   }

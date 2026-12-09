@@ -10,6 +10,7 @@ import { coreBackendEnabled, coreHandles, coreExecute } from "./core-backend.js"
 import { installationHosts } from "@graffiticode-app/core/profile/runtime";
 import { publicErrorOf, StructuredToolError } from "./structured-error.js";
 import { dataRequestErrorOf } from "@graffiticode-app/core/lib/task-api";
+import { withApiIdentity } from "@graffiticode-app/core/lib/api-identity";
 
 // Hosts are resolved at use time, after the installation profile is loaded
 // (core/src/profile/hosts.ts), so every surface agrees on where it lives.
@@ -1014,7 +1015,7 @@ export async function getTemplate(language: string): Promise<string | null> {
   const langId = language.replace(/^L/i, "");
   const startedAt = Date.now();
   try {
-    const response = await fetch(`${apiUrl()}/L${langId}/template.gc`);
+    const response = await fetch(`${apiUrl()}/L${langId}/template.gc`, { headers: await withApiIdentity() });
     recordUpstream(startedAt);
     if (!response.ok) return null;
     const text = await response.text();

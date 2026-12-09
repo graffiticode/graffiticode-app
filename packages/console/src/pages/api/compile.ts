@@ -6,6 +6,7 @@ import { getCredentialsForApiKey } from "@graffiticode-app/core/lib/api-credenti
 import { buildFreePlanDisabledError, freePlanEnabled, getFreePlanCredentials, isFreePlanRequest } from "@graffiticode-app/core/lib/free-plan-context";
 import { checkBurstLimit, BURST } from "@graffiticode-app/core/lib/free-plan-throttle";
 import { withInstallation } from "../../lib/with-installation";
+import { withApiIdentity } from "@graffiticode-app/core/lib/api-identity";
 
 async function handler(req: NextApiRequest, res: NextApiResponse) {
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -82,7 +83,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       authorization: downstreamAuth,
       "x-graffiticode-storage-type": "persistent",
     };
-    const post = bent(getBaseUrlForApi(), "POST", "json", headers);
+    const post = bent(getBaseUrlForApi(), "POST", "json", await withApiIdentity(headers));
     const resp = await post("/compile", req.body);
     res.status(200).json(resp);
   } catch (err: any) {

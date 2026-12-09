@@ -113,6 +113,7 @@ function staleWhileRevalidate<T>(
 
 import { isLangOverridden } from "./api.js";
 import { coreConfig } from "../config.js";
+import { withApiIdentity } from "./api-identity.js";
 
 const apiUrl = () => coreConfig().apiUrl;
 
@@ -138,7 +139,10 @@ async function fetchText(url: string, accessToken?: string): Promise<string | nu
     // could not fetch, 48 minutes after that line was removed. The in-memory caches here keep
     // origin load low.
     const busted = `${url}${url.includes("?") ? "&" : "?"}_cb=${Date.now()}`;
-    const res = await fetch(busted, accessToken ? { headers: { Authorization: accessToken } } : undefined);
+    const auth = accessToken ? { Authorization: accessToken } : undefined;
+    // The attestation goes only to the api, never to a LANGUAGE_SERVER_BASE_URL override.
+    const headers = url.startsWith(`${apiUrl()}/`) ? await withApiIdentity(auth) : auth;
+    const res = await fetch(busted, headers ? { headers } : undefined);
     if (!res.ok) return null;
     return await res.text();
   } catch {
