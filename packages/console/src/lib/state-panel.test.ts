@@ -121,6 +121,80 @@ test("a new context mounts a new iframe, and the old document's messages are rej
   await unmount();
 });
 
+// ---- a new document in the same context ---------------------------------------
+
+test("a remount or a reload of the form starts a new frame; the old document's messages carry the old one", async () => {
+  const frames: number[] = [];
+  const seen: [string, number | undefined][] = [];
+  const inspection = {
+    contextKey: "k", origin: { status: "verified", origin: FORM_ORIGIN },
+    onMessage: (_k: string, m: any, frameId?: number) => seen.push([m.type, frameId]),
+    onFrame: (_k: string, frameId: number) => frames.push(frameId),
+  };
+  const props = { accessToken: "t", lang: "0180", id: "task-1", setData: () => {}, onFocus: () => {}, inspection };
+  // The same context in a different place in the tree, as the console's
+  // stacked layout puts it: React mounts a new element.
+  const { container, render, unmount } = await mount(h("section", null, h(FormIFrame, props)));
+  assert.equal(frames.length, 1);
+  const first = iframeOf(container)!.contentWindow;
+  await post(first, FORM_ORIGIN, { type: "onload", data: {} });
+  await post(first, FORM_ORIGIN, { type: "view-status", v: 2, phase: "loading" });
+  assert.equal(frames.length, 2);
+  assert.deepEqual(seen, [["view-status", frames[1]]]);
+  await render(h("article", null, h(FormIFrame, props)));
+  assert.equal(frames.length, 3);
+  assert.ok(frames[2] > frames[1]);
+  const second = iframeOf(container)!.contentWindow;
+  await post(second, FORM_ORIGIN, { type: "view-status", v: 2, phase: "loading" });
+  // The old element's window no longer reaches the inspector at all.
+  await post(first, FORM_ORIGIN, { type: "update-result", v: 2, outcome: "accepted", editSeq: 2, data: {} });
+  assert.deepEqual(seen.slice(1), [["view-status", frames[2]]]);
+  // A reload inside the same element: its document reports onload again.
+  await post(second, FORM_ORIGIN, { type: "onload", data: {} });
+  assert.equal(frames.length, 4);
+  await unmount();
+});
+
+function RemountingPreview({ layout }: { layout: "wide" | "stacked" }) {
+  const contextKey = previewContextKey(ctx);
+  const { snapshot, inspection } = usePreviewSnapshot(contextKey);
+  const form = h(VerifiedFormFrame, {
+    key: contextKey,
+    apiHost: CONFIG.hosts.api, accessToken: "t", tokenSettled: true, uid: "u1", lang: ctx.lang, id: ctx.taskId, connectionId: null, inspection,
+    fetchOrigin: async () => FORM_ORIGIN,
+    children: (origin: any) => h(FormIFrame, { accessToken: "t", lang: ctx.lang, id: ctx.taskId, setData: () => {}, onFocus: () => {}, inspection: { contextKey, origin, onMessage: inspection.onMessage, onFrame: inspection.onFrame } }),
+  });
+  // Same context, different parent: the layout change that remounts the form.
+  return h("div", null, layout === "wide" ? h("section", null, form) : h("article", null, form), h(StatePanel, { snapshot, writeText: async () => {} }));
+}
+
+test("State follows the remounted form: a fresh load, then its own edit #1", async () => {
+  const { container, render, unmount } = await mount(h(RemountingPreview, { layout: "wide" }));
+  await act(async () => { await wait(0); });
+  const v2 = (m: object) => ({ v: 2, ...m });
+  let win = iframeOf(container)!.contentWindow;
+  await post(win, FORM_ORIGIN, { type: "onload", data: {} });
+  await post(win, FORM_ORIGIN, v2({ type: "view-status", phase: "loaded", editSeq: 0, data: { q: 1 }, errors: [] }));
+  await post(win, FORM_ORIGIN, v2({ type: "data-updated", data: { q: 1, response: ["C"] }, editSeq: 2, source: "edit", phase: "loaded" }));
+  await post(win, FORM_ORIGIN, v2({ type: "update-result", outcome: "accepted", editSeq: 2, data: { q: 1, response: ["C"] }, errors: [] }));
+  assert.match(container.textContent ?? "", new RegExp(STATE_V2_TEXT.accepted(2)));
+
+  await render(h(RemountingPreview, { layout: "stacked" }));
+  await act(async () => { await wait(0); });
+  assert.doesNotMatch(container.textContent ?? "", new RegExp(STATE_V2_TEXT.accepted(2)));
+  win = iframeOf(container)!.contentWindow;
+  await post(win, FORM_ORIGIN, { type: "onload", data: {} });
+  await post(win, FORM_ORIGIN, v2({ type: "view-status", phase: "loaded", editSeq: 0, data: { q: 1 }, errors: [] }));
+  assert.match(container.textContent ?? "", new RegExp(STATE_V2_TEXT.loaded));
+  await post(win, FORM_ORIGIN, v2({ type: "data-updated", data: { q: 1, response: ["A"] }, editSeq: 1, source: "edit", phase: "loaded" }));
+  await post(win, FORM_ORIGIN, v2({ type: "update-result", outcome: "failed", editSeq: 1, reason: "Failed to fetch" }));
+  const text = container.textContent ?? "";
+  assert.match(text, new RegExp(STATE_V2_TEXT.rejectedHeadline(1)));
+  assert.match(text, /Failed to fetch/);
+  assert.match(text, new RegExp(STATE_V2_TEXT.lastAcceptedEarlier.replace(/[()]/g, "\\$&")));
+  await unmount();
+});
+
 // ---- origin resolution before mount ------------------------------------------
 
 function Preview({ fetchOrigin, tab = "Form", context = ctx }: any) {
