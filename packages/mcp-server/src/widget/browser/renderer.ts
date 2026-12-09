@@ -71,6 +71,9 @@ const EMPTY_MOUNT_GRACE_MS = 1_500;
  */
 const FRAME_READY_DEADLINE_MS = 20_000;
 
+/** How many activities one framed page may have signed (its Form signs once per mount, and again when stale). */
+const MAX_FRAME_SIGNS = 16;
+
 /** A framed page's height. Its View reports none, so it scrolls inside this. */
 const FRAME_HEIGHT_PX = 600;
 
@@ -388,6 +391,7 @@ export function startRenderer(host: HostAdapter): void {
     };
     const fallBack = (stage: "frameerror" | "frametimeout", why: string) => {
       stop();
+      window.removeEventListener("message", onSign);
       cancelFrame = null;
       console.warn(`[widget] ${why} — keeping the card`);
       diag(stage, why);
@@ -418,7 +422,41 @@ export function startRenderer(host: HostAdapter): void {
         fallBack("frameerror", `${lang} framed preview failed: ${String(msg.reason ?? "unknown")}`);
       }
     }
+    // The framed page's signing (installation boundary I6). When its Form must
+    // sign an activity it resolved (a dynamic row, an unsigned one, a stale
+    // request), the page holds no credential and a strict api won't system-sign
+    // a browser's request, so it asks this widget: `preview-sign { nonce,
+    // activity }`, from exactly this frame and origin. The widget can fetch
+    // nothing (connectDomains is empty), so it calls the app-only
+    // `sign_preview` tool through the host's bridge; the server signs it with
+    // its own identity, statelessly, and the answer goes back to this frame
+    // alone as `preview-signed { nonce, result: { status, body } }`. It stays
+    // open after `preview-ready` (a stale request is signed again later) and
+    // closes with the frame. A bounded number of signings per frame.
+    let signs = 0;
+    function onSign(event: MessageEvent): void {
+      if (!frame.isConnected) {
+        window.removeEventListener("message", onSign);
+        return;
+      }
+      if (event.origin !== origin || event.source !== frame.contentWindow) return;
+      const msg = event.data;
+      if (!isRecord(msg) || msg.type !== "preview-sign") return;
+      const nonce = msg.nonce;
+      if (typeof nonce !== "string" || nonce.length === 0 || nonce.length > 64) return;
+      const reply = (result: { status: number; body: unknown }) =>
+        frame.contentWindow?.postMessage({ type: "preview-signed", nonce, result }, origin);
+      const activity = msg.activity;
+      if (!isRecord(activity) || !host.callTool || ++signs > MAX_FRAME_SIGNS) {
+        reply({ status: 0, body: null });
+        return;
+      }
+      host.callTool("sign_preview", { activity: { type: activity.type, data: activity.data } })
+        .then((sc) => reply({ status: typeof sc?.status === "number" ? sc.status : 0, body: sc?.body ?? null }))
+        .catch(() => reply({ status: 0, body: null }));
+    }
     window.addEventListener("message", onMessage);
+    window.addEventListener("message", onSign);
     const timer = setTimeout(
       () => fallBack("frametimeout", `${lang} framed preview did not report ready within ${FRAME_READY_DEADLINE_MS}ms`),
       FRAME_READY_DEADLINE_MS,

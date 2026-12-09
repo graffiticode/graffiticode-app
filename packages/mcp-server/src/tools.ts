@@ -25,6 +25,7 @@ import { coreBackendEnabled, coreCreateItem, coreListItemVersions, coreRestoreIt
 import { InvalidInputError } from "@graffiticode-app/core/errors";
 import { contentToMarkdown, describeItem, normalizeLang } from "./item-content.js";
 import { widgetResourceUris, framedLanguage } from "./widget/index.js";
+import { attestedSign } from "@graffiticode-app/core/lib/attested-view";
 
 // --- Help Entry Structure (matches console HelpPanel) ---
 
@@ -539,6 +540,49 @@ Use get_item only when the caller explicitly needs raw src/data for programmatic
   _meta: { "openai/resultCanProduceWidget": true },
 } as const;
 
+/**
+ * App-only: signs an L0176 activity for the widget's framed preview (I6).
+ *
+ * The framed L0176 page (`/form?source=parent`) holds no credential and the
+ * widget can fetch nothing (its CSP's connectDomains is empty), so when the
+ * page's Form must sign an activity it resolved (a dynamic row, an unsigned
+ * one, a stale request) it asks the widget, and the widget calls this tool
+ * through the host's bridge (`window.openai.callTool`, or the MCP Apps
+ * `tools/call`). This server then signs it as the core relay does
+ * (`attestedSign`): the api's stateless `POST /preview/sign`, with this
+ * server's identity (X-Caller-Identity), so a strict api signs it under the
+ * system session for Graffiticode. Stateless: nothing is stored or looked up;
+ * the only input is the activity.
+ *
+ * Never shown to the model (`ui.visibility: ["app"]`, `openai/visibility:
+ * "private"`), and listed only to clients that mount the widget.
+ */
+export const signPreviewTool = {
+  name: "sign_preview",
+  description: "Used by the item widget to sign an assessment preview it is showing. Not for direct use.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      activity: {
+        type: "object",
+        description: "The activity to sign: { type, data }.",
+      },
+    },
+    required: ["activity"],
+  },
+  annotations: {
+    title: "Sign Preview",
+    readOnlyHint: true,
+    destructiveHint: false,
+    openWorldHint: false,
+  },
+  _meta: {
+    ui: { visibility: ["app"] },
+    "openai/widgetAccessible": true,
+    "openai/visibility": "private",
+  },
+} as const;
+
 export const getSpecTool = {
   name: "get_spec",
   description: `Get a precise, platform-neutral English specification of an existing item's content.
@@ -723,6 +767,11 @@ export const tools = [
   listLanguagesTool,
   getLanguageInfoTool,
 ].map((t) => withSecuritySchemes(t as Record<string, unknown>)) as unknown as Tool[];
+
+// Tools only the widget calls: advertised, with their app-only visibility, to
+// clients that mount the widget, and to nobody else. Not in `tools` (the
+// public item tools every client is offered, SURFACE_FAMILIES.items).
+export const appOnlyTools = [signPreviewTool].map((t) => withSecuritySchemes(t as Record<string, unknown>)) as unknown as Tool[];
 
 /**
  * Whether to serve the native MCP Apps widget to this client.
@@ -927,7 +976,9 @@ function withProfileCopy(t: Tool): Tool {
 export function toolsForClient(clientName?: string, declaresUiExtension?: boolean): Tool[] {
   const route = widgetRouteFor(clientName, declaresUiExtension);
   const uiUri = widgetResourceUris().mcp;
-  return tools.map(withProfileCopy).map((t) => {
+  // The widget's own tools, only where a widget mounts (app-only, never the model's).
+  const appTools = route === "none" ? [] : appOnlyTools;
+  return [...tools.map(withProfileCopy).map((t) => {
     const rec = t as Record<string, unknown>;
     const meta = (rec._meta as Record<string, unknown>) ?? {};
     // Not widget-bearing (no openai marker): leave untouched — keeps securitySchemes.
@@ -963,7 +1014,7 @@ export function toolsForClient(clientName?: string, declaresUiExtension?: boolea
       ui["openai/toolInvocation/invoked"] = `Opened in ${installationBrand().name}`;
     }
     return { ...rec, _meta: ui } as unknown as Tool;
-  });
+  }), ...appTools];
 }
 
 // --- Tool Handlers ---
@@ -2324,6 +2375,34 @@ export function missingRequiredArgs(toolName: string, args: Record<string, unkno
   });
 }
 
+// sign_preview (app-only, see signPreviewTool). Answers what the api answered,
+// as the frame's Form reads it (l0176-view sign.ts): `{ status, body }`, the
+// api's HTTP status and its JSON body ({ request } signed, { signing } not, or
+// an error). A signed-in user's Firebase token goes along as Authorization,
+// which the api never forwards to L0176 but keys its per-client signing limit
+// on; a free-plan or api-key caller sends none.
+export async function handleSignPreview(ctx: ToolContext, args: { activity?: unknown }): Promise<Record<string, unknown>> {
+  const activity = args?.activity;
+  if (!activity || typeof activity !== "object" || Array.isArray(activity)) {
+    throw new InvalidInputError("activity must be an object");
+  }
+  const { type, data } = activity as { type?: unknown; data?: unknown };
+  const authorization = ctx.auth.type === "firebase" && ctx.auth.source === "oauth" ? ctx.auth.token : undefined;
+  const answer = await attestedSign({
+    rawBody: JSON.stringify({ activity: { type, data } }),
+    contentType: "application/json",
+    authorization,
+  });
+  let body: unknown = null;
+  try {
+    body = answer.body ? JSON.parse(answer.body) : null;
+  } catch {
+    body = null;
+  }
+  // `summary` keeps the signed request out of the text block.
+  return { status: answer.status, body, summary: "Preview signing result for the item widget." };
+}
+
 // Tool handler router
 export async function handleToolCall(
   ctx: ToolContext,
@@ -2349,6 +2428,8 @@ export async function handleToolCall(
       return handleListLanguages(ctx, args as { domain?: string; search?: string });
     case "get_language_info":
       return handleGetLanguageInfo(ctx, args as { language: string });
+    case "sign_preview":
+      return handleSignPreview(ctx, args as { activity?: unknown });
     default:
       throw new Error(`Unknown tool: ${toolName}`);
   }

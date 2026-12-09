@@ -75,22 +75,6 @@ function getId({ taskId, dataId }) {
   return taskId + (dataId && `+${dataId}` || "");
 }
 
-const useTaskIdFormUrl = ({ lang, id }) => {
-  const { user } = useGraffiticodeAuth();
-  const { data: src } = useSWR({ lang, user, id }, async ({ lang, user, id }) => {
-    if (!id) {
-      return "";
-    }
-    const token = await user.getToken();
-    const params = new URLSearchParams();
-    if (token) {
-      params.set("token", token);
-    }
-    return `/api/form/${id}?${params.toString()}`;
-  });
-  return src;
-};
-
 export default function Gallery({ lang, mark, setMark, hideItemsNav = false, itemId: initialItemId = null, client, setClient, sort = DEFAULT_SORT, setSort, dateFilter = DEFAULT_DATE_FILTER, setDateFilter, setLanguage }: { lang: any; mark: any; setMark?: (m: any) => void; hideItemsNav?: boolean; itemId?: string | null; client?: ClientOption; setClient?: (c: ClientOption) => void; sort?: Sort; setSort?: (s: Sort) => void; dateFilter?: DateFilter; setDateFilter?: (d: DateFilter) => void; setLanguage?: (lang: any) => void }) {
   const { findLanguageByNumber } = useCatalog();
   const brandName = usePublicConfig().brand.name;

@@ -388,9 +388,9 @@
             }
           ],
           "ui": {
-            "resourceUri": "ui://graffiticode/widget-mcp.1f38d084.html"
+            "resourceUri": "ui://graffiticode/widget-mcp.56bb6a6d.html"
           },
-          "ui/resourceUri": "ui://graffiticode/widget-mcp.1f38d084.html"
+          "ui/resourceUri": "ui://graffiticode/widget-mcp.56bb6a6d.html"
         },
         "securitySchemes": [
           {
@@ -877,12 +877,65 @@
             }
           ]
         }
+      },
+      {
+        "name": "sign_preview",
+        "description": "Used by the item widget to sign an assessment preview it is showing. Not for direct use.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "activity": {
+              "type": "object",
+              "description": "The activity to sign: { type, data }."
+            }
+          },
+          "required": [
+            "activity"
+          ]
+        },
+        "annotations": {
+          "title": "Sign Preview",
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "openWorldHint": false
+        },
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          },
+          "openai/widgetAccessible": true,
+          "openai/visibility": "private",
+          "securitySchemes": [
+            {
+              "type": "noauth"
+            },
+            {
+              "type": "oauth2",
+              "scopes": [
+                "graffiticode"
+              ]
+            }
+          ]
+        },
+        "securitySchemes": [
+          {
+            "type": "noauth"
+          },
+          {
+            "type": "oauth2",
+            "scopes": [
+              "graffiticode"
+            ]
+          }
+        ]
       }
     ]
   },
   "resources/list claude-ai": [
     {
-      "uri": "ui://graffiticode/widget-mcp.1f38d084.html",
+      "uri": "ui://graffiticode/widget-mcp.56bb6a6d.html",
       "name": "Graffiticode Form Widget",
       "mimeType": "text/html;profile=mcp-app",
       "description": "Interactive item widget for MCP Apps hosts such as Claude",
@@ -1263,10 +1316,10 @@
             }
           ],
           "ui": {
-            "resourceUri": "ui://graffiticode/widget-mcp.1f38d084.html"
+            "resourceUri": "ui://graffiticode/widget-mcp.56bb6a6d.html"
           },
-          "ui/resourceUri": "ui://graffiticode/widget-mcp.1f38d084.html",
-          "openai/outputTemplate": "ui://graffiticode/widget-mcp.1f38d084.html",
+          "ui/resourceUri": "ui://graffiticode/widget-mcp.56bb6a6d.html",
+          "openai/outputTemplate": "ui://graffiticode/widget-mcp.56bb6a6d.html",
           "openai/toolInvocation/invoking": "Working in Graffiticode…",
           "openai/toolInvocation/invoked": "Opened in Graffiticode"
         },
@@ -1755,12 +1808,65 @@
             }
           ]
         }
+      },
+      {
+        "name": "sign_preview",
+        "description": "Used by the item widget to sign an assessment preview it is showing. Not for direct use.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "activity": {
+              "type": "object",
+              "description": "The activity to sign: { type, data }."
+            }
+          },
+          "required": [
+            "activity"
+          ]
+        },
+        "annotations": {
+          "title": "Sign Preview",
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "openWorldHint": false
+        },
+        "_meta": {
+          "ui": {
+            "visibility": [
+              "app"
+            ]
+          },
+          "openai/widgetAccessible": true,
+          "openai/visibility": "private",
+          "securitySchemes": [
+            {
+              "type": "noauth"
+            },
+            {
+              "type": "oauth2",
+              "scopes": [
+                "graffiticode"
+              ]
+            }
+          ]
+        },
+        "securitySchemes": [
+          {
+            "type": "noauth"
+          },
+          {
+            "type": "oauth2",
+            "scopes": [
+              "graffiticode"
+            ]
+          }
+        ]
       }
     ]
   },
   "resources/list openai-mcp": [
     {
-      "uri": "ui://graffiticode/widget-mcp.1f38d084.html",
+      "uri": "ui://graffiticode/widget-mcp.56bb6a6d.html",
       "name": "Graffiticode Form Widget",
       "mimeType": "text/html;profile=mcp-app",
       "description": "Interactive item widget for MCP Apps hosts such as Claude",

@@ -27,6 +27,8 @@ const OPENAI_CLIENTS = ["ChatGPT", "openai-apps", "openai-mcp", "openai-mcp (Cod
 const UNKNOWN_CLIENTS = ["web-sandbox", "some-unknown-host", "gpt", undefined as unknown as string];
 const NON_CLAUDE_CLIENTS = [...OPENAI_CLIENTS, ...UNKNOWN_CLIENTS];
 const WIDGET_TOOLS = new Set(["render_item"]);
+// The widget's own tools, app-only (pinned by their own test).
+const APP_ONLY_TOOLS = new Set(["sign_preview"]);
 const expectedSchemes = JSON.parse(JSON.stringify(TOOL_SECURITY_SCHEMES));
 
 function metaOf(tool: ToolRecord): Record<string, unknown> {
@@ -87,6 +89,7 @@ test("OpenAI clients get outputTemplate pointing at the SAME resource Claude use
     // not depend on it.
     for (const tool of toolsForClient(client, false) as ToolRecord[]) {
       const meta = metaOf(tool);
+      if (APP_ONLY_TOOLS.has(tool.name)) continue; // pinned by their own test below
       if (!WIDGET_TOOLS.has(tool.name)) {
         assert.deepEqual(Object.keys(meta), ["securitySchemes"], `${client}/${tool.name}`);
         continue;
@@ -104,6 +107,7 @@ test("Claude receives the MCP App resource on widget-bearing tools, plus securit
   for (const tool of listed) {
     const meta = metaOf(tool);
     assert.deepEqual(meta.securitySchemes, expectedSchemes);
+    if (APP_ONLY_TOOLS.has(tool.name)) continue; // pinned by their own test below
     if (!WIDGET_TOOLS.has(tool.name)) {
       // non-widget tools: securitySchemes only, no ui
       assert.equal(meta.ui, undefined, `${tool.name} should have no widget`);
@@ -113,6 +117,25 @@ test("Claude receives the MCP App resource on widget-bearing tools, plus securit
     assert.match(ui.resourceUri ?? "", /^ui:\/\/graffiticode\/widget-mcp\.[a-f0-9]{8}\.html$/);
     assert.equal(meta["ui/resourceUri"], ui.resourceUri);
     assert.equal(meta["openai/resultCanProduceWidget"], undefined, "openai marker replaced by ui.resourceUri for Claude");
+  }
+});
+
+// I6: the widget's app-only tool (sign_preview, a framed L0176 preview's
+// signing). Only the app may call it, never the model, in both dialects; no
+// widget resource of its own; only where a widget mounts.
+test("the app-only sign_preview is offered only where a widget mounts, hidden from the model", () => {
+  for (const [client, ui] of [["claude-ai", true], ...OPENAI_CLIENTS.map(c => [c, false] as const)] as const) {
+    const tool = (toolsForClient(client, ui) as ToolRecord[]).find(t => t.name === "sign_preview");
+    assert.ok(tool, `${client} is offered sign_preview`);
+    const meta = metaOf(tool);
+    assert.deepEqual(meta.ui, { visibility: ["app"] }, `${client} ui.visibility`);
+    assert.equal(meta["openai/widgetAccessible"], true, `${client} widgetAccessible`);
+    assert.equal(meta["openai/visibility"], "private", `${client} hidden from the model`);
+    assert.equal(meta["openai/outputTemplate"], undefined, `${client} renders no widget of its own`);
+    assert.deepEqual(meta.securitySchemes, expectedSchemes);
+  }
+  for (const [client, ui] of [["some-editor", false], ["web-sandbox", true], ["claude-code", false]] as const) {
+    assert.ok(!(toolsForClient(client, ui) as ToolRecord[]).some(t => t.name === "sign_preview"), `${client} is not offered sign_preview`);
   }
 });
 
