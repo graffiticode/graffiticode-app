@@ -89,7 +89,7 @@ export default function FormView({ lang, id, setData, setNewTask, className, hei
         connectionId={connectionId}
         inspection={inspection}
       >
-        {(origin) => form({ contextKey: inspection.contextKey, origin, onMessage: inspection.onMessage })}
+        {(origin) => form({ contextKey: inspection.contextKey, origin, onMessage: inspection.onMessage, onFrame: inspection.onFrame })}
       </VerifiedFormFrame>
     </div>
   );

@@ -11,7 +11,9 @@ import { initialSnapshot, reduceSnapshot, type FormOrigin, type SnapshotEvent, t
 export type PreviewInspection = {
   contextKey: string;
   onOrigin: (contextKey: string, origin: FormOrigin) => void;
-  onMessage: (contextKey: string, message: unknown) => void;
+  onMessage: (contextKey: string, message: unknown, frameId?: number) => void;
+  // A new form document (an iframe mounted or reloaded) in this context.
+  onFrame: (contextKey: string, frameId: number) => void;
 };
 
 const reduceForContext = (state: SnapshotState, event: Exclude<SnapshotEvent, { type: "context" }>): SnapshotState =>
@@ -24,10 +26,13 @@ export function usePreviewSnapshot(contextKey: string): { snapshot: SnapshotStat
   const onOrigin = useCallback((key: string, origin: FormOrigin) => {
     if (key === currentKey.current) dispatch({ type: "origin", contextKey: key, origin });
   }, []);
-  const onMessage = useCallback((key: string, message: unknown) => {
-    if (key === currentKey.current) dispatch({ type: "message", contextKey: key, message, receivedAt: Date.now() });
+  const onMessage = useCallback((key: string, message: unknown, frameId?: number) => {
+    if (key === currentKey.current) dispatch({ type: "message", contextKey: key, message, receivedAt: Date.now(), frameId });
   }, []);
-  const inspection = useMemo(() => ({ contextKey, onOrigin, onMessage }), [contextKey, onOrigin, onMessage]);
+  const onFrame = useCallback((key: string, frameId: number) => {
+    if (key === currentKey.current) dispatch({ type: "frame", contextKey: key, frameId });
+  }, []);
+  const inspection = useMemo(() => ({ contextKey, onOrigin, onMessage, onFrame }), [contextKey, onOrigin, onMessage, onFrame]);
   // A context with no event yet shows its initial state, never the previous one's.
   const snapshot = state.contextKey === contextKey ? state : initialSnapshot(contextKey);
   return { snapshot, inspection };
