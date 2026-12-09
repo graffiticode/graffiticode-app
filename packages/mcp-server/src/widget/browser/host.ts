@@ -27,7 +27,19 @@ export interface HostAdapter {
   openLink(url: string): void;
   /** Report the content height so the host can size the view. */
   notifyHeight(px: number): void;
+  /**
+   * Call one of this server's tools through the host's bridge, and answer its
+   * `structuredContent` (null if the host gave none). Rejects when the host
+   * can't call tools or the call fails. Used only for the app-only
+   * `sign_preview` (a framed L0176 preview's signing, renderer.ts).
+   */
+  callTool?(name: string, args: Record<string, unknown>): Promise<Record<string, unknown> | null>;
 }
+
+const structuredOf = (r: unknown): Record<string, unknown> | null => {
+  const sc = (r as { structuredContent?: unknown } | null)?.structuredContent;
+  return sc && typeof sc === "object" && !Array.isArray(sc) ? (sc as Record<string, unknown>) : null;
+};
 
 const windowOpenai = () =>
   (window as unknown as { openai?: Record<string, unknown> }).openai;
@@ -60,6 +72,12 @@ class ExtAppsHost implements HostAdapter {
 
   openLink(url: string): void {
     this.app.openLink({ url }).catch(() => window.open(url, "_blank", "noopener"));
+  }
+
+  async callTool(name: string, args: Record<string, unknown>): Promise<Record<string, unknown> | null> {
+    const result = await this.app.callServerTool({ name, arguments: args });
+    if (result.isError) throw new Error(`${name} failed`);
+    return structuredOf(result);
   }
 
   notifyHeight(): void {
@@ -166,6 +184,15 @@ export class SkybridgeHost implements HostAdapter {
     else window.open(url, "_blank", "noopener");
   }
 
+  async callTool(name: string, args: Record<string, unknown>): Promise<Record<string, unknown> | null> {
+    const o = windowOpenai() as { callTool?: (n: string, a: Record<string, unknown>) => Promise<unknown> } | undefined;
+    if (!o?.callTool) throw new Error("this host can't call tools");
+    // Called ON window.openai, never detached (see send()).
+    const result = await o.callTool(name, args);
+    if ((result as { isError?: unknown } | null)?.isError) throw new Error(`${name} failed`);
+    return structuredOf(result);
+  }
+
   notifyHeight(px: number): void {
     const o = windowOpenai() as { notifyIntrinsicHeight?: (h: number) => void } | undefined;
     if (!o?.notifyIntrinsicHeight) return;
@@ -248,6 +275,13 @@ export class RacingHost implements HostAdapter {
 
   openLink(url: string): void {
     (this.winner ?? this.candidates[0]).openLink(url);
+  }
+
+  callTool(name: string, args: Record<string, unknown>): Promise<Record<string, unknown> | null> {
+    // Only through the transport that delivered: a tool call can't race.
+    const via = this.winner;
+    if (!via?.callTool) return Promise.reject(new Error("no host transport to call tools through"));
+    return via.callTool(name, args);
   }
 
   notifyHeight(px: number): void {
