@@ -16,8 +16,15 @@ import { formViewUrl } from "../lib/form-url";
 export type FormInspection = {
   contextKey: string;
   origin: FormOrigin;
-  onMessage: (contextKey: string, message: unknown) => void;
+  onMessage: (contextKey: string, message: unknown, frameId?: number) => void;
+  // A new form document: this iframe mounted, or its document reloaded.
+  onFrame?: (contextKey: string, frameId: number) => void;
 };
+
+// Frame ids increase within the page, so a later document always outranks an
+// earlier one, whichever iframe element it is in.
+let lastFrameId = 0;
+const nextFrameId = () => ++lastFrameId;
 
 // Every form view opens through this console's attesting relay
 // (lib/form-url.ts), which asks the installation's API for it.
@@ -33,6 +40,18 @@ const IFrame = ({ id, src, setData, className, width, height, onFocus, inspectio
   // Read when a message arrives, so a new origin or context needs no resubscribe.
   const inspectionRef = useRef<FormInspection | null>(inspection);
   inspectionRef.current = inspection;
+  // The form document this element currently holds (lib/preview-snapshot,
+  // "Frames"): a new one when the element mounts and whenever its document
+  // reports `onload`, which a reload of the same element also does.
+  const frameIdRef = useRef<number>(0);
+  const startFrame = useCallback(() => {
+    frameIdRef.current = nextFrameId();
+    const inspect = inspectionRef.current;
+    inspect?.onFrame?.(inspect.contextKey, frameIdRef.current);
+  }, []);
+  useEffect(() => {
+    startFrame();
+  }, [startFrame]);
   const hasReceivedInitialData = useRef(false);
   const hasReceivedFocus = useRef(false);
   const currentIdRef = useRef(id);
@@ -93,9 +112,11 @@ const IFrame = ({ id, src, setData, className, width, height, onFocus, inspectio
       const mayChangeData = !inspect || verified;
       if (verified) {
         const type = event.data?.type;
+        // A View posts `onload` first, once per document.
+        if (type === "onload") startFrame();
         // v1's reports, and protocol v2's load phase and edit outcomes (PR A3).
         if (type === "data-updated" || type === "data-expired" || type === "view-status" || type === "update-result") {
-          inspect.onMessage(inspect.contextKey, event.data);
+          inspect.onMessage(inspect.contextKey, event.data, frameIdRef.current);
         }
       }
 
