@@ -197,8 +197,7 @@ const typeDefs = `
     # version only when lastWrite.taskId equals taskId.
     lastWrite: ItemWrite
     # The item's content revision (0 before its first revision) and unmark count
-    # (core/src/marks.ts). The console marks an unmarked item (mark 6) green with
-    # markItemViewed, naming the revision and unmark it showed.
+    # (core/src/marks.ts). Viewing an item never changes its mark.
     contentRevision: Int
     unmarkSeq: Int
     # Legacy (clients without X-GC-Marks: 1): unmarked, in the old shape.
@@ -212,14 +211,14 @@ const typeDefs = `
     headTaskId: String
   }
 
-  # An item's mark state after markItemViewed.
+  # An item's mark state (markItemViewed, kept for shipped consoles).
   type ItemMarkState {
     mark: Int!
     contentRevision: Int!
     unmarkSeq: Int!
   }
 
-  # Keep mine over an unmarked revision: the revision and unmark it replaces.
+  # Ignored: sent by shipped consoles' Keep mine.
   input MarkThroughInput {
     revision: Int!
     unmarkSeq: Int!
@@ -555,14 +554,13 @@ ${MODEL_INSPECTION_TYPE_DEFS}
     createItem(lang: String!, name: String, taskId: String, mark: Int, help: String, isPublic: Boolean, client: String, upstreamLangs: [String!], source: String, label: String, sourceItemId: String, origin: String): Item!
     # clientSaveId/baseRevision: the console's conditional save (idempotent per
     # clientSaveId, refused as conflictReason "stale-revision" when the item is no
-    # longer at baseRevision). markThrough: "Keep mine" over unmarked content;
-    # clearUnviewedThrough is its legacy form. An autosave (clientSaveId, or help
+    # longer at baseRevision). markThrough and clearUnviewedThrough are ignored
+    # (shipped consoles send them). An autosave (clientSaveId, or help
     # with mark) carries content only: name, mark, isPublic and client are ignored.
     updateItem(id: String!, name: String, taskId: String, mark: Int, help: String, isPublic: Boolean, client: String, upstreamLangs: [String!], source: String, label: String, origin: String, clientSaveId: String, baseRevision: Int, markThrough: MarkThroughInput, clearUnviewedThrough: Int): Item!
-    # The console showed this revision of an unmarked item, unmarked by this unmark:
-    # mark it green, unless it changed or was unmarked again since.
+    # Shipped consoles report a view: answered with the item's state, nothing written.
     markItemViewed(id: String!, revision: Int!, unmarkSeq: Int!): ItemMarkState!
-    # Legacy: the shipped console's acknowledgement (no unmark token).
+    # Legacy: the shipped console's acknowledgement. Writes nothing.
     acknowledgeItemViewed(id: String!, revision: Int!): ItemViewedState!
     # Choose the connection a language's saves write through; null clears the
     # choice (a sole candidate is then used automatically).
@@ -924,7 +922,7 @@ const resolvers = {
       return await createItem({ auth, lang, name, taskId, mark, help, isPublic, client, upstreamLangs, source, label, sourceItemId, origin: parseWriteOrigin(args.origin) });
     },
     updateItem: async (_, args, ctx) => {
-      const { id, name, taskId, mark, help, isPublic, client, upstreamLangs, source, label, clientSaveId, baseRevision, markThrough, clearUnviewedThrough } = args;
+      const { id, name, taskId, mark, help, isPublic, client, upstreamLangs, source, label, clientSaveId, baseRevision, clearUnviewedThrough } = args;
       if (typeof clearUnviewedThrough === "number") noteLegacy(ctx, "clearUnviewedThrough");
       const auth = await resolveAuth(ctx);
       return await updateItem({
@@ -932,8 +930,6 @@ const resolvers = {
         origin: parseWriteOrigin(args.origin),
         clientSaveId: clientSaveId ?? undefined,
         baseRevision: baseRevision ?? undefined,
-        markThrough: markThrough ?? undefined,
-        legacyClearThrough: clearUnviewedThrough ?? undefined,
       });
     },
     markItemViewed: async (_, args, ctx) => {

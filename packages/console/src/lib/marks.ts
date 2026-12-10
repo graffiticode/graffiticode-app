@@ -28,16 +28,3 @@ export const markById = (id: unknown): Mark =>
 
 export const isUnmarked = (item: any) => Number(item?.mark) === UNMARKED_MARK;
 
-// An item's unmark count; 0 when it was never unmarked.
-export const unmarkSeqOf = (item: any): number => {
-  const n = Number(item?.unmarkSeq);
-  return Number.isFinite(n) && n >= 0 ? n : 0;
-};
-
-// What a row shows: the empty square while unmarked, a green square once this session
-// marked it on view (until the list catches up), nothing otherwise.
-export type RowSquare = "unmarked" | "marked-now" | null;
-export function rowSquare(item: any, markedHere: (id: string, revision: number, unmarkSeq: number) => boolean, revisionOf: (item: any) => number): RowSquare {
-  if (!isUnmarked(item)) return null;
-  return markedHere(item.id, revisionOf(item), unmarkSeqOf(item)) ? "marked-now" : "unmarked";
-}

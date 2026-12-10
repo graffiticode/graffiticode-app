@@ -1,7 +1,7 @@
 // The shipped console's acknowledgement handler (release rmxi1al8h, kept verbatim in
-// fixtures/rmxi-view-ack.ts) against the legacy bridge's four answers (core marks.ts
-// legacyViewedWrites). Documents its one limitation: after a manual Unmark the server
-// refuses, but that client keeps the row's dot hidden until the tab reloads.
+// fixtures/rmxi-view-ack.ts) against the server's answers. A view never changes a mark
+// now, so an unmarked item is answered unviewed at the same revision. Documents the
+// limitation: that client keeps the row's dot hidden until the tab reloads.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ViewAcknowledger } from "./fixtures/rmxi-view-ack";
@@ -22,7 +22,7 @@ async function shown(answer: { unviewed: boolean; contentRevision: number }, rev
   return a.isAcked("it", revision);
 }
 
-test("migrated and external cases: the dot clears", async () => {
+test("an item no longer flagged: the dot clears", async () => {
   assert.equal(await shown({ unviewed: false, contentRevision: 3 }, 3), true);
 });
 
@@ -30,6 +30,6 @@ test("a newer external revision: the dot comes back", async () => {
   assert.equal(await shown({ unviewed: true, contentRevision: 4 }, 3), false);
 });
 
-test("documented limitation: a manual Unmark refused at the same revision stays hidden in that tab", async () => {
+test("documented limitation: an unmarked item, answered unviewed at the same revision, stays hidden in that tab", async () => {
   assert.equal(await shown({ unviewed: true, contentRevision: 3 }, 3), true);
 });

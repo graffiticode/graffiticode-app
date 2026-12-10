@@ -101,30 +101,6 @@ export function manualMarkWrites(fresh: any, mark: number, fenceOn: boolean): Re
   };
 }
 
-// Marking on view: only the revision and the unmark that were shown.
-export function viewedWrites(fresh: any, revision: number, unmarkSeq: number): Record<string, unknown> | null {
-  if (!isUnmarked(fresh)) return null;
-  if ((fresh.contentRevision ?? 0) > revision) return null;
-  if (unmarkSeqOf(fresh) !== unmarkSeq) return null;
-  return { mark: GREEN_MARK, [UNVIEWED_FIELD]: false };
-}
-
-// The shipped console's acknowledgement, which carries no unmark token.
-export type LegacyAck = { writes: Record<string, unknown> | null; refused: boolean };
-export function legacyViewedWrites(fresh: any, revision: number): LegacyAck {
-  const head = fresh?.contentRevision ?? 0;
-  if (!isUnmarked(fresh)) {
-    // Not yet migrated: the old flag clear, with its revision check.
-    if (fresh?.[UNVIEWED_FIELD] === true && !fresh?.unmarkSource && head <= revision) {
-      return { writes: { [UNVIEWED_FIELD]: false }, refused: false };
-    }
-    return { writes: null, refused: false };
-  }
-  if (fresh.unmarkSource === "user") return { writes: null, refused: true };
-  if (head <= revision) return { writes: { mark: GREEN_MARK, [UNVIEWED_FIELD]: false }, refused: false };
-  return { writes: null, refused: false };
-}
-
 // What a legacy client is told: unmarked reads as green with the old flag.
 export const legacyUnviewed = (data: any) => isUnmarked(data) || data?.[UNVIEWED_FIELD] === true;
 export const legacyMark = (data: any) => (isUnmarked(data) ? GREEN_MARK : data?.mark);

@@ -16,8 +16,6 @@ import { useState } from 'react'
 import { CheckIcon, ChevronUpDownIcon } from '@heroicons/react/20/solid'
 import { Combobox } from '@headlessui/react'
 import { useCatalog, type Language } from '../lib/catalog';
-import UnmarkedDot from './unmarked-dot';
-import { normalizeLangKey, useUnmarkedLangs } from '../hooks/use-unmarked-langs';
 
 export type { Language };
 
@@ -29,18 +27,10 @@ interface LanguageSelectorProps {
   domain?: string;
   language: Language | null;
   setLanguage: (language: Language | null) => void;
-  // A dot by each language with an item not yet shown in the console.
-  showUnmarked?: boolean;
 }
 
-export default function LanguageSelector({ domain, language, setLanguage, showUnmarked = true }: LanguageSelectorProps) {
+export default function LanguageSelector({ domain, language, setLanguage }: LanguageSelectorProps) {
   const [query, setQuery] = useState('')
-  const unmarkedLangs = useUnmarkedLangs();
-  const hasUnmarked = (lang: Language | null) => {
-    if (!showUnmarked || !lang) return false;
-    const key = normalizeLangKey(lang.name);
-    return key !== null && unmarkedLangs.has(key);
-  };
   // The installation's catalog, newest first (lib/catalog).
   const { selectLanguages } = useCatalog();
   const domainLanguages = selectLanguages(domain);
@@ -78,7 +68,6 @@ export default function LanguageSelector({ domain, language, setLanguage, showUn
           displayValue={(language: Language | null) => language?.name || ''}
         />
         <Combobox.Button className="absolute inset-y-0 right-0 flex items-center rounded-none px-2 focus:outline-none">
-          {hasUnmarked(language) && <UnmarkedDot className="mr-1" label="This language has unmarked items" />}
           <ChevronUpDownIcon className="h-5 w-5 text-gray-400" aria-hidden="true" />
         </Combobox.Button>
 
@@ -127,10 +116,7 @@ export default function LanguageSelector({ domain, language, setLanguage, showUn
               >
                 {({ active, selected }) => (
                   <>
-                    <span className={classNames('flex items-center truncate', selected && 'font-semibold')}>
-                      {language.name}
-                      {hasUnmarked(language) && <UnmarkedDot className="ml-2" label="Unmarked items" />}
-                    </span>
+                    <span className={classNames('block truncate', selected && 'font-semibold')}>{language.name}</span>
 
                     {selected && (
                       <span

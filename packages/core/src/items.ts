@@ -36,7 +36,7 @@ import {
 import { nextContentRevision } from "./content-revision.js";
 import {
   UNVIEWED_FIELD, UNMARKED_MARK, MARK_IDS, isExternalOrigin, isRenderableCopy, isUnmarked, unmarkSeqOf, readMarksFence,
-  externalUnmarkWrites, newUnmarkedFields, markedCopyMark, manualMarkWrites, viewedWrites, legacyViewedWrites,
+  externalUnmarkWrites, newUnmarkedFields, markedCopyMark, manualMarkWrites,
   UnmarkDisabledError, type WriteOrigin,
 } from "./marks.js";
 import { recoveryOf } from "./lib/public-error.js";
@@ -386,8 +386,6 @@ export async function updateItem({
   origin,
   clientSaveId,
   baseRevision,
-  markThrough,
-  legacyClearThrough,
 }: {
   auth: AuthArg;
   id: string;
@@ -401,13 +399,6 @@ export async function updateItem({
   // revision is refused with ConflictError "stale-revision"). See conditionalSave below.
   clientSaveId?: string;
   baseRevision?: number;
-  // With a conditional save only: the unmarked revision the user chose to replace
-  // ("Keep mine"). It is marked green in the same commit, once the base check has
-  // passed, if it is still that revision and that unmark (marks.ts viewedWrites).
-  markThrough?: { revision: number; unmarkSeq: number };
-  // The shipped console's Keep mine, which carries no unmark token (marks.ts
-  // legacyViewedWrites): refused with "reload-required" after a manual Unmark.
-  legacyClearThrough?: number;
   name?: string;
   taskId?: string;
   mark?: number;
@@ -675,13 +666,6 @@ export async function updateItem({
           }));
         }
         if (externalChange) Object.assign(writes, externalUnmarkWrites(fresh, fenceOn));
-        if (markThrough && head === markThrough.revision) {
-          Object.assign(writes, viewedWrites(fresh, markThrough.revision, markThrough.unmarkSeq) ?? {});
-        } else if (typeof legacyClearThrough === "number" && head === legacyClearThrough) {
-          const legacy = legacyViewedWrites(fresh, legacyClearThrough);
-          if (legacy.refused) throw new ConflictError("reload-required", "This item was unmarked since this page loaded. Reload to keep your changes.");
-          Object.assign(writes, legacy.writes ?? {});
-        }
         const receipt: SaveReceipt = {
           id: clientSaveId!,
           revision: contentChange ? head + 1 : head,
@@ -1034,36 +1018,24 @@ const checkRevision = (revision: unknown, what = "revision") => {
   }
 };
 
-// The console showed `revision` of an item as unmarked by unmark `unmarkSeq`: mark it
-// green, unless newer content landed or the item was unmarked again since (marks.ts
-// viewedWrites). Writes nothing else. Answers with the item's state after.
-export async function markItemViewed({ auth, id, revision, unmarkSeq }: { auth: AuthArg; id: string; revision: number; unmarkSeq: number }) {
+// Viewing an item never changes its mark: only the user's own mark change does. These
+// two answer the shipped consoles that still report views (markItemViewed: release
+// rmxi3qk1a; acknowledgeItemViewed: rmxi1al8h) with the item's state, writing nothing.
+async function viewedItem(auth: AuthArg, id: string, revision: number) {
   checkRevision(revision);
-  checkRevision(unmarkSeq, "unmarkSeq");
-  const ref = db().doc(`users/${auth.uid}/items/${id}`);
-  return db().runTransaction(async (tx) => {
-    const data = (await tx.get(ref)).data();
-    if (!data || !isItemVisibleToFreePlan(data, auth, { byId: true })) throw new NotFoundError("Item not found");
-    const writes = viewedWrites(data, revision, unmarkSeq);
-    if (writes) tx.update(ref, writes);
-    const after = { ...data, ...(writes ?? {}) };
-    return { mark: after.mark || 1, contentRevision: after.contentRevision ?? 0, unmarkSeq: unmarkSeqOf(after) };
-  });
+  const data = (await db().doc(`users/${auth.uid}/items/${id}`).get()).data();
+  if (!data || !isItemVisibleToFreePlan(data, auth, { byId: true })) throw new NotFoundError("Item not found");
+  return data;
 }
 
-// The shipped console's acknowledgement (release rmxi1al8h), which has no unmark
-// token: marks.ts legacyViewedWrites. Answers in its old shape.
+export async function markItemViewed({ auth, id, revision }: { auth: AuthArg; id: string; revision: number; unmarkSeq?: number }) {
+  const data = await viewedItem(auth, id, revision);
+  return { mark: data.mark || 1, contentRevision: data.contentRevision ?? 0, unmarkSeq: unmarkSeqOf(data) };
+}
+
 export async function acknowledgeItemViewed({ auth, id, revision }: { auth: AuthArg; id: string; revision: number }) {
-  checkRevision(revision);
-  const ref = db().doc(`users/${auth.uid}/items/${id}`);
-  return db().runTransaction(async (tx) => {
-    const data = (await tx.get(ref)).data();
-    if (!data || !isItemVisibleToFreePlan(data, auth, { byId: true })) throw new NotFoundError("Item not found");
-    const { writes } = legacyViewedWrites(data, revision);
-    if (writes) tx.update(ref, writes);
-    const after = { ...data, ...(writes ?? {}) };
-    return { unviewed: isUnmarked(after) || after[UNVIEWED_FIELD] === true, contentRevision: after.contentRevision ?? 0 };
-  });
+  const data = await viewedItem(auth, id, revision);
+  return { unviewed: isUnmarked(data) || data[UNVIEWED_FIELD] === true, contentRevision: data.contentRevision ?? 0 };
 }
 
 // The languages in which the user has an unmarked item the items list would show: not

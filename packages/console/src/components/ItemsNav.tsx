@@ -12,7 +12,7 @@ import ShareItemDialog from './ShareItemDialog';
 import CopyItemButton from './CopyItemButton';
 import CopyableId from './CopyableId';
 import MarkSquare from './mark-square';
-import { UNMARKED_MARK, rowSquare } from '../lib/marks';
+import { UNMARKED_MARK, isUnmarked } from '../lib/marks';
 import { createItem, recompileItem } from '../utils/swr/fetchers';
 import { elideCompoundId } from '../utils';
 import { generateThumbnail } from '../lib/generate-thumbnail';
@@ -323,7 +323,7 @@ function EllipsisMenu({ itemId, name, taskId, mark, isPublic, sharedWith = [], l
                     className="flex items-center w-full px-3 py-2 text-xs text-gray-700 hover:bg-gray-100 rounded-none"
                     title="Mark this item unmarked, as if it had just arrived"
                   >
-                    <MarkSquare state="unmarked" className="mr-2 h-3 w-3" />
+                    <MarkSquare className="mr-2 h-3 w-3" />
                     <span>Unmark</span>
                   </button>
                 )}
@@ -405,10 +405,7 @@ function EllipsisMenu({ itemId, name, taskId, mark, isPublic, sharedWith = [], l
   )
 }
 
-// rowSquareOf: what a row's mark square shows (lib/marks.ts). The gallery passes one
-// that turns it green once the item was marked on view here; without it, the empty
-// square for an unmarked item.
-const ItemsNav = forwardRef(function ItemsNav({ items, selectedItemId, onSelectItem, onUpdateItem, onRefresh, panelWidth = 210, rowSquareOf }: any, ref) {
+const ItemsNav = forwardRef(function ItemsNav({ items, selectedItemId, onSelectItem, onUpdateItem, onRefresh, panelWidth = 210 }: any, ref) {
   const [ showId, setShowId ] = useState("");
   const [ openMenuId, setOpenMenuId ] = useState<string | null>(null);
   const itemRefs = useRef<Record<string, HTMLLIElement | null>>({});
@@ -489,7 +486,7 @@ const ItemsNav = forwardRef(function ItemsNav({ items, selectedItemId, onSelectI
                     {item.sharedFrom && (
                       <UserIcon className="h-3 w-3 ml-1 text-gray-400 flex-shrink-0" title={`From ${item.sharedFrom}`} />
                     )}
-                    <MarkSquare state={rowSquareOf ? rowSquareOf(item) : rowSquare(item, () => false, () => 0)} className="ml-1.5" />
+                    {isUnmarked(item) && <MarkSquare className="ml-1.5" />}
                   </button>
                   { item.id === showId &&
                     <EllipsisMenu
