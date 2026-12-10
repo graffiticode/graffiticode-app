@@ -38,6 +38,7 @@ import { parseCode, postTask } from "./lib/task-api.js";
 import { assertItemCreateAllowed, isItemVisibleToFreePlan } from "./access.js";
 import { recordBillableItem } from "./billing.js";
 import { newItemDoc } from "./items.js";
+import { UNVIEWED_FIELD, isRenderableCopy } from "./unviewed.js";
 import {
   RESPONDENT_SESSION_FIELD, RespondentSessionRefused, isRespondentBound, refusal, respondentSessionsEnabled, surveyForm, taskHead,
 } from "./respondent-session.js";
@@ -156,7 +157,13 @@ export async function shareRespondentItem({ auth, itemId, targetUserId }: { auth
   const ref = db().collection(`users/${targetUserId}/items`).doc();
   const { code } = await reconstructFreshCopy({ auth, taskId: source.taskId, label: source.lang, newItemId: ref.id });
   const now = Date.now();
-  const item = { ...freshItem({ owner: { uid: targetUserId } as AuthArg, id: ref.id, source: { ...source, id: itemId }, code, taskId: null, now }), sharedFrom: auth.uid };
+  // The recipient hasn't seen it: unviewed, when it has a program to re-post (items.ts
+  // isRenderableCopy). Set here, whatever the source's client tag says.
+  const item = {
+    ...freshItem({ owner: { uid: targetUserId } as AuthArg, id: ref.id, source: { ...source, id: itemId }, code, taskId: null, now }),
+    sharedFrom: auth.uid,
+    [UNVIEWED_FIELD]: isRenderableCopy({ code }),
+  };
   await db().runTransaction(async (tx) => {
     if (!(await tx.get(targetRef)).exists) throw new NotFoundError("Target user not found");
     tx.create(ref, item);

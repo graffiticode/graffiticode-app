@@ -9,6 +9,7 @@ import { registerFirstCreateAttempt, resolveFirstOutcome } from "./lib/workspace
 import { resolveAuth } from "./auth.js";
 import { adoptWorkspaceFromSibling } from "./claims.js";
 import { reserveGeneration } from "./generation-jobs.js";
+import { parseWriteOrigin } from "./unviewed.js";
 import { assertItemCreateAllowed } from "./access.js";
 import { assertFreePlanPromptLength } from "./lib/free-plan-quota.js";
 
@@ -26,6 +27,8 @@ export async function startGeneration(ctx: any, args: any, trusted: { externalWr
     lang,
     name,
     client,
+    // "external" from transports outside the console (unviewed.ts).
+    origin,
     clientKind,
     geoCountry,
     prompt,
@@ -116,7 +119,7 @@ export async function startGeneration(ctx: any, args: any, trusted: { externalWr
     // reaches the caller now rather than as a failed job on its next poll.
     if (auth.freePlan) assertFreePlanPromptLength(prompt);
     const reserved = await reserveGeneration({
-      auth, itemId, lang, name, client, prompt, modification, currentSrc, currentData,
+      auth, itemId, lang, name, client, origin: parseWriteOrigin(origin), prompt, modification, currentSrc, currentData,
       ...(baseTaskId !== undefined ? { baseTaskId } : {}),
       sessionNamespace: ctx.sessionNamespace, sessionUuid: ctx.sessionUuid, workspaceKey, idempotency,
       externalWrites: trusted.externalWrites === false ? false : true,

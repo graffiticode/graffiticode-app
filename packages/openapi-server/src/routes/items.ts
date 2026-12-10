@@ -170,6 +170,8 @@ export function itemRoutes(app: Hono, validate: Validate, validateBody: Validate
       name: body.name,
       siblingOf: body.source_item_id,
       client: CLIENT,
+      // Content from outside the console reaches it unviewed (core/src/unviewed.ts).
+      origin: "external",
       clientKind: caller.ctx.clientKind,
       idempotency,
     }) as any)), (op) => rebuilt(caller, op));
@@ -244,7 +246,7 @@ export function itemRoutes(app: Hono, validate: Validate, validateBody: Validate
     const caller = await callerFor(c);
     await caller.principal();
     return idempotent(c, caller, raw, async (idempotency) => accepted(caller, await run(() => reviseItem(caller.ctx as any, {
-      itemId: path.id, modification: body.modification, client: CLIENT, clientKind: caller.ctx.clientKind, idempotency,
+      itemId: path.id, modification: body.modification, client: CLIENT, origin: "external", clientKind: caller.ctx.clientKind, idempotency,
     }) as any)), (op) => rebuilt(caller, op));
   });
 

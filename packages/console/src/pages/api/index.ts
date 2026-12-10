@@ -70,6 +70,8 @@ import {
 import { FreePlanError, getFreePlanCredentials } from "@graffiticode-app/core/lib/free-plan-context";
 import { admitRequest, authenticate, resolveAuth } from "@graffiticode-app/core/auth";
 import { startGeneration } from "@graffiticode-app/core/generation";
+import { acknowledgeItemViewed, getUnviewedLangs } from "@graffiticode-app/core/items";
+import { parseWriteOrigin } from "@graffiticode-app/core/unviewed";
 import { readItemDataOrFail, readItemModel } from "@graffiticode-app/core/tasks";
 import { MODEL_INSPECTION_TYPE_DEFS, buildModelResolver } from "../../lib/model-inspection";
 import { RespondentSessionRefused, assertProgramSession, respondentSessionForRequest } from "@graffiticode-app/core/respondent-session";
@@ -183,6 +185,24 @@ const typeDefs = `
     # The outcome of the latest write through a connection. For the current
     # version only when lastWrite.taskId equals taskId.
     lastWrite: ItemWrite
+    # The item's content revision (0 before its first revision), and whether that
+    # content reached it from outside the console and hasn't been shown there yet.
+    # The console acknowledges the revision it displayed (acknowledgeItemViewed).
+    contentRevision: Int
+    unviewed: Boolean
+    # updateItem with clientSaveId only: what that save committed, and the item's
+    # head now (they differ when another writer committed after it). Null on reads.
+    savedRevision: Int
+    savedTaskId: String
+    savedUpdated: String
+    headRevision: Int
+    headTaskId: String
+  }
+
+  # An item's unviewed state after acknowledgeItemViewed.
+  type ItemViewedState {
+    unviewed: Boolean!
+    contentRevision: Int!
   }
 
   type ItemCount {
@@ -448,6 +468,9 @@ ${MODEL_INSPECTION_TYPE_DEFS}
     # The names of the caller's items in a language (optionally one mark),
     # read without loading the items.
     itemNames(lang: String!, mark: Int): [String!]!
+    # The languages in which the caller has an unviewed item the items list
+    # would show (core/src/unviewed.ts).
+    unviewedLangs: [String!]!
     item(id: String!): Item
     spec(id: String!): ItemSpec!
     itemClientTags(lang: String!): [String!]!
@@ -498,9 +521,17 @@ ${MODEL_INSPECTION_TYPE_DEFS}
     logCompile(units: Int, id: String!, status: String!, timestamp: String!, data: String!): String!
     postTask(lang: String!, code: String!, ephemeral: Boolean, item: String): String!
     generateCode(prompt: String!, language: String!, options: CodeGenerationOptions, currentSrc: String, currentData: String, currentDataOrigin: String, conversationSummary: ConversationSummaryInput, itemId: String): GeneratedCode!
-    startCodeGeneration(itemId: String, siblingOf: String, lang: String!, name: String, client: String, clientKind: String, geoCountry: String, prompt: String!, modification: String!, currentSrc: String, currentData: String): GenerationJob!
-    createItem(lang: String!, name: String, taskId: String, mark: Int, help: String, isPublic: Boolean, client: String, upstreamLangs: [String!], source: String, label: String, sourceItemId: String): Item!
-    updateItem(id: String!, name: String, taskId: String, mark: Int, help: String, isPublic: Boolean, client: String, upstreamLangs: [String!], source: String, label: String): Item!
+    startCodeGeneration(itemId: String, siblingOf: String, lang: String!, name: String, client: String, clientKind: String, geoCountry: String, prompt: String!, modification: String!, currentSrc: String, currentData: String, origin: String): GenerationJob!
+    # origin: "external" from producers outside the console (the MCP server); the
+    # console itself never sends it. See core/src/unviewed.ts.
+    createItem(lang: String!, name: String, taskId: String, mark: Int, help: String, isPublic: Boolean, client: String, upstreamLangs: [String!], source: String, label: String, sourceItemId: String, origin: String): Item!
+    # clientSaveId/baseRevision: the console's conditional save (idempotent per
+    # clientSaveId, refused as conflictReason "stale-revision" when the item is no
+    # longer at baseRevision). clearUnviewedThrough: "Keep mine" over unseen content.
+    updateItem(id: String!, name: String, taskId: String, mark: Int, help: String, isPublic: Boolean, client: String, upstreamLangs: [String!], source: String, label: String, origin: String, clientSaveId: String, baseRevision: Int, clearUnviewedThrough: Int): Item!
+    # The console displayed this revision of the item: clear its unviewed flag
+    # unless newer content has landed since.
+    acknowledgeItemViewed(id: String!, revision: Int!): ItemViewedState!
     # Choose the connection a language's saves write through; null clears the
     # choice (a sole candidate is then used automatically).
     setCurrentConnection(lang: String!, connectionId: String): [CurrentConnection!]!
@@ -712,6 +743,10 @@ const resolvers = {
       const auth = await resolveAuth(ctx);
       return await countItems({ auth, langs: args.langs });
     },
+    unviewedLangs: async (_, _args, ctx) => {
+      const auth = await resolveAuth(ctx);
+      return await getUnviewedLangs({ auth });
+    },
     itemNames: async (_, args, ctx) => {
       const auth = await resolveAuth(ctx);
       return await getItemNames({ auth, lang: args.lang, mark: args.mark ?? null });
@@ -842,12 +877,22 @@ const resolvers = {
     createItem: async (_, args, ctx) => {
       const { lang, name, taskId, mark, help, isPublic, client, upstreamLangs, source, label, sourceItemId } = args;
       const auth = await resolveAuth(ctx);
-      return await createItem({ auth, lang, name, taskId, mark, help, isPublic, client, upstreamLangs, source, label, sourceItemId });
+      return await createItem({ auth, lang, name, taskId, mark, help, isPublic, client, upstreamLangs, source, label, sourceItemId, origin: parseWriteOrigin(args.origin) });
     },
     updateItem: async (_, args, ctx) => {
-      const { id, name, taskId, mark, help, isPublic, client, upstreamLangs, source, label } = args;
+      const { id, name, taskId, mark, help, isPublic, client, upstreamLangs, source, label, clientSaveId, baseRevision, clearUnviewedThrough } = args;
       const auth = await resolveAuth(ctx);
-      return await updateItem({ auth, id, name, taskId, mark, help, isPublic, client, upstreamLangs, source, label });
+      return await updateItem({
+        auth, id, name, taskId, mark, help, isPublic, client, upstreamLangs, source, label,
+        origin: parseWriteOrigin(args.origin),
+        clientSaveId: clientSaveId ?? undefined,
+        baseRevision: baseRevision ?? undefined,
+        clearUnviewedThrough: clearUnviewedThrough ?? undefined,
+      });
+    },
+    acknowledgeItemViewed: async (_, args, ctx) => {
+      const auth = await resolveAuth(ctx);
+      return await acknowledgeItemViewed({ auth, id: args.id, revision: args.revision });
     },
     setCurrentConnection: async (_, args, ctx) => {
       requireFullAccount(ctx, "connections");

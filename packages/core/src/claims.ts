@@ -1,4 +1,5 @@
 // Moved from pages/api/resolvers.ts (Phase 1: untangle inside the console).
+import { UNVIEWED_FIELD, isRenderableCopy } from "./unviewed.js";
 import { randomUUID } from "crypto";
 import { getFirestore } from "./utils/db/index.js";
 import { getApiTask } from "./lib/api.js";
@@ -350,11 +351,15 @@ export async function claimFreePlanSession({
     delete claimedItem.sessionNamespace;
     delete claimedItem.expiresAt;
     delete claimedItem.app; // legacy field; new items use `client` only
+    delete claimedItem.lastClientSave; // a save receipt belongs to the console that saved
     if (code !== null) {
       claimedItem.code = code;
     } else {
       delete claimedItem.code;
     }
+    // Not yet seen in this account's console: unviewed, when the copy has a program to
+    // re-post. A claimed failed generation (no program) is never listed, so it isn't.
+    claimedItem[UNVIEWED_FIELD] = isRenderableCopy({ code });
     // A survey response keeps its demonstrated session: the copy is the same respondent's
     // response under a new holder (holding it doesn't make the holder its author).
     if (plan?.kind === "survey" && plan.session !== null) claimedItem[RESPONDENT_SESSION_FIELD] = plan.session;

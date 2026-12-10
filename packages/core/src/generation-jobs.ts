@@ -41,6 +41,7 @@ import { bindClaim, readClaim, type IdempotencyClaim } from "./idempotency.js";
 import { NEVER, processEffectsFor, recordEffect, connectionIntent, connectionWriteGrant, recordConnectionWrite, type ConnectionIntent } from "./effects.js";
 import { RespondentSessionRefused, commitGuard, gatherEvidence, governs, planSession, type TaskHead } from "./respondent-session.js";
 import { nextContentRevision } from "./content-revision.js";
+import { UNVIEWED_FIELD, isExternalOrigin, type WriteOrigin } from "./unviewed.js";
 import { recoveryOf, type Recovery } from "./lib/public-error.js";
 
 export const JOB_DEADLINE_MS = 45 * 60_000;
@@ -119,6 +120,9 @@ export type JobEnvelope = {
   currentSrc: string | null;
   currentData: string | null;
   client: string | null;
+  // "external" when the request came from outside the console (MCP, OpenAPI): the
+  // committed content is then marked unviewed (unviewed.ts). Absent on older jobs.
+  origin?: WriteOrigin | null;
   principal: JobPrincipal;
   // The free-plan workspace after adoption (null for a user).
   effectiveWorkspace: string | null;
@@ -199,7 +203,7 @@ function pointerFields(generationId: string, state: GenerationPointer["state"], 
  * has resolved and, for a create, adopted the workspace.
  */
 export async function reserveGeneration({
-  auth, itemId, lang, name, client, prompt, modification, currentSrc, currentData, baseTaskId,
+  auth, itemId, lang, name, client, origin, prompt, modification, currentSrc, currentData, baseTaskId,
   sessionNamespace, sessionUuid, workspaceKey, idempotency, externalWrites = true, internal = false, now = Date.now(),
 }: {
   auth: Principal;
@@ -207,6 +211,7 @@ export async function reserveGeneration({
   lang: string;
   name?: string;
   client?: string;
+  origin?: WriteOrigin;
   prompt: string;
   modification: string;
   currentSrc?: string | null;
@@ -253,6 +258,7 @@ export async function reserveGeneration({
     currentSrc: typeof currentSrc === "string" && currentSrc.length <= MAX_INLINE_SRC ? currentSrc : null,
     currentData: currentData ?? null,
     client: client ?? null,
+    origin: isExternalOrigin(origin) ? origin : null,
     principal,
     effectiveWorkspace: auth.freePlan ? (auth.sessionNamespace ?? sessionNamespace ?? null) : null,
     workspaceKey: workspaceKey ?? null,
@@ -559,6 +565,9 @@ export async function completeJob(generationId: string, owner: string, auth: Pri
       updates.taskId = result.taskId;
       updates.updated = now;
       Object.assign(updates, nextContentRevision());
+      // Flagged here, when renderable content commits, never at reservation: a failed
+      // generation leaves no unviewed item the list can't show.
+      if (isExternalOrigin(env.origin)) updates[UNVIEWED_FIELD] = true;
       if (result.taskCode !== undefined && result.taskCode !== null) updates.code = result.taskCode;
       Object.assign(updates, sessionFields);
     }
@@ -810,6 +819,8 @@ export async function retryGeneration({ auth, itemId, idempotency, now = Date.no
     itemId,
     lang: env.lang,
     client: env.client ?? undefined,
+    // A retry is the same request: it keeps the original's origin.
+    origin: isExternalOrigin(env.origin) ? env.origin : undefined,
     prompt: env.prompt,
     modification: env.modification,
     currentSrc: env.currentSrc,

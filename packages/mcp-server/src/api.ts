@@ -344,12 +344,21 @@ export async function startCodeGeneration(options: {
    * outright, so the console must deploy first — same rule as `clientKind`.
    */
   currentData?: string | null;
+  /**
+   * "external": the content comes from outside the console, which then shows it
+   * as unviewed (core/src/unviewed.ts). Always "external" from this server.
+   *
+   * REQUIRES the console to declare `origin` on the startCodeGeneration
+   * mutation. A variable the schema doesn't accept fails GraphQL validation
+   * outright, so the console must deploy first — same rule as `clientKind`.
+   */
+  origin?: "external";
 }): Promise<GenerationJobResult> {
-  const { auth, itemId, siblingOf, lang, name, client, clientKind, geoCountry, prompt, modification, currentSrc, currentData } = options;
+  const { auth, itemId, siblingOf, lang, name, client, clientKind, geoCountry, prompt, modification, currentSrc, currentData, origin } = options;
 
   const mutation = `
-    mutation StartCodeGeneration($itemId: String, $siblingOf: String, $lang: String!, $name: String, $client: String, $clientKind: String, $geoCountry: String, $prompt: String!, $modification: String!, $currentSrc: String, $currentData: String) {
-      startCodeGeneration(itemId: $itemId, siblingOf: $siblingOf, lang: $lang, name: $name, client: $client, clientKind: $clientKind, geoCountry: $geoCountry, prompt: $prompt, modification: $modification, currentSrc: $currentSrc, currentData: $currentData) {
+    mutation StartCodeGeneration($itemId: String, $siblingOf: String, $lang: String!, $name: String, $client: String, $clientKind: String, $geoCountry: String, $prompt: String!, $modification: String!, $currentSrc: String, $currentData: String, $origin: String) {
+      startCodeGeneration(itemId: $itemId, siblingOf: $siblingOf, lang: $lang, name: $name, client: $client, clientKind: $clientKind, geoCountry: $geoCountry, prompt: $prompt, modification: $modification, currentSrc: $currentSrc, currentData: $currentData, origin: $origin) {
         itemId
         status
         workspaceNamespace
@@ -360,7 +369,7 @@ export async function startCodeGeneration(options: {
   const result = await graphqlRequest<{ startCodeGeneration: GenerationJobResult }>(
     auth,
     mutation,
-    { itemId, siblingOf, lang, name, client, clientKind, geoCountry, prompt, modification, currentSrc, currentData }
+    { itemId, siblingOf, lang, name, client, clientKind, geoCountry, prompt, modification, currentSrc, currentData, origin }
   );
 
   captureWorkspaceNamespace(auth, result.startCodeGeneration);
