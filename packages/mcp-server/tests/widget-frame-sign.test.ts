@@ -14,7 +14,7 @@
  * strict api does: signed only for a request with a service identity.
  */
 import assert from "node:assert/strict";
-import test, { after, before, mock } from "node:test";
+import test, { after, afterEach, before, mock } from "node:test";
 import { createServer, type Server } from "node:http";
 import { JSDOM } from "jsdom";
 
@@ -62,6 +62,10 @@ const { startRenderer } = await import("../src/widget/browser/renderer.ts");
 let server: Server;
 let api = "";
 const calls: { identity?: string; authorization?: string; body: any }[] = [];
+// How long the fake api takes to answer. FAKE_API_DELAY_MS slows every test
+// (a slow builder); a test may set it for itself (reset after each test).
+const DEFAULT_API_DELAY_MS = Number(process.env.FAKE_API_DELAY_MS ?? 0);
+let apiDelayMs = DEFAULT_API_DELAY_MS;
 before(async () => {
   server = createServer((req, res) => {
     let raw = "";
@@ -70,12 +74,14 @@ before(async () => {
       if (req.url !== "/preview/sign" || req.method !== "POST") return res.writeHead(404).end();
       const identity = req.headers["x-caller-identity"] as string | undefined;
       const body = JSON.parse(raw);
+      setTimeout(() => {
       calls.push({ identity, authorization: req.headers.authorization, body });
       res.writeHead(200, { "Content-Type": "application/json" });
       // Strict: the system session only for a request with a service identity.
       res.end(JSON.stringify(identity
         ? { request: { signed: true, activity: body.activity.data } }
         : { signing: { unsigned: "no-system-session", message: "This preview couldn't be signed." } }));
+      }, apiDelayMs);
     });
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
@@ -108,10 +114,10 @@ function fakeHost(auth: Auth, { canCall = true } = {}) {
     notifyHeight() {},
   };
   if (canCall) {
-    adapter.callTool = async (name: string, args: Record<string, unknown>) => {
+    adapter.callTool = (name: string, args: Record<string, unknown>) => {
       toolCalls.push({ name, args });
       assert.equal(name, "sign_preview");
-      return asServer(() => handleSignPreview({ auth } as never, args as never));
+      return track(asServer(() => handleSignPreview({ auth } as never, args as never)));
     };
   }
   return { adapter, deliver: (r: unknown) => cb?.(r), toolCalls };
@@ -142,7 +148,32 @@ function start(auth: Auth = { type: "firebase", token: "user-id-token", source: 
 function post(data: unknown, { origin = L0176, source = frame()?.contentWindow }: { origin?: string; source?: unknown } = {}) {
   dom.window.dispatchEvent(new dom.window.MessageEvent("message", { data, origin, source: source as never }));
 }
-const settle = () => new Promise((r) => setTimeout(r, 50));
+// Every tool call the widget has started and not yet seen answered (each ends
+// only after the fake api has answered it). A test waits for exactly these, not
+// for a fixed time: on a slow machine a fixed wait ends with calls still in
+// flight, which then land in the next test's `calls` (2026-12-10, Cloud Build).
+const inflight = new Set<Promise<unknown>>();
+function track<T>(p: Promise<T>): Promise<T> {
+  inflight.add(p);
+  const done = () => { inflight.delete(p); };
+  p.then(done, done);
+  return p;
+}
+const tick = () => new Promise((r) => setTimeout(r, 0));
+/** Waits until no tool call is in flight, and the widget has handled every answer. */
+async function settle() {
+  await tick();
+  while (inflight.size) {
+    await Promise.allSettled([...inflight]);
+    await tick();
+  }
+}
+// Each test starts with nothing in flight and nothing recorded.
+afterEach(async () => {
+  await settle();
+  calls.length = 0;
+  apiDelayMs = DEFAULT_API_DELAY_MS;
+});
 const ACTIVITY = { type: "questions", data: { questions: [{ response_id: "r1", stimulus: "7 + 5" }] }, request: "stale-request-dropped" };
 
 test("strict: the framed Form's activity is signed through the server, attested, with the user's token", async () => {
@@ -232,6 +263,22 @@ test("the tool itself: an activity must be an object, and one too large never re
   // An api-key caller's raw key is never sent to the api.
   await asServer(() => handleSignPreview({ auth: { type: "firebase", token: "raw-api-key", source: "raw" } } as never, { activity: { type: "questions", data: {} } }));
   assert.equal(calls[0].authorization, undefined);
+});
+
+// Regression (2026-12-10): with a fixed 50ms wait, a slow api left the per-frame
+// cap test's calls in flight, and one landed in the next test's `calls` (its
+// Authorization was the earlier user's). settle() must wait for them.
+test("settle waits for every in-flight call, however slow the api", async () => {
+  await attest(true);
+  apiDelayMs = 120;
+  const { host, sent } = start();
+  for (let i = 0; i < 3; i++) post({ type: "preview-sign", nonce: `slow${i}`, activity: ACTIVITY });
+  await settle();
+  assert.equal(host.toolCalls.length, 3);
+  assert.equal(calls.length, 3, "every call answered before settle returns");
+  assert.deepEqual(calls.map(c => c.authorization), ["user-id-token", "user-id-token", "user-id-token"]);
+  assert.deepEqual(sent.map(s => s.message.nonce).sort(), ["slow0", "slow1", "slow2"]);
+  assert.equal(inflight.size, 0);
 });
 
 void mock;
