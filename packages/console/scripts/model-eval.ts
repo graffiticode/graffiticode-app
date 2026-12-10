@@ -72,9 +72,10 @@
  * before any spend and fails the run; --allow-leak downgrades it to a loud warning.
  *
  * PREREQS (prod env, like other scripts/):
- *   - .env.local: ANTHROPIC_API_KEY, OPENAI_API_KEY (generation, RAG, judges),
- *     Firebase creds, and EVAL_API_KEY (a DEDICATED eval account — generateCode
- *     writes usage records under its uid; keep it off real users).
+ *   - From the shell, never .env.local: ANTHROPIC_API_KEY=$(cat ~/.anthropic.dev.key)
+ *     and OPENAI_API_KEY (generation, RAG, judges).
+ *   - .env.local: Firebase creds and EVAL_API_KEY (a DEDICATED eval account —
+ *     generateCode writes usage records under its uid; keep it off real users).
  *   - api.graffiticode.org reachable (the compile step).
  *
  * EVAL SET: data/model-eval/<lang>.json = [{ id, prompt, currentCode? }].

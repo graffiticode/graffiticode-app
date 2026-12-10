@@ -21,12 +21,15 @@ The RAG system enhances code generation by:
 
 Add the following to your `.env` file:
 
+Model-provider keys are not kept in `.env.local`. Pass them from the shell for
+the run (see Provider keys in `CLAUDE.md`):
+
 ```bash
 # Required for embeddings
-OPENAI_API_KEY=your_openai_api_key_here
+export OPENAI_API_KEY=...   # a key in the Artcompiler org
 
-# Existing variables (should already be set)
-ANTHROPIC_API_KEY=your_anthropic_api_key_here
+# Generation: the dev key, never a production key
+export ANTHROPIC_API_KEY=$(cat ~/.anthropic.dev.key)
 ```
 
 ### 2. Deploy Firestore Indexes

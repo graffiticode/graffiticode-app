@@ -37,5 +37,5 @@
 - Checks: PRs should lint, typecheck, and build successfully.
 
 ## Security & Configuration Tips
-- Store secrets in `.env.local` only. Typical keys: NextAuth secret/URL, Stripe, provider creds.
+- Store secrets in `.env.local` only. Typical keys: NextAuth secret/URL, Stripe. Model-provider keys are the exception: they never go in `.env.local`; local runs pass the dev key from the shell, `ANTHROPIC_API_KEY=$(cat ~/.anthropic.dev.key)` (see `CLAUDE.md`, Provider keys).
 - Avoid logging secrets; scrub PII in debug output. Client-side Firebase config is public; server creds must remain private.

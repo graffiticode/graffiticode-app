@@ -17,7 +17,7 @@ import { updateRAGConfig, getJudgeMode } from "@graffiticode-app/core/lib/rag-co
 import { judgeCode, judgePair, judgePanel, judgeModelForFamily } from "@graffiticode-app/core/lib/judge-service";
 
 async function main() {
-  if (!process.env.ANTHROPIC_API_KEY) { console.error("Set ANTHROPIC_API_KEY in .env.local"); process.exit(1); }
+  if (!process.env.ANTHROPIC_API_KEY) { console.error("Set ANTHROPIC_API_KEY=$(cat ~/.anthropic.dev.key)"); process.exit(1); }
   updateRAGConfig({ enableJudge: true, judgeMode: "async" });
 
   const lang = "0166";

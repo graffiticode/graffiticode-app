@@ -357,7 +357,7 @@ async function main() {
   }
 
   const apiKey = process.env.ANTHROPIC_API_KEY;
-  if (!apiKey) { console.error("Set ANTHROPIC_API_KEY (.env.local)"); process.exit(1); }
+  if (!apiKey) { console.error("Set ANTHROPIC_API_KEY=$(cat ~/.anthropic.dev.key)"); process.exit(1); }
 
   console.log(`[cases] authoring ${args.count} cases with ${args.model}`);
   const { cases, usage } = await authorCases({ surface, count: args.count, model: args.model, apiKey });
