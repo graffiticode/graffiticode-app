@@ -1,6 +1,6 @@
 import Image from 'next/image';
-import UnviewedDot from './unviewed-dot';
-import { useUnviewedLangs } from '../hooks/use-unviewed-langs';
+import UnmarkedDot from './unmarked-dot';
+import { useUnmarkedLangs } from '../hooks/use-unmarked-langs';
 import { Fragment, useEffect, useState } from 'react';
 import { Disclosure, Menu, Transition } from '@headlessui/react';
 import Link from 'next/link';
@@ -51,10 +51,10 @@ function classNames(...classes) {
 export default function Layout({ children, language, setLanguage, mark, setMark }) {
   const { user } = useGraffiticodeAuth();
   // A dot on the Items link while any language has an item not yet shown here.
-  const unviewedLangs = useUnviewedLangs();
-  const itemsUnviewed = Boolean(user) && unviewedLangs.size > 0;
-  const navDot = (name: string) => name === 'Items' && itemsUnviewed
-    ? <UnviewedDot className="absolute top-1 right-1" label="Items with new content" />
+  const unmarkedLangs = useUnmarkedLangs();
+  const itemsUnmarked = Boolean(user) && unmarkedLangs.size > 0;
+  const navDot = (name: string) => name === 'Items' && itemsUnmarked
+    ? <UnmarkedDot className="absolute top-1 right-1" label="Unmarked items" />
     : null;
   // The installation's support channels (see pages/support.tsx); a missing one isn't shown.
   const { brand } = usePublicConfig();
@@ -211,7 +211,7 @@ export default function Layout({ children, language, setLanguage, mark, setMark 
                     }
                     { pathName === "items" && mark && setMark &&
                       <div className="ml-4 flex-shrink-0 w-24 h-24 pt-7">
-                        <MarkSelector mark={mark} setMark={setMark} />
+                        <MarkSelector mark={mark} setMark={setMark} includeUnmarked />
                       </div>
                     }
                   </div>

@@ -70,8 +70,19 @@ import {
 import { FreePlanError, getFreePlanCredentials } from "@graffiticode-app/core/lib/free-plan-context";
 import { admitRequest, authenticate, resolveAuth } from "@graffiticode-app/core/auth";
 import { startGeneration } from "@graffiticode-app/core/generation";
-import { acknowledgeItemViewed, getUnviewedLangs } from "@graffiticode-app/core/items";
-import { parseWriteOrigin } from "@graffiticode-app/core/unviewed";
+import { acknowledgeItemViewed, getUnmarkedLangs, markItemViewed } from "@graffiticode-app/core/items";
+import { GREEN_MARK, UNMARKED_MARK, legacyMark, legacyUnviewed, parseWriteOrigin } from "@graffiticode-app/core/marks";
+
+// Marked/unmarked (core/src/marks.ts). New clients send `X-GC-Marks: 1`. A request
+// without it is a client built before mark 6 existed (a console tab that hasn't
+// reloaded, an MCP server not yet redeployed): it is served the shape it knows, in
+// which an unmarked item reads as green with the `unviewed` flag. Counted, with no
+// identifiers, so the bridge can be retired once nothing uses it.
+const isLegacyMarks = (ctx) => ctx?.marksProtocol !== "1";
+const isUnmarkedItem = (item) => Number(item?.mark) === UNMARKED_MARK;
+function noteLegacy(ctx, op: string) {
+  if (isLegacyMarks(ctx)) console.log(JSON.stringify({ event: "legacy_marks_client", op }));
+}
 import { readItemDataOrFail, readItemModel } from "@graffiticode-app/core/tasks";
 import { MODEL_INSPECTION_TYPE_DEFS, buildModelResolver } from "../../lib/model-inspection";
 import { RespondentSessionRefused, assertProgramSession, respondentSessionForRequest } from "@graffiticode-app/core/respondent-session";
@@ -185,10 +196,12 @@ const typeDefs = `
     # The outcome of the latest write through a connection. For the current
     # version only when lastWrite.taskId equals taskId.
     lastWrite: ItemWrite
-    # The item's content revision (0 before its first revision), and whether that
-    # content reached it from outside the console and hasn't been shown there yet.
-    # The console acknowledges the revision it displayed (acknowledgeItemViewed).
+    # The item's content revision (0 before its first revision) and unmark count
+    # (core/src/marks.ts). The console marks an unmarked item (mark 6) green with
+    # markItemViewed, naming the revision and unmark it showed.
     contentRevision: Int
+    unmarkSeq: Int
+    # Legacy (clients without X-GC-Marks: 1): unmarked, in the old shape.
     unviewed: Boolean
     # updateItem with clientSaveId only: what that save committed, and the item's
     # head now (they differ when another writer committed after it). Null on reads.
@@ -199,7 +212,20 @@ const typeDefs = `
     headTaskId: String
   }
 
-  # An item's unviewed state after acknowledgeItemViewed.
+  # An item's mark state after markItemViewed.
+  type ItemMarkState {
+    mark: Int!
+    contentRevision: Int!
+    unmarkSeq: Int!
+  }
+
+  # Keep mine over an unmarked revision: the revision and unmark it replaces.
+  input MarkThroughInput {
+    revision: Int!
+    unmarkSeq: Int!
+  }
+
+  # Legacy: an item's unviewed state after acknowledgeItemViewed.
   type ItemViewedState {
     unviewed: Boolean!
     contentRevision: Int!
@@ -468,8 +494,10 @@ ${MODEL_INSPECTION_TYPE_DEFS}
     # The names of the caller's items in a language (optionally one mark),
     # read without loading the items.
     itemNames(lang: String!, mark: Int): [String!]!
-    # The languages in which the caller has an unviewed item the items list
-    # would show (core/src/unviewed.ts).
+    # The languages in which the caller has an unmarked item the items list
+    # would show (core/src/marks.ts).
+    unmarkedLangs: [String!]!
+    # Legacy alias of unmarkedLangs, which also counts items still flagged unviewed.
     unviewedLangs: [String!]!
     item(id: String!): Item
     spec(id: String!): ItemSpec!
@@ -527,10 +555,14 @@ ${MODEL_INSPECTION_TYPE_DEFS}
     createItem(lang: String!, name: String, taskId: String, mark: Int, help: String, isPublic: Boolean, client: String, upstreamLangs: [String!], source: String, label: String, sourceItemId: String, origin: String): Item!
     # clientSaveId/baseRevision: the console's conditional save (idempotent per
     # clientSaveId, refused as conflictReason "stale-revision" when the item is no
-    # longer at baseRevision). clearUnviewedThrough: "Keep mine" over unseen content.
-    updateItem(id: String!, name: String, taskId: String, mark: Int, help: String, isPublic: Boolean, client: String, upstreamLangs: [String!], source: String, label: String, origin: String, clientSaveId: String, baseRevision: Int, clearUnviewedThrough: Int): Item!
-    # The console displayed this revision of the item: clear its unviewed flag
-    # unless newer content has landed since.
+    # longer at baseRevision). markThrough: "Keep mine" over unmarked content;
+    # clearUnviewedThrough is its legacy form. An autosave (clientSaveId, or help
+    # with mark) carries content only: name, mark, isPublic and client are ignored.
+    updateItem(id: String!, name: String, taskId: String, mark: Int, help: String, isPublic: Boolean, client: String, upstreamLangs: [String!], source: String, label: String, origin: String, clientSaveId: String, baseRevision: Int, markThrough: MarkThroughInput, clearUnviewedThrough: Int): Item!
+    # The console showed this revision of an unmarked item, unmarked by this unmark:
+    # mark it green, unless it changed or was unmarked again since.
+    markItemViewed(id: String!, revision: Int!, unmarkSeq: Int!): ItemMarkState!
+    # Legacy: the shipped console's acknowledgement (no unmark token).
     acknowledgeItemViewed(id: String!, revision: Int!): ItemViewedState!
     # Choose the connection a language's saves write through; null clears the
     # choice (a sole candidate is then used automatically).
@@ -737,15 +769,27 @@ const resolvers = {
     items: async (_, args, ctx) => {
       const { lang, mark, client } = args;
       const auth = await resolveAuth(ctx);
-      return await getItems({ auth, lang, mark, client });
+      const items = await getItems({ auth, lang, mark, client });
+      // A legacy client's green list also holds unmarked items, as green and unviewed.
+      if (isLegacyMarks(ctx) && Number(mark) === GREEN_MARK) {
+        noteLegacy(ctx, "items");
+        const unmarked = await getItems({ auth, lang, mark: UNMARKED_MARK, client });
+        return [...(unmarked ?? []), ...(items ?? [])];
+      }
+      return items;
     },
     itemCounts: async (_, args, ctx) => {
       const auth = await resolveAuth(ctx);
       return await countItems({ auth, langs: args.langs });
     },
-    unviewedLangs: async (_, _args, ctx) => {
+    unmarkedLangs: async (_, _args, ctx) => {
       const auth = await resolveAuth(ctx);
-      return await getUnviewedLangs({ auth });
+      return await getUnmarkedLangs({ auth });
+    },
+    unviewedLangs: async (_, _args, ctx) => {
+      noteLegacy(ctx, "unviewedLangs");
+      const auth = await resolveAuth(ctx);
+      return await getUnmarkedLangs({ auth, legacy: true });
     },
     itemNames: async (_, args, ctx) => {
       const auth = await resolveAuth(ctx);
@@ -880,17 +924,24 @@ const resolvers = {
       return await createItem({ auth, lang, name, taskId, mark, help, isPublic, client, upstreamLangs, source, label, sourceItemId, origin: parseWriteOrigin(args.origin) });
     },
     updateItem: async (_, args, ctx) => {
-      const { id, name, taskId, mark, help, isPublic, client, upstreamLangs, source, label, clientSaveId, baseRevision, clearUnviewedThrough } = args;
+      const { id, name, taskId, mark, help, isPublic, client, upstreamLangs, source, label, clientSaveId, baseRevision, markThrough, clearUnviewedThrough } = args;
+      if (typeof clearUnviewedThrough === "number") noteLegacy(ctx, "clearUnviewedThrough");
       const auth = await resolveAuth(ctx);
       return await updateItem({
         auth, id, name, taskId, mark, help, isPublic, client, upstreamLangs, source, label,
         origin: parseWriteOrigin(args.origin),
         clientSaveId: clientSaveId ?? undefined,
         baseRevision: baseRevision ?? undefined,
-        clearUnviewedThrough: clearUnviewedThrough ?? undefined,
+        markThrough: markThrough ?? undefined,
+        legacyClearThrough: clearUnviewedThrough ?? undefined,
       });
     },
+    markItemViewed: async (_, args, ctx) => {
+      const auth = await resolveAuth(ctx);
+      return await markItemViewed({ auth, id: args.id, revision: args.revision, unmarkSeq: args.unmarkSeq });
+    },
     acknowledgeItemViewed: async (_, args, ctx) => {
+      noteLegacy(ctx, "acknowledgeItemViewed");
       const auth = await resolveAuth(ctx);
       return await acknowledgeItemViewed({ auth, id: args.id, revision: args.revision });
     },
@@ -1068,6 +1119,9 @@ const resolvers = {
     severity: e => (typeof e?.severity === "string" ? e.severity : null),
   },
   Item: {
+    // Legacy clients (no X-GC-Marks: 1) don't know mark 6: it reads as green, unviewed.
+    mark: (parent, _, ctx) => (isLegacyMarks(ctx) ? legacyMark(parent) : parent?.mark),
+    unviewed: (parent, _, ctx) => (isLegacyMarks(ctx) ? legacyUnviewed(parent) : isUnmarkedItem(parent)),
     task: async (parent, _, ctx) => {
       if (!parent?.taskId) return null;
       const auth = await resolveAuth(ctx);
@@ -1083,12 +1137,14 @@ function readClientHints(req): {
   clientKind?: string;
   geoCountry?: string;
   internalHeader?: string;
+  marksProtocol?: string;
 } {
   const one = (v: unknown) => (Array.isArray(v) ? v[0] : v);
   return {
     clientKind: one(req.headers["x-client-kind"]),
     geoCountry: one(req.headers["x-client-geo"]),
     internalHeader: one(req.headers["x-gc-internal"]),
+    marksProtocol: one(req.headers["x-gc-marks"]),
   };
 }
 
@@ -1097,7 +1153,7 @@ async function handler(req, res) {
   res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
   res.setHeader(
     "Access-Control-Allow-Headers",
-    "Content-Type, Authorization, X-Free-Plan-Session, X-Client-Kind, X-Client-Geo, X-GC-Internal",
+    "Content-Type, Authorization, X-Free-Plan-Session, X-Client-Kind, X-Client-Geo, X-GC-Internal, X-GC-Marks",
   );
 
   if (req.method === "OPTIONS") {

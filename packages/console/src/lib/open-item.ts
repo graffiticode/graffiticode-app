@@ -1,7 +1,10 @@
 // The open item in the gallery: what the editor shows (applied), and the load in
 // flight. Pure helpers; the gallery owns the refs.
 
-export type AppliedItem = { id: string; taskId: string | null; revision: number; updated: number };
+// `markableSeq`: the unmark this tab may mark on view (core marks.ts), set only by a
+// load that applied the item or an explicit reopen. `observedSeq`: the latest unmark a
+// poll showed. They differ after an Unmark elsewhere, which must wait for a reopen.
+export type AppliedItem = { id: string; taskId: string | null; revision: number; updated: number; markableSeq: number; observedSeq: number };
 
 export type PendingLoad = { token: number; uid: string; item: any; revision: number; force: boolean };
 
@@ -15,11 +18,18 @@ export const revisionOf = (item: any): number => {
 
 const updatedOf = (item: any): number => Number(item?.updated) || 0;
 
+export const unmarkSeqOf = (item: any): number => {
+  const n = Number(item?.unmarkSeq);
+  return Number.isFinite(n) && n >= 0 ? n : 0;
+};
+
 export const appliedOf = (item: any): AppliedItem => ({
   id: item.id,
   taskId: item.taskId ?? null,
   revision: revisionOf(item),
   updated: updatedOf(item),
+  markableSeq: unmarkSeqOf(item),
+  observedSeq: unmarkSeqOf(item),
 });
 
 // Whether the server's `item` is newer than what is shown: by revision, then (for

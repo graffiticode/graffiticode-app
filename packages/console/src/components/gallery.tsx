@@ -13,7 +13,7 @@ import {
 import Editor from './editor';
 import { ImageGallery } from './ImageGallery';
 import SignIn from "./SignIn";
-import { getAccessToken, loadItems, loadItemClientTags, createItem, updateItem, getData, getItem, getTask, compile, loadTaskVersions, retryItemWrite, acknowledgeItemViewed } from '../utils/swr/fetchers';
+import { getAccessToken, loadItems, loadItemClientTags, createItem, updateItem, getData, getItem, getTask, compile, loadTaskVersions, retryItemWrite, markItemViewed } from '../utils/swr/fetchers';
 import { readItemsCache, writeItemsCache } from '../utils/items-cache';
 import useGraffiticodeAuth from "@graffiticode/auth-react";
 import FormView from "./FormView";
@@ -34,10 +34,11 @@ import { usePublicConfig } from "../lib/public-config";
 // Newest N versions of the open item. Defined next to the merge that reads it,
 // which needs to know when a history came back truncated.
 import { ITEM_VERSIONS_LIMIT } from "../utils/itemVersions";
-import { SaveQueue, classifySaveError, retryDelayMs, type SaveQueueEvent } from "../lib/save-queue";
-import { ViewAcknowledger } from "../lib/view-ack";
-import { appliedOf, isNewerThanApplied, parseHelp, revisionOf, type AppliedItem, type DeferredLoad, type PendingLoad } from "../lib/open-item";
-import { unviewedLangsKey } from "../hooks/use-unviewed-langs";
+import { SaveQueue, classifySaveError, draftPayload, retryDelayMs, type SaveQueueEvent } from "../lib/save-queue";
+import { MarkOnView } from "../lib/mark-on-view";
+import { UNMARKED_MARK, isUnmarked, rowSquare } from "../lib/marks";
+import { appliedOf, isNewerThanApplied, parseHelp, revisionOf, unmarkSeqOf, type AppliedItem, type DeferredLoad, type PendingLoad } from "../lib/open-item";
+import { unmarkedLangsKey } from "../hooks/use-unmarked-langs";
 
 const normalizeLangId = (raw: any): string | null => {
   if (raw === null || raw === undefined) return null;
@@ -297,11 +298,8 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
   if (!saveQueueRef.current) {
     saveQueueRef.current = new SaveQueue({
       send: async (itemId, draft) => {
-        const r = await updateItem({
-          user: userRef.current, id: itemId, name: draft.name, taskId: draft.taskId, mark: draft.mark, help: draft.help,
-          isPublic: draft.isPublic, upstreamLangs: draft.upstreamLangs, source: draft.source, label: draft.label,
-          clientSaveId: draft.clientSaveId, baseRevision: draft.baseRevision ?? undefined, clearUnviewedThrough: draft.clearUnviewedThrough,
-        });
+        // Content only (draftPayload): an autosave never carries name, mark or visibility.
+        const r = await updateItem({ user: userRef.current, id: itemId, ...draftPayload(draft) });
         return {
           savedRevision: Number(r?.savedRevision ?? 0), savedTaskId: r?.savedTaskId ?? null, savedUpdated: r?.savedUpdated ?? null,
           headRevision: Number(r?.headRevision ?? r?.savedRevision ?? 0), headTaskId: r?.headTaskId ?? null, item: r,
@@ -313,17 +311,34 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
     });
   }
   const saveQueue = saveQueueRef.current;
-  const ackRef = useRef<ViewAcknowledger | null>(null);
-  if (!ackRef.current) {
-    ackRef.current = new ViewAcknowledger({
-      send: (id, revision) => acknowledgeItemViewed({ user: userRef.current, id, revision }),
-      stillDisplayed: (id, revision) => appliedRef.current?.id === id && appliedRef.current.revision === revision,
+  const markOnViewRef = useRef<MarkOnView | null>(null);
+  if (!markOnViewRef.current) {
+    markOnViewRef.current = new MarkOnView({
+      send: (id, revision, unmarkSeq) => markItemViewed({ user: userRef.current, id, revision, unmarkSeq }),
+      stillDisplayed: (id, revision, unmarkSeq) => {
+        const a = appliedRef.current;
+        return Boolean(a && a.id === id && a.revision === revision && a.markableSeq === unmarkSeq);
+      },
       onSettled: (id) => ackSettledRef.current(id),
       onChange: () => setAckVersion(v => v + 1),
     });
   }
-  const viewAck = ackRef.current;
-  useEffect(() => () => { viewAck.reset(); saveQueue.reset(); }, [viewAck, saveQueue]);
+  const markOnView = markOnViewRef.current;
+  useEffect(() => () => { markOnView.reset(); saveQueue.reset(); }, [markOnView, saveQueue]);
+
+  // The selected item, once marked on view under the unmarked filter: the list's next
+  // revalidation no longer holds it (it is green now), and it stays in place, shown
+  // green, until the selection or the filter changes.
+  const stickyRowRef = useRef<{ id: string; item: any } | null>(null);
+  const markFilterRef = useRef<number | null>(null);
+  markFilterRef.current = mark?.id ?? null;
+  // Mark the shown item green (lib/mark-on-view.ts), keeping its row in place.
+  const markShown = useCallback((item: any, revision: number, unmarkSeq: number, opts: { explicit?: boolean } = {}) => {
+    if (markFilterRef.current === UNMARKED_MARK && selectedItemIdRef.current === item.id) {
+      stickyRowRef.current = { id: item.id, item };
+    }
+    markOnView.mark(item.id, revision, unmarkSeq, opts);
+  }, [markOnView]);
 
   // Every older load, and its result, is void from here.
   const invalidateLoad = useCallback(() => {
@@ -361,8 +376,9 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
     setEditorHelp(parseHelp(item.help));
     setUpstreamLangs(Array.isArray(item.upstreamLangs) ? item.upstreamLangs : []);
     saveQueue.rebase(applied.id, applied.revision);
-    if (item.unviewed === true) viewAck.acknowledge(applied.id, applied.revision);
-  }, [bumpEpoch, saveQueue, viewAck]);
+    // New content on screen: an unmarked item is marked green.
+    if (isUnmarked(item)) markShown(item, applied.revision, applied.markableSeq);
+  }, [bumpEpoch, saveQueue, markShown]);
 
   // A finished load: applied only if nothing superseded it, the same account and
   // item are still current, no save of the item is pending, and it is still newer
@@ -418,16 +434,19 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
     );
   }, [settleLoad]);
 
-  // Show the server's `item`: acknowledge it if exactly that revision is already
-  // shown, else load it. `explicit` is a user's own selection.
+  // Show the server's `item`: if exactly that revision is already shown, a user's own
+  // selection (`explicit`) marks it, under whatever unmark it carries now; else load it.
   const adoptItem = useCallback((item: any, { explicit = false }: { explicit?: boolean } = {}) => {
     const applied = appliedRef.current;
     if (applied && applied.id === item.id && applied.revision === revisionOf(item) && applied.taskId === (item.taskId ?? null)) {
-      if (item.unviewed === true) viewAck.acknowledge(item.id, applied.revision, { explicit });
+      const seq = unmarkSeqOf(item);
+      applied.observedSeq = Math.max(applied.observedSeq, seq);
+      if (explicit) applied.markableSeq = seq;
+      if (isUnmarked(item) && seq === applied.markableSeq) markShown(item, applied.revision, seq, { explicit });
       return;
     }
     startLoad(item);
-  }, [startLoad, viewAck]);
+  }, [startLoad, markShown]);
 
   // Make `item` the selection. The pane keeps showing what is applied, read-only,
   // until the item's own source arrives.
@@ -435,7 +454,8 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
     if (selectedItemIdRef.current !== item.id) {
       invalidateLoad();
       deferredLoadRef.current = null;
-      viewAck.cancelRetries(item.id);
+      markOnView.cancelRetries(item.id);
+      stickyRowRef.current = null;
       const r = loadRetryRef.current;
       if (r.timer) clearTimeout(r.timer);
       r.timer = null;
@@ -445,13 +465,14 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
       setRemoteUpdateAvailable(false);
     }
     adoptItem(item, opts);
-  }, [adoptItem, invalidateLoad, viewAck]);
+  }, [adoptItem, invalidateLoad, markOnView]);
 
   // Nothing open.
   const clearSelection = useCallback(() => {
     invalidateLoad();
     deferredLoadRef.current = null;
-    viewAck.cancelRetries(null);
+    markOnView.cancelRetries(null);
+    stickyRowRef.current = null;
     selectedItemIdRef.current = "";
     appliedRef.current = null;
     setAppliedItemId(null);
@@ -463,7 +484,7 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
     setUpstreamLangs([]);
     editorDirtyRef.current = false;
     setRemoteUpdateAvailable(false);
-  }, [bumpEpoch, invalidateLoad, viewAck]);
+  }, [bumpEpoch, invalidateLoad, markOnView]);
 
   // A local edit: it voids any load in flight, so a late result can't overwrite it.
   const noteLocalEdit = useCallback(() => {
@@ -631,7 +652,8 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
   useEffect(() => {
     if (user?.uid) {
       saveQueue.reset();
-      viewAck.reset();
+      markOnView.reset();
+      stickyRowRef.current = null;
       routeResolvedRef.current = null;
       setSaveConflict(null);
       setSaveError(null);
@@ -696,9 +718,15 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
       normalizeLangId((directItem as any).lang) === normalizeLangId(lang) &&
       Number((directItem as any).mark) === mark?.id &&
       (clientId === 'all' || ((directItem as any).client ?? 'console') === clientId);
-    const sourceItems = (directMatchesFilter && !base.some(i => i.id === (directItem as any).id))
+    const withDirect = (directMatchesFilter && !base.some(i => i.id === (directItem as any).id))
       ? [directItem, ...base]
       : base;
+    // The open item marked on view under the unmarked filter stays, shown green, until
+    // the selection or the filter changes (stickyRowRef).
+    const sticky = stickyRowRef.current;
+    const sourceItems = (sticky && mark?.id === UNMARKED_MARK && sticky.id === selectedItemIdRef.current && !withDirect.some(i => i.id === sticky.id))
+      ? [...withDirect, sticky.item]
+      : withDirect;
 
     if (sourceItems.length === 0) {
       setItems([]);
@@ -746,6 +774,7 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
     // list from the stale one by its head — those fall through to keep-or-first.
     const filterKey = `${normalizeLangId(lang)}|${mark?.id}`;
     if (prevFilterKeyRef.current !== null && prevFilterKeyRef.current !== filterKey) {
+      stickyRowRef.current = null;
       if (suppressFilterSelectRef.current) {
         suppressFilterSelectRef.current = false;
       } else {
@@ -758,6 +787,10 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
     prevFilterKeyRef.current = filterKey;
     // A different deep link arms its own first resolution.
     if (routeResolvedRef.current !== null && routeResolvedRef.current !== (initialItemId ?? null)) routeResolvedRef.current = null;
+    // The open item was marked on view and left the unmarked list: it stays selected.
+    const sticky = stickyRowRef.current;
+    if (sticky && sticky.id === selectedItemIdRef.current && !selectFirstPendingRef.current &&
+        !(loadedItems ?? []).some((i: any) => i.id === sticky.id)) return;
 
     const targetItemId = initialItemId ||
       (typeof window !== 'undefined' ? localStorage.getItem(`graffiticode:selected:itemId`) : null);
@@ -948,6 +981,17 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
       const result = await updateItem({ user, id: itemId, name, taskId, mark: newMark, help, isPublic, client: newClient, upstreamLangs: newUpstreamLangs, source, label });
       if (!result) return;
       mergeSaveResult(itemId, result, { contentChanged: taskId !== undefined && taskId !== currentItem.taskId, evict: Boolean(evict) });
+      if (isMarkChanging) {
+        if (Number(newMark) === UNMARKED_MARK) {
+          // Unmark: what this tab marked no longer applies. The open item stays
+          // unmarked until it is reopened (its new unmark is observed, not markable).
+          markOnView.forget(itemId);
+          const applied = appliedRef.current;
+          if (applied && applied.id === itemId) applied.observedSeq = Math.max(applied.observedSeq, unmarkSeqOf(result));
+        }
+        if (stickyRowRef.current?.id === itemId) stickyRowRef.current = null;
+        mutateKey(unmarkedLangsKey(user?.uid));
+      }
 
       // A mark change can come back with a different task (a repost): live sync
       // compares it with what is shown and loads it if it is newer.
@@ -1017,7 +1061,7 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
       const applied = appliedRef.current;
       if (applied && applied.id === itemId && selectedItemIdRef.current === itemId &&
           editSeqRef.current === draft.editSeq && result.savedRevision >= applied.revision) {
-        appliedRef.current = { id: itemId, taskId: result.savedTaskId, revision: result.savedRevision, updated: Math.max(applied.updated, savedUpdated) };
+        appliedRef.current = { ...applied, taskId: result.savedTaskId, revision: result.savedRevision, updated: Math.max(applied.updated, savedUpdated) };
         // An older load in flight would bring older source back.
         const pending = pendingLoadRef.current;
         if (pending && pending.item.id === itemId && pending.revision <= result.savedRevision) {
@@ -1028,7 +1072,7 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
       setSaveError(prev => (prev?.itemId === itemId ? null : prev));
       // The list row takes what the server answered (its current head).
       mergeSaveResult(itemId, result.item, { contentChanged });
-      mutateKey(unviewedLangsKey(userRef.current?.uid));
+      mutateKey(unmarkedLangsKey(userRef.current?.uid));
       break;
     }
     case "failed":
@@ -1088,9 +1132,6 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
       taskId: draftTaskId,
       help: JSON.stringify(editorHelp),
       upstreamLangs,
-      name: selectedItem.name,
-      mark: selectedItem.mark,
-      isPublic: selectedItem.isPublic,
     };
     const persistedUpstream = Array.isArray(selectedItem.upstreamLangs) ? selectedItem.upstreamLangs : [];
     const persistedHelp = typeof selectedItem.help === "string" ? selectedItem.help : JSON.stringify(selectedItem.help ?? []);
@@ -1132,7 +1173,14 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
       (!own || isNewerThanApplied(serverItem, { ...applied, revision: own.revision, updated: own.updated }));
     if (!newer) {
       // Already shown, but its acknowledgement hasn't gone through.
-      if (serverItem.unviewed === true && revisionOf(serverItem) === applied.revision) viewAck.acknowledge(selectedItemId, applied.revision);
+      // A poll observes the item's unmark; only the unmark this tab may mark (set by a
+      // load or an explicit reopen) is marked here: the retry of a mark that failed.
+      // An Unmark from elsewhere leaves it unmarked until it's reopened.
+      const seq = unmarkSeqOf(serverItem);
+      if (revisionOf(serverItem) === applied.revision) {
+        applied.observedSeq = Math.max(applied.observedSeq, seq);
+        if (isUnmarked(serverItem) && seq === applied.markableSeq) markShown(serverItem, applied.revision, seq);
+      }
       return;
     }
     const pending = pendingLoadRef.current;
@@ -1167,36 +1215,38 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
     if (fresh && selectedItemIdRef.current === id) startLoad(fresh, { force: true });
   }, [loadedItems, directItem, saveQueue, startLoad]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // The conflict prompt's Keep mine: the editor's content replaces the newer
-  // revision, and clears its dot only if that save commits.
+  // The conflict prompt's Keep mine: the editor's content replaces the revision the
+  // prompt named, and marks it green (if it was unmarked) only if that save commits.
+  // A fresh read supplies the unmark; if the head moved past the named revision (an
+  // MCP edit while the prompt was open), that edit is shown as a fresh conflict
+  // instead of being overwritten. The save itself stays conditional on the named one.
   const keepMine = useCallback(async () => {
     const conflict = saveConflict;
     const id = selectedItemIdRef.current;
     const u = userRef.current;
-    if (!conflict || conflict.itemId !== id || !u) return;
-    const selectedItem = items.find(item => item.id === id);
-    if (!selectedItem || !taskId) return;
-    let revision = conflict.currentRevision;
-    if (revision === null) {
-      try {
-        revision = revisionOf(await getItem({ user: u, id }));
-      } catch (err) {
-        console.error("Failed to read the item:", err);
-        return;
-      }
+    if (!conflict || conflict.itemId !== id || !u || !taskId) return;
+    let current: any;
+    try {
+      current = await getItem({ user: u, id });
+    } catch (err) {
+      console.error("Failed to read the item:", err);
+      return;
+    }
+    if (!current || selectedItemIdRef.current !== id) return;
+    const head = revisionOf(current);
+    if (conflict.currentRevision !== head) {
+      setSaveConflict({ itemId: id, currentRevision: head });
+      return;
     }
     setSaveConflict(null);
     setRemoteUpdateAvailable(false);
     editorDirtyRef.current = false;
-    saveQueue.keepMine(id, revision, {
+    saveQueue.keepMine(id, conflict.currentRevision, unmarkSeqOf(current), {
       taskId,
       help: JSON.stringify(editorHelp),
       upstreamLangs,
-      name: selectedItem.name,
-      mark: selectedItem.mark,
-      isPublic: selectedItem.isPublic,
     }, editSeqRef.current);
-  }, [saveConflict, items, taskId, editorHelp, upstreamLangs, saveQueue]);
+  }, [saveConflict, taskId, editorHelp, upstreamLangs, saveQueue]);
 
   const retrySave = useCallback(() => {
     const id = selectedItemIdRef.current;
@@ -1205,17 +1255,17 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
     saveQueue.resume(id);
   }, [saveQueue]);
 
-  // Acknowledgements revalidate what shows the dots.
+  // Marking revalidates what shows the squares and dots.
   ackSettledRef.current = (id: string) => {
     mutate();
     if (directItem && (directItem as any).id === id) mutateDirectItem();
-    mutateKey(unviewedLangsKey(userRef.current?.uid));
+    mutateKey(unmarkedLangsKey(userRef.current?.uid));
   };
 
-  // A row shows its dot until the revision it carries is acknowledged.
-  const isRowUnviewed = useCallback((item: any) =>
-    item?.unviewed === true && !viewAck.isAcked(item.id, revisionOf(item)),
-  [viewAck]);
+  // A row's square (lib/marks.ts): empty while unmarked, green once marked here.
+  const rowSquareOf = useCallback((item: any) =>
+    rowSquare(item, (id, revision, seq) => markOnView.isMarked(id, revision, seq), revisionOf),
+  [markOnView]);
 
   // Opening another item drops the banner for the previous one.
   useEffect(() => {
@@ -1529,7 +1579,7 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
                   selectedItemId={selectedItemId}
                   onSelectItem={handleSelectItem}
                   onUpdateItem={handleUpdateItem}
-                  isUnviewed={isRowUnviewed}
+                  rowSquareOf={rowSquareOf}
                   onRefresh={() => mutate()}
                   panelWidth={itemsPanelWidth}
                 />

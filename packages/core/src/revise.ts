@@ -2,7 +2,7 @@
 // packages/mcp-server/src/tools.ts so every transport can share it (Phase 1).
 // MCP keeps its own copy until Phase 3 moves it onto core; until then a
 // baseline test checks the two produce the same generation job.
-import type { WriteOrigin } from "./unviewed.js";
+import type { WriteOrigin } from "./marks.js";
 import { getItem, restoreItemVersion } from "./items.js";
 import { listItemVersions } from "./versions.js";
 import { getTask, readItemDataOrFail } from "./tasks.js";

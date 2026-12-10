@@ -9,7 +9,7 @@ import { registerFirstCreateAttempt, resolveFirstOutcome } from "./lib/workspace
 import { resolveAuth } from "./auth.js";
 import { adoptWorkspaceFromSibling } from "./claims.js";
 import { reserveGeneration } from "./generation-jobs.js";
-import { parseWriteOrigin } from "./unviewed.js";
+import { parseWriteOrigin } from "./marks.js";
 import { assertItemCreateAllowed } from "./access.js";
 import { assertFreePlanPromptLength } from "./lib/free-plan-quota.js";
 

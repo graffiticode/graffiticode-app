@@ -169,6 +169,8 @@ async function graphqlRequest<T>(
         headers: {
           ...buildAuthHeaders(auth),
           "Content-Type": "application/json",
+          // Marks protocol 1 (core/src/marks.ts): send real marks, mark 6 included.
+          "X-GC-Marks": "1",
         },
         body: JSON.stringify({ query, variables }),
         ...(controller ? { signal: controller.signal } : {}),

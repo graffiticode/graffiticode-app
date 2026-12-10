@@ -15,7 +15,7 @@ import GraffiticodeFirebaseProvider from '../components/GraffiticodeFirebaseProv
 import Layout from '../components/layout';
 import { useState, useEffect, useRef } from "react";
 import useLocalStorage from '../hooks/use-local-storage';
-import { marks } from "../components/mark-selector";
+import { marks, markById } from "../components/mark-selector";
 import { clients, findClientById } from "../components/client-selector";
 import { DEFAULT_SORT, DEFAULT_DATE_FILTER } from "../components/items-header-menu";
 import AuthWrapper from '../components/AuthWrapper';
@@ -75,7 +75,7 @@ function ConfiguredApp({
   const defaultLanguage = domainLanguages.length > 0 ? domainLanguages[domainLanguages.length - 1] : {id: "0000", name: "L0000"};
 
   const [language, setLanguage] = useLocalStorage("graffiticode:language", defaultLanguage);
-  const [mark, setMark] = useLocalStorage("graffiticode:items:mark", marks[0]);
+  const [mark, setMark] = useLocalStorage("graffiticode:items:mark", markById(1));
   const [client, setClient] = useLocalStorage("graffiticode:items:client", clients[0]);
   const [sort, setSort] = useLocalStorage("graffiticode:items:sort", DEFAULT_SORT);
   const [dateFilter, setDateFilter] = useLocalStorage("graffiticode:items:dateFilter", DEFAULT_DATE_FILTER);

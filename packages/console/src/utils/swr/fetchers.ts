@@ -7,6 +7,7 @@ import { postApiCompile } from "@graffiticode-app/core/lib/api";
 const buildRequestClient = async ({ token }) => {
   const client = new GraphQLClient("/api", {
     headers: {
+      "X-GC-Marks": "1",
       authorization: token,
     }
   });
@@ -236,6 +237,7 @@ export const parse = async ({ user, lang, src, itemId }: { user: any; lang: stri
   const token = await user.getToken();
   const client = new GraphQLClient("/api", {
     headers: {
+      "X-GC-Marks": "1",
       authorization: token,
     }
   });
@@ -259,6 +261,7 @@ export const postTask = async ({ user, lang, code, item }: { user: any, lang: st
   const token = await user.getToken();
   const client = new GraphQLClient("/api", {
     headers: {
+      "X-GC-Marks": "1",
       authorization: token,
     }
   });
@@ -279,6 +282,7 @@ export const loadTasks = async ({ user, lang, mark }) => {
   //const request = buildRequestClient({ token });
   const client = new GraphQLClient("/api", {
     headers: {
+      "X-GC-Marks": "1",
       authorization: token,
     }
   });
@@ -312,6 +316,7 @@ export const getData = async ({ user, id, connectionId = null }: { user: any; id
   const token = await user.getToken();
   const client = new GraphQLClient("/api", {
     headers: {
+      "X-GC-Marks": "1",
       authorization: token,
     }
   });
@@ -330,6 +335,7 @@ export const getModel = async ({ user, id, stage = 0 }: { user: any; id: string;
   const token = await user.getToken();
   const client = new GraphQLClient("/api", {
     headers: {
+      "X-GC-Marks": "1",
       authorization: token,
     }
   });
@@ -351,6 +357,7 @@ export const getSpec = async ({ user, id }) => {
   const token = await user.getToken();
   const client = new GraphQLClient("/api", {
     headers: {
+      "X-GC-Marks": "1",
       authorization: token,
     }
   });
@@ -429,6 +436,7 @@ export const loadTaskVersions = async ({ user, lang, client: clientId, itemId, l
   const token = await user.getToken();
   const client = new GraphQLClient("/api", {
     headers: {
+      "X-GC-Marks": "1",
       authorization: token,
     }
   });
@@ -491,6 +499,7 @@ export const loadItems = async ({ user, lang, mark, client: clientId }) => {
   const token = await user.getToken();
   const client = new GraphQLClient("/api", {
     headers: {
+      "X-GC-Marks": "1",
       authorization: token,
     }
   });
@@ -514,7 +523,7 @@ export const loadItems = async ({ user, lang, mark, client: clientId }) => {
         publicationConnectionId
         publishedTaskId
         contentRevision
-        unviewed
+        unmarkSeq
         ${LAST_WRITE_SELECTION}
       }
     }
@@ -527,6 +536,7 @@ export const loadItemClientTags = async ({ user, lang }) => {
   const token = await user.getToken();
   const client = new GraphQLClient("/api", {
     headers: {
+      "X-GC-Marks": "1",
       authorization: token,
     }
   });
@@ -545,6 +555,7 @@ export const createItem = async ({ user, lang, name, taskId, mark, help, isPubli
   const token = await user.getToken();
   const client = new GraphQLClient("/api", {
     headers: {
+      "X-GC-Marks": "1",
       authorization: token,
     }
   });
@@ -564,7 +575,7 @@ export const createItem = async ({ user, lang, name, taskId, mark, help, isPubli
         upstreamLangs
         connectionId
         contentRevision
-        unviewed
+        unmarkSeq
         ${LAST_WRITE_SELECTION}
       }
     }
@@ -572,22 +583,23 @@ export const createItem = async ({ user, lang, name, taskId, mark, help, isPubli
   return client.request(mutation, { lang, name, taskId, mark, help, isPublic, client: clientId, upstreamLangs, sourceItemId }).then(data => data.createItem);
 };
 
-// `clientSaveId`/`baseRevision`/`clearUnviewedThrough`: the gallery's conditional save
+// `clientSaveId`/`baseRevision`/`markThrough`: the gallery's conditional save
 // (lib/save-queue.ts). A refused one rejects with a GraphQL error whose extensions carry
 // conflictReason "stale-revision" (and currentRevision) or "generation_in_progress".
-export const updateItem = async ({ user, id, name, taskId, mark, help, isPublic, client: clientId, upstreamLangs, source, label, clientSaveId, baseRevision, clearUnviewedThrough }: { user: any; id: string; name?: string; taskId?: string; mark?: number; help?: string; isPublic?: boolean; client?: string; upstreamLangs?: string[]; source?: string; label?: string; clientSaveId?: string; baseRevision?: number; clearUnviewedThrough?: number }) => {
+export const updateItem = async ({ user, id, name, taskId, mark, help, isPublic, client: clientId, upstreamLangs, source, label, clientSaveId, baseRevision, markThrough }: { user: any; id: string; name?: string; taskId?: string; mark?: number; help?: string; isPublic?: boolean; client?: string; upstreamLangs?: string[]; source?: string; label?: string; clientSaveId?: string; baseRevision?: number; markThrough?: { revision: number; unmarkSeq: number } }) => {
   if (!user) {
     return null;
   }
   const token = await user.getToken();
   const client = new GraphQLClient("/api", {
     headers: {
+      "X-GC-Marks": "1",
       authorization: token,
     }
   });
   const mutation = gql`
-    mutation updateItem($id: String!, $name: String, $taskId: String, $mark: Int, $help: String, $isPublic: Boolean, $client: String, $upstreamLangs: [String!], $source: String, $label: String, $clientSaveId: String, $baseRevision: Int, $clearUnviewedThrough: Int) {
-      updateItem(id: $id, name: $name, taskId: $taskId, mark: $mark, help: $help, isPublic: $isPublic, client: $client, upstreamLangs: $upstreamLangs, source: $source, label: $label, clientSaveId: $clientSaveId, baseRevision: $baseRevision, clearUnviewedThrough: $clearUnviewedThrough) {
+    mutation updateItem($id: String!, $name: String, $taskId: String, $mark: Int, $help: String, $isPublic: Boolean, $client: String, $upstreamLangs: [String!], $source: String, $label: String, $clientSaveId: String, $baseRevision: Int, $markThrough: MarkThroughInput) {
+      updateItem(id: $id, name: $name, taskId: $taskId, mark: $mark, help: $help, isPublic: $isPublic, client: $client, upstreamLangs: $upstreamLangs, source: $source, label: $label, clientSaveId: $clientSaveId, baseRevision: $baseRevision, markThrough: $markThrough) {
         id
         name
         taskId
@@ -604,7 +616,7 @@ export const updateItem = async ({ user, id, name, taskId, mark, help, isPublic,
         publicationConnectionId
         publishedTaskId
         contentRevision
-        unviewed
+        unmarkSeq
         savedRevision
         savedTaskId
         savedUpdated
@@ -614,27 +626,27 @@ export const updateItem = async ({ user, id, name, taskId, mark, help, isPublic,
       }
     }
   `;
-  return client.request(mutation, { id, name, taskId, mark, help, isPublic, client: clientId, upstreamLangs, source, label, clientSaveId, baseRevision, clearUnviewedThrough }).then(data => data.updateItem);
+  return client.request(mutation, { id, name, taskId, mark, help, isPublic, client: clientId, upstreamLangs, source, label, clientSaveId, baseRevision, markThrough }).then(data => data.updateItem);
 };
 
-// The languages with an unviewed item (core/src/unviewed.ts), as the server names them.
-export const loadUnviewedLangs = async ({ user }): Promise<string[]> => {
-  if (!user) return [];
-  const client = new GraphQLClient("/api", { headers: { authorization: await user.getToken() } });
-  const query = gql`query unviewedLangs { unviewedLangs }`;
-  return client.request(query).then((data: any) => data.unviewedLangs || []);
+// The languages with an unmarked item (core/src/marks.ts), as the server names them.
+export const loadUnmarkedLangs = async ({ user }): Promise<string[]> => {
+  const client = new GraphQLClient("/api", { headers: { authorization: await user.getToken(), "X-GC-Marks": "1" } });
+  const query = gql`query unmarkedLangs { unmarkedLangs }`;
+  return client.request(query).then((data: any) => data.unmarkedLangs || []);
 };
 
-// The gallery displayed `revision` of an item. Answers with the item's unviewed state
-// after: still unviewed when newer content landed since.
-export const acknowledgeItemViewed = async ({ user, id, revision }: { user: any; id: string; revision: number }): Promise<{ unviewed: boolean; contentRevision: number }> => {
-  const client = new GraphQLClient("/api", { headers: { authorization: await user.getToken() } });
+// The gallery showed `revision` of an unmarked item, unmarked by `unmarkSeq`: mark it
+// green. Answers with the item's mark state after: still unmarked when it changed or
+// was unmarked again since.
+export const markItemViewed = async ({ user, id, revision, unmarkSeq }: { user: any; id: string; revision: number; unmarkSeq: number }): Promise<{ mark: number; contentRevision: number; unmarkSeq: number }> => {
+  const client = new GraphQLClient("/api", { headers: { authorization: await user.getToken(), "X-GC-Marks": "1" } });
   const mutation = gql`
-    mutation acknowledgeItemViewed($id: String!, $revision: Int!) {
-      acknowledgeItemViewed(id: $id, revision: $revision) { unviewed contentRevision }
+    mutation markItemViewed($id: String!, $revision: Int!, $unmarkSeq: Int!) {
+      markItemViewed(id: $id, revision: $revision, unmarkSeq: $unmarkSeq) { mark contentRevision unmarkSeq }
     }
   `;
-  return client.request(mutation, { id, revision }).then((data: any) => data.acknowledgeItemViewed);
+  return client.request(mutation, { id, revision, unmarkSeq }).then((data: any) => data.markItemViewed);
 };
 
 export const shareItem = async ({ user, itemId, targetUserId }) => {
@@ -644,6 +656,7 @@ export const shareItem = async ({ user, itemId, targetUserId }) => {
   const token = await user.getToken();
   const client = new GraphQLClient("/api", {
     headers: {
+      "X-GC-Marks": "1",
       authorization: token,
     }
   });
@@ -666,6 +679,7 @@ export const getTask = async ({ user, id }) => {
   const token = await user.getToken();
   const client = new GraphQLClient("/api", {
     headers: {
+      "X-GC-Marks": "1",
       authorization: token,
     }
   });
@@ -690,6 +704,7 @@ export const getTaskLangs = async ({ user, id }) => {
   const token = await user.getToken();
   const client = new GraphQLClient("/api", {
     headers: {
+      "X-GC-Marks": "1",
       authorization: token,
     }
   });
@@ -712,6 +727,7 @@ export const getItem = async ({ user, id }) => {
   const token = await user.getToken();
   const client = new GraphQLClient("/api", {
     headers: {
+      "X-GC-Marks": "1",
       authorization: token,
     }
   });
@@ -730,7 +746,7 @@ export const getItem = async ({ user, id }) => {
         client
         upstreamLangs
         contentRevision
-        unviewed
+        unmarkSeq
       }
     }
   `;
