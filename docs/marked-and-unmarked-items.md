@@ -1,11 +1,11 @@
 # Marked and unmarked items
 
-An item is **marked** (green 1, amber 2, red 3, blue 4, hidden 5) or **unmarked** (6). The console shows unmarked as an empty, light-bordered square. Code: `packages/core/src/marks.ts`, `marks-admin.ts`; console `src/lib/marks.ts`.
+An item is **marked** (green 1, amber 2, red 3, blue 4, hidden 5) or **unmarked** (6). Unmarked is a mark like the others: the console offers it, as an empty, light-bordered square, in every mark dropdown (the items filter and each item's own). Code: `packages/core/src/marks.ts`, `marks-admin.ts`; console `src/lib/marks.ts`.
 
 - **What unmarks an item.** These writes, from outside the console, unmark the item:
   - an external create, revision or restore (MCP, OpenAPI)
   - a share, survey-share or claim copy that can render
-  - a user's **Unmark** from the item's ellipsis menu, which works on any mark.
+  - the user choosing unmarked in the item's mark dropdown, from any mark.
 
   Hidden items stay hidden under external writes.
 - **Only the user's own mark change marks an item again.** Viewing never changes a mark. `markItemViewed` and `acknowledgeItemViewed` are kept for consoles that still call them; they answer with the item's state and write nothing. Each transition to 6 increments `unmarkSeq`.
@@ -35,4 +35,4 @@ An item is **marked** (green 1, amber 2, red 3, blue 4, hidden 5) or **unmarked*
 
 ## Legacy UI limitation
 
-Console tabs loaded from release `console-rmxi1al8h` hide an item's dot as soon as they report viewing it. The server no longer marks on view, so the item stays unmarked, but the row's dot in that tab stays hidden until the tab reloads. Its nav and language dots stay lit. Pinned by `tests/baseline/legacy-view-ack.test.ts`. Tabs from `console-rmxi3qk1a` are unaffected: the server answers mark 6 and the row keeps its empty square.
+Console tabs loaded from release `console-rmxi1al8h` hide an item's dot as soon as they report viewing it. The server no longer marks on view, so the item stays unmarked, but the row's dot in that tab stays hidden until the tab reloads. Its nav and language dots stay lit. Pinned by `tests/baseline/legacy-view-ack.test.ts`. Tabs from `console-rmxi3qk1a` are unaffected: the server answers mark 6.

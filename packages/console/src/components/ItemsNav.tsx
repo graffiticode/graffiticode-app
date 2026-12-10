@@ -11,8 +11,6 @@ import { isConnectableLang } from '@graffiticode-app/core/lib/connectable';
 import ShareItemDialog from './ShareItemDialog';
 import CopyItemButton from './CopyItemButton';
 import CopyableId from './CopyableId';
-import MarkSquare from './mark-square';
-import { UNMARKED_MARK, isUnmarked } from '../lib/marks';
 import { createItem, recompileItem } from '../utils/swr/fetchers';
 import { elideCompoundId } from '../utils';
 import { generateThumbnail } from '../lib/generate-thumbnail';
@@ -313,20 +311,6 @@ function EllipsisMenu({ itemId, name, taskId, mark, isPublic, sharedWith = [], l
               )}
 
               <div className="mt-4 border-t pt-4">
-                {Number(mark) !== UNMARKED_MARK && (
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onChange({ itemId, mark: UNMARKED_MARK });
-                      onClose();
-                    }}
-                    className="flex items-center w-full px-3 py-2 text-xs text-gray-700 hover:bg-gray-100 rounded-none"
-                    title="Mark this item unmarked, as if it had just arrived"
-                  >
-                    <MarkSquare className="mr-2 h-3 w-3" />
-                    <span>Unmark</span>
-                  </button>
-                )}
                 <CopyItemButton onCopy={copyItem} onCopied={() => { onClose(); onRefresh(); }} disabled={!user} />
                 {!isSnapLang && (
                   <button
@@ -486,7 +470,6 @@ const ItemsNav = forwardRef(function ItemsNav({ items, selectedItemId, onSelectI
                     {item.sharedFrom && (
                       <UserIcon className="h-3 w-3 ml-1 text-gray-400 flex-shrink-0" title={`From ${item.sharedFrom}`} />
                     )}
-                    {isUnmarked(item) && <MarkSquare className="ml-1.5" />}
                   </button>
                   { item.id === showId &&
                     <EllipsisMenu

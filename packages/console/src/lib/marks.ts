@@ -26,5 +26,4 @@ export const marks: Mark[] = [
 export const markById = (id: unknown): Mark =>
   marks.find(m => m.id === Number(id)) ?? marks.find(m => m.id === GREEN_MARK)!;
 
-export const isUnmarked = (item: any) => Number(item?.mark) === UNMARKED_MARK;
 
