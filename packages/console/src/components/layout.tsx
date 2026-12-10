@@ -1,4 +1,6 @@
 import Image from 'next/image';
+import UnviewedDot from './unviewed-dot';
+import { useUnviewedLangs } from '../hooks/use-unviewed-langs';
 import { Fragment, useEffect, useState } from 'react';
 import { Disclosure, Menu, Transition } from '@headlessui/react';
 import Link from 'next/link';
@@ -48,6 +50,12 @@ function classNames(...classes) {
 
 export default function Layout({ children, language, setLanguage, mark, setMark }) {
   const { user } = useGraffiticodeAuth();
+  // A dot on the Items link while any language has an item not yet shown here.
+  const unviewedLangs = useUnviewedLangs();
+  const itemsUnviewed = Boolean(user) && unviewedLangs.size > 0;
+  const navDot = (name: string) => name === 'Items' && itemsUnviewed
+    ? <UnviewedDot className="absolute top-1 right-1" label="Items with new content" />
+    : null;
   // The installation's support channels (see pages/support.tsx); a missing one isn't shown.
   const { brand } = usePublicConfig();
   const supportForum = brand.links.support ?? brand.links.forum;
@@ -142,11 +150,12 @@ export default function Layout({ children, language, setLanguage, mark, setMark 
                                   currentName === pathName
                                     ? 'bg-gray-700 text-white font-semibold ring-1 ring-gray-500'
                                     : 'text-gray-300 hover:text-white hover:bg-gray-700/50',
-                                  'px-3 py-2 rounded-none text-sm tracking-wide font-medium'
+                                  'relative px-3 py-2 rounded-none text-sm tracking-wide font-medium'
                                 )}
                                 aria-current={item.current ? 'page' : undefined}
                               >
                               {item.name}
+                              {navDot(item.name)}
                               </Link>
                             );
                           })
@@ -287,11 +296,12 @@ export default function Layout({ children, language, setLanguage, mark, setMark 
                         item.current
                           ? 'bg-gray-700 text-white font-semibold ring-1 ring-gray-500'
                           : 'text-gray-300 hover:text-white hover:bg-gray-700/50',
-                        'block px-3 py-2 rounded-none text-base font-medium'
+                        'relative block px-3 py-2 rounded-none text-base font-medium'
                       )}
                       aria-current={item.current ? 'page' : undefined}
                     >
                       {item.name}
+                      {navDot(item.name)}
                     </Disclosure.Button>
                   ))}
                   {specsMenu.map((item) => (

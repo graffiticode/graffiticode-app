@@ -1,9 +1,9 @@
-import { Fragment, useCallback, useState, useEffect, useRef } from 'react'
+import { Fragment, useCallback, useMemo, useState, useEffect, useRef } from 'react'
 import { ITEM_RUN_EVENT } from './ItemConnection';
 import { viewConnectionId } from '@graffiticode-app/core/lib/connectable';
 import { canRetryWrite, describeWriteProblem } from '@graffiticode-app/core/lib/write-errors';
 import Link from 'next/link';
-import useSWR from "swr";
+import useSWR, { mutate as mutateKey } from "swr";
 import { useRouter } from 'next/router';
 import { Dialog, Transition, Menu } from '@headlessui/react'
 import {
@@ -13,7 +13,7 @@ import {
 import Editor from './editor';
 import { ImageGallery } from './ImageGallery';
 import SignIn from "./SignIn";
-import { getAccessToken, loadItems, loadItemClientTags, createItem, updateItem, getData, getItem, getTask, compile, loadTaskVersions, retryItemWrite } from '../utils/swr/fetchers';
+import { getAccessToken, loadItems, loadItemClientTags, createItem, updateItem, getData, getItem, getTask, compile, loadTaskVersions, retryItemWrite, acknowledgeItemViewed } from '../utils/swr/fetchers';
 import { readItemsCache, writeItemsCache } from '../utils/items-cache';
 import useGraffiticodeAuth from "@graffiticode/auth-react";
 import FormView from "./FormView";
@@ -34,6 +34,10 @@ import { usePublicConfig } from "../lib/public-config";
 // Newest N versions of the open item. Defined next to the merge that reads it,
 // which needs to know when a history came back truncated.
 import { ITEM_VERSIONS_LIMIT } from "../utils/itemVersions";
+import { SaveQueue, classifySaveError, retryDelayMs, type SaveQueueEvent } from "../lib/save-queue";
+import { ViewAcknowledger } from "../lib/view-ack";
+import { appliedOf, isNewerThanApplied, parseHelp, revisionOf, type AppliedItem, type DeferredLoad, type PendingLoad } from "../lib/open-item";
+import { unviewedLangsKey } from "../hooks/use-unviewed-langs";
 
 const normalizeLangId = (raw: any): string | null => {
   if (raw === null || raw === undefined) return null;
@@ -146,18 +150,42 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
   const [ upstreamLangs, setUpstreamLangs ] = useState<string[]>([]);
   // Live-sync: true while the open editor holds unsaved local edits. Gates the
   // write-back effect so a poll/adopt never pushes stale local state back, and
-  // distinguishes a local edit from a remote one. Baselines track the server
-  // snapshot we're synced to so a stale poll can't revert our own save.
+  // distinguishes a local edit from a remote one.
   const editorDirtyRef = useRef(false);
-  // The last save the write-back effect sent, per item. The items list only
-  // catches up when that save returns, so until then a second trigger (a code
-  // and a help change landing separately) still looks like a change and would
-  // send the identical save again — and, for an item that writes through a
-  // connection, race its write.
-  const lastSentSaveRef = useRef<{ itemId: string; signature: string } | null>(null);
-  const baselineTaskIdRef = useRef<string | null>(null);
-  const baselineUpdatedRef = useRef(0);
+  // What the editor actually shows (lib/open-item.ts): written only when a load's
+  // source has been applied, or when our own confirmed save is the content shown.
+  // Live sync compares the server against it, so a load that failed or was
+  // cancelled leaves the item newer than what is applied, and is retried.
+  const appliedRef = useRef<AppliedItem | null>(null);
+  const [ appliedItemId, setAppliedItemId ] = useState<string | null>(null);
+  // The load in flight. A token makes every older load (and its result) void:
+  // a newer load, a local edit, clearing the selection, an account change.
+  const loadTokenRef = useRef(0);
+  const pendingLoadRef = useRef<PendingLoad | null>(null);
+  // A load that finished while a save of the same item was still pending; it is
+  // reconciled when that item's save queue drains.
+  const deferredLoadRef = useRef<DeferredLoad | null>(null);
+  // Bumped whenever the pane's content changes identity. Editor callbacks are
+  // bound to it, so async work started for earlier content (a parse, a task post,
+  // a help-history fetch) can't write into what is shown now.
+  const editorEpochRef = useRef(0);
+  const [ editorEpoch, setEditorEpoch ] = useState(0);
+  // Counts local edits; a save's response moves the applied state only if no
+  // edit came after it.
+  const editSeqRef = useRef(0);
+  // Re-runs live sync when nothing it depends on changed (a retry after a failed
+  // load, a cancelled load, a drained save queue).
+  const [ syncTick, setSyncTick ] = useState(0);
+  const loadRetryRef = useRef<{ failures: number; timer: ReturnType<typeof setTimeout> | null }>({ failures: 0, timer: null });
   const [ remoteUpdateAvailable, setRemoteUpdateAvailable ] = useState(false);
+  // A save refused because the item moved on (or found it moved on): the local
+  // draft is kept until the user loads the remote content or keeps theirs.
+  const [ saveConflict, setSaveConflict ] = useState<{ itemId: string; currentRevision: number | null } | null>(null);
+  const [ saveError, setSaveError ] = useState<{ itemId: string; stopped: boolean } | null>(null);
+  // Re-renders the rows' dots when an acknowledgement starts or settles.
+  const [ , setAckVersion ] = useState(0);
+  // The deep link's first resolution: the direct-item fallback applies only to it.
+  const routeResolvedRef = useRef<string | null>(null);
   const [ editorPanelWidth, setEditorPanelWidth ] = useState(() => {
     const saved = typeof window !== 'undefined' ? localStorage.getItem('graffiticode:editorPanelWidth') : null;
     return saved ? parseFloat(saved) : 50;
@@ -256,41 +284,240 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
     return () => window.removeEventListener('message', handleMessage);
   }, []);
 
-  // Load source code for an item via its taskId
-  const loadItemSource = useCallback(async (itemId: string, itemTaskId: string) => {
-    if (!itemTaskId || !user) {
-      setEditorCode("");
-      return;
-    }
-    const taskData = await getTask({ user, id: itemTaskId });
-    setEditorCode(taskData?.src || "");
-  }, [user]);
+  // Latest values for the async paths below, which outlive the render that started them.
+  const userRef = useRef(user);
+  userRef.current = user;
+  const selectedItemIdRef = useRef<string | null>(null);
 
-  // Record the server snapshot the open editor is synced to, and clear the
-  // dirty flag. Called whenever an item is loaded/selected (a clean load).
-  const syncOpenBaseline = useCallback((item: any) => {
-    baselineTaskIdRef.current = item?.taskId ?? null;
-    baselineUpdatedRef.current = Number(item?.updated) || 0;
+  // Content saves (lib/save-queue.ts) and acknowledgements (lib/view-ack.ts). Their
+  // events are handled further down, once the list's state exists.
+  const saveEventRef = useRef<(e: SaveQueueEvent) => void>(() => {});
+  const ackSettledRef = useRef<(id: string) => void>(() => {});
+  const saveQueueRef = useRef<SaveQueue | null>(null);
+  if (!saveQueueRef.current) {
+    saveQueueRef.current = new SaveQueue({
+      send: async (itemId, draft) => {
+        const r = await updateItem({
+          user: userRef.current, id: itemId, name: draft.name, taskId: draft.taskId, mark: draft.mark, help: draft.help,
+          isPublic: draft.isPublic, upstreamLangs: draft.upstreamLangs, source: draft.source, label: draft.label,
+          clientSaveId: draft.clientSaveId, baseRevision: draft.baseRevision ?? undefined, clearUnviewedThrough: draft.clearUnviewedThrough,
+        });
+        return {
+          savedRevision: Number(r?.savedRevision ?? 0), savedTaskId: r?.savedTaskId ?? null, savedUpdated: r?.savedUpdated ?? null,
+          headRevision: Number(r?.headRevision ?? r?.savedRevision ?? 0), headTaskId: r?.headTaskId ?? null, item: r,
+        };
+      },
+      classify: classifySaveError,
+      onEvent: (e) => saveEventRef.current(e),
+      hasLocalDraft: (itemId) => selectedItemIdRef.current === itemId && editorDirtyRef.current,
+    });
+  }
+  const saveQueue = saveQueueRef.current;
+  const ackRef = useRef<ViewAcknowledger | null>(null);
+  if (!ackRef.current) {
+    ackRef.current = new ViewAcknowledger({
+      send: (id, revision) => acknowledgeItemViewed({ user: userRef.current, id, revision }),
+      stillDisplayed: (id, revision) => appliedRef.current?.id === id && appliedRef.current.revision === revision,
+      onSettled: (id) => ackSettledRef.current(id),
+      onChange: () => setAckVersion(v => v + 1),
+    });
+  }
+  const viewAck = ackRef.current;
+  useEffect(() => () => { viewAck.reset(); saveQueue.reset(); }, [viewAck, saveQueue]);
+
+  // Every older load, and its result, is void from here.
+  const invalidateLoad = useCallback(() => {
+    loadTokenRef.current += 1;
+    if (pendingLoadRef.current) {
+      pendingLoadRef.current = null;
+      // A cancelled refresh: live sync looks again (and, with the editor now
+      // dirty, offers the reload prompt).
+      setSyncTick(t => t + 1);
+    }
+  }, []);
+
+  const bumpEpoch = useCallback(() => {
+    editorEpochRef.current += 1;
+    setEditorEpoch(editorEpochRef.current);
+  }, []);
+
+  // Show `item` with its source: the only place the applied state advances from a load.
+  const applyLoaded = useCallback((item: any, src: string) => {
+    pendingLoadRef.current = null;
+    const r = loadRetryRef.current;
+    r.failures = 0;
+    if (r.timer) { clearTimeout(r.timer); r.timer = null; }
+    const applied = appliedOf(item);
+    appliedRef.current = applied;
+    setAppliedItemId(applied.id);
+    bumpEpoch();
     editorDirtyRef.current = false;
     setRemoteUpdateAvailable(false);
-  }, []);
+    setSaveConflict(prev => (prev && prev.itemId === applied.id ? null : prev));
+    versionSourceRef.current = undefined;
+    versionLabelRef.current = undefined;
+    setTaskId(item.taskId ?? "");
+    setEditorCode(src);
+    setEditorHelp(parseHelp(item.help));
+    setUpstreamLangs(Array.isArray(item.upstreamLangs) ? item.upstreamLangs : []);
+    saveQueue.rebase(applied.id, applied.revision);
+    if (item.unviewed === true) viewAck.acknowledge(applied.id, applied.revision);
+  }, [bumpEpoch, saveQueue, viewAck]);
 
-  // Editor change callbacks that also mark the open editor dirty. Only real
-  // user edits reach these (Editor fires onCodeChange/onHelpChange only when
-  // the value diverges from initialCode/initialHelp), so this is a reliable
-  // "the user changed something" signal that gates the write-back effect.
-  const handleEditorCodeChange = useCallback((code: string) => {
+  // A finished load: applied only if nothing superseded it, the same account and
+  // item are still current, no save of the item is pending, and it is still newer
+  // than what is shown.
+  const settleLoad = useCallback((load: PendingLoad, src: string | null) => {
+    if (loadTokenRef.current !== load.token) return;
+    if (userRef.current?.uid !== load.uid || selectedItemIdRef.current !== load.item.id) {
+      pendingLoadRef.current = null;
+      return;
+    }
+    if (src === null) {
+      // Failed or empty: what is applied doesn't move, and a timer looks again.
+      pendingLoadRef.current = null;
+      const r = loadRetryRef.current;
+      r.failures += 1;
+      if (r.timer) clearTimeout(r.timer);
+      r.timer = setTimeout(() => { r.timer = null; setSyncTick(t => t + 1); }, retryDelayMs(r.failures));
+      return;
+    }
+    if (!saveQueue.isDrained(load.item.id)) {
+      pendingLoadRef.current = null;
+      const prev = deferredLoadRef.current;
+      if (!prev || prev.item.id !== load.item.id || load.revision > prev.revision) {
+        deferredLoadRef.current = { ...load, src, epoch: editorEpochRef.current };
+      }
+      return;
+    }
+    if (!load.force && !isNewerThanApplied(load.item, appliedRef.current)) {
+      pendingLoadRef.current = null;
+      return;
+    }
+    applyLoaded(load.item, src);
+  }, [applyLoaded, saveQueue]);
+
+  // Load `item`'s source and show it once it arrives (settleLoad).
+  const startLoad = useCallback((item: any, { force = false }: { force?: boolean } = {}) => {
+    const u = userRef.current;
+    if (!u) return;
+    loadTokenRef.current += 1;
+    const load: PendingLoad = { token: loadTokenRef.current, uid: u.uid, item, revision: revisionOf(item), force };
+    pendingLoadRef.current = load;
+    if (!item.taskId) {
+      // Nothing to fetch: an item with no task shows an empty, editable pane at once.
+      settleLoad(load, "");
+      return;
+    }
+    getTask({ user: u, id: item.taskId }).then(
+      (task) => settleLoad(load, typeof task?.src === "string" ? task.src : null),
+      (err) => {
+        console.error("Failed to load item source:", err);
+        settleLoad(load, null);
+      },
+    );
+  }, [settleLoad]);
+
+  // Show the server's `item`: acknowledge it if exactly that revision is already
+  // shown, else load it. `explicit` is a user's own selection.
+  const adoptItem = useCallback((item: any, { explicit = false }: { explicit?: boolean } = {}) => {
+    const applied = appliedRef.current;
+    if (applied && applied.id === item.id && applied.revision === revisionOf(item) && applied.taskId === (item.taskId ?? null)) {
+      if (item.unviewed === true) viewAck.acknowledge(item.id, applied.revision, { explicit });
+      return;
+    }
+    startLoad(item);
+  }, [startLoad, viewAck]);
+
+  // Make `item` the selection. The pane keeps showing what is applied, read-only,
+  // until the item's own source arrives.
+  const selectItem = useCallback((item: any, opts: { explicit?: boolean } = {}) => {
+    if (selectedItemIdRef.current !== item.id) {
+      invalidateLoad();
+      deferredLoadRef.current = null;
+      viewAck.cancelRetries(item.id);
+      const r = loadRetryRef.current;
+      if (r.timer) clearTimeout(r.timer);
+      r.timer = null;
+      r.failures = 0;
+      selectedItemIdRef.current = item.id;
+      setSelectedItemId(item.id);
+      setRemoteUpdateAvailable(false);
+    }
+    adoptItem(item, opts);
+  }, [adoptItem, invalidateLoad, viewAck]);
+
+  // Nothing open.
+  const clearSelection = useCallback(() => {
+    invalidateLoad();
+    deferredLoadRef.current = null;
+    viewAck.cancelRetries(null);
+    selectedItemIdRef.current = "";
+    appliedRef.current = null;
+    setAppliedItemId(null);
+    bumpEpoch();
+    setSelectedItemId("");
+    setTaskId("");
+    setEditorCode("");
+    setEditorHelp([]);
+    setUpstreamLangs([]);
+    editorDirtyRef.current = false;
+    setRemoteUpdateAvailable(false);
+  }, [bumpEpoch, invalidateLoad, viewAck]);
+
+  // A local edit: it voids any load in flight, so a late result can't overwrite it.
+  const noteLocalEdit = useCallback(() => {
     editorDirtyRef.current = true;
-    setEditorCode(code);
-  }, []);
-  const handleEditorHelpChange = useCallback((help: any) => {
-    editorDirtyRef.current = true;
-    setEditorHelp(help);
-  }, []);
-  const handleEditorUpstreamChange = useCallback((next: any) => {
-    editorDirtyRef.current = true;
-    setUpstreamLangs(next);
-  }, []);
+    editSeqRef.current += 1;
+    invalidateLoad();
+  }, [invalidateLoad]);
+
+  // Editor callbacks, bound to the content they were created for: a call from
+  // async work begun for earlier content does nothing. The Editor is remounted
+  // per epoch (its key), so its own state starts over with the content.
+  const editorCallbacks = useMemo(() => {
+    const epoch = editorEpoch;
+    const current = () => epoch === editorEpochRef.current;
+    return {
+      setTaskId: (newTaskId: string, source?: string, label?: string) => {
+        if (!current()) return;
+        noteLocalEdit();
+        setTaskIdWithSource(newTaskId, source, label);
+      },
+      onCodeChange: (code: string) => {
+        if (!current()) return;
+        noteLocalEdit();
+        setEditorCode(code);
+      },
+      onHelpChange: (help: any) => {
+        if (!current()) return;
+        noteLocalEdit();
+        setEditorHelp(help);
+      },
+      setUpstreamLangs: (next: any) => {
+        if (!current()) return;
+        noteLocalEdit();
+        setUpstreamLangs(next);
+      },
+      // A prior task from the help panel becomes the item's current state.
+      onLoadTaskFromHelp: async (taskIdToLoad: string) => {
+        const u = userRef.current;
+        if (!taskIdToLoad || !u || !current()) return;
+        try {
+          const taskData = await getTask({ user: u, id: taskIdToLoad });
+          if (!taskData || !current()) return;
+          noteLocalEdit();
+          setTaskIdWithSource(taskIdToLoad, "editor");
+          setEditorCode(taskData.src || "");
+          // A compound chain carries its upstreams; without this the previous
+          // item's upstreamLangs would be persisted and fed to the compiler.
+          if (Array.isArray(taskData.langs)) setUpstreamLangs(taskData.langs.slice(1));
+        } catch (error) {
+          console.error('Failed to load task from help panel:', error);
+        }
+      },
+    };
+  }, [editorEpoch, noteLocalEdit, setTaskIdWithSource]);
 
   // Load items from the API. Seed from localStorage so the nav paints instantly
   // on reload, then revalidate in the background.
@@ -362,7 +589,7 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
   }, [mutate]);
 
   // Load a single item directly when initialItemId is provided (e.g., from URL)
-  const { data: directItem, isLoading: isLoadingDirectItem } = useSWR(
+  const { data: directItem, isLoading: isLoadingDirectItem, mutate: mutateDirectItem } = useSWR(
     user && initialItemId ? `item-${user.uid}-${initialItemId}` : null,
     () => getItem({ user, id: initialItemId }),
     {
@@ -400,17 +627,18 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
   );
 
   // Clear items and selected item when user changes to prevent stale state
+  // (and nothing of the previous account's is saved, acknowledged or applied).
   useEffect(() => {
     if (user?.uid) {
+      saveQueue.reset();
+      viewAck.reset();
+      routeResolvedRef.current = null;
+      setSaveConflict(null);
+      setSaveError(null);
       setItems([]);
-      setSelectedItemId(null);
-      setTaskId(null);
-      setEditorCode("");
-      setEditorHelp([]);
-      setUpstreamLangs([]);
-      syncOpenBaseline(null);
+      clearSelection();
     }
-  }, [user?.uid, syncOpenBaseline]);
+  }, [user?.uid]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Popup editor (hideItemsNav) collapses the gallery to just the deep-linked
   // item. The in-app /items/[id] view should NOT collapse the list — the user
@@ -422,16 +650,9 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
       // Only do the full editor populate on the initial load of this item.
       // Subsequent polled changes to the SAME item are handled by the adopt
       // effect, so we don't clobber in-progress edits on every poll.
-      if (selectedItemId !== directItem.id) {
-        setSelectedItemId(directItem.id);
-        setTaskId(directItem.taskId);
-        setEditorHelp(typeof directItem.help === "string" ? JSON.parse(directItem.help || "[]") : (directItem.help || []));
-        setUpstreamLangs(Array.isArray(directItem.upstreamLangs) ? directItem.upstreamLangs : []);
-        loadItemSource(directItem.id, directItem.taskId);
-        syncOpenBaseline(directItem);
-      }
+      if (selectedItemId !== directItem.id) selectItem(directItem);
     }
-  }, [directItem, initialItemId, hideItemsNav, selectedItemId, loadItemSource, syncOpenBaseline]);
+  }, [directItem, initialItemId, hideItemsNav, selectedItemId, selectItem]);
 
   // Sync the language selector to the deep-linked item's lang. Runs in both
   // modes (popup editor + in-app /items/[id]) so the surrounding chrome (form,
@@ -529,40 +750,21 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
         suppressFilterSelectRef.current = false;
       } else {
         selectFirstPendingRef.current = true;
+        // A filter change by the user resolves the route: the deep link's direct
+        // item never comes back on a later poll of an empty list.
+        routeResolvedRef.current = initialItemId ?? null;
       }
     }
     prevFilterKeyRef.current = filterKey;
-
-    const clearOpenItem = () => {
-      setSelectedItemId("");
-      setTaskId("");
-      setEditorCode("");
-      setEditorHelp([]);
-      setUpstreamLangs([]);
-      syncOpenBaseline(null);
-    };
-
-    if (!loadedItems || loadedItems.length === 0) {
-      // Empty list: clear the code/form views when there's nothing to preserve
-      // (no deep-link) or the user filtered into an empty list. Read-after-write
-      // lag on a deep-link keeps the open item until the list catches up.
-      if (!initialItemId || selectFirstPendingRef.current) {
-        selectFirstPendingRef.current = false;
-        clearOpenItem();
-      }
-      return;
-    }
+    // A different deep link arms its own first resolution.
+    if (routeResolvedRef.current !== null && routeResolvedRef.current !== (initialItemId ?? null)) routeResolvedRef.current = null;
 
     const targetItemId = initialItemId ||
       (typeof window !== 'undefined' ? localStorage.getItem(`graffiticode:selected:itemId`) : null);
     const pickItem = (item) => {
-      if (item.id === selectedItemId) return; // selection unchanged → skip reload
-      setSelectedItemId(item.id);
-      setTaskId(item.taskId);
-      setEditorHelp(typeof item.help === "string" ? JSON.parse(item.help || "[]") : (item.help || []));
-      setUpstreamLangs(Array.isArray(item.upstreamLangs) ? item.upstreamLangs : []);
-      loadItemSource(item.id, item.taskId);
-      syncOpenBaseline(item);
+      routeResolvedRef.current = initialItemId ?? null;
+      if (item.id === selectedItemId) return; // selection unchanged; live sync handles its updates
+      selectItem(item);
       // Keep nav/localStorage + URL in sync when the resolved item changes (e.g.
       // after a language switch auto-opens a different item), like
       // handleSelectItem does — but without promoting the /items index to detail.
@@ -571,6 +773,25 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
         router.replace(`/items/${item.id}`, undefined, { shallow: true });
       }
     };
+
+    if (!loadedItems || loadedItems.length === 0) {
+      // A cold deep link whose item the list doesn't have yet (read-after-write
+      // lag, e.g. just claimed): show the direct read, but only on the route's
+      // first resolution and never over a filter change the user made.
+      if (initialItemId && !selectFirstPendingRef.current && routeResolvedRef.current !== initialItemId &&
+          directItem && (directItem as any).id === initialItemId) {
+        pickItem(directItem);
+        return;
+      }
+      // Empty list: clear the code/form views when there's nothing to preserve
+      // (no deep-link) or the user filtered into an empty list. Read-after-write
+      // lag on a deep-link keeps the open item until the list catches up.
+      if (!initialItemId || selectFirstPendingRef.current) {
+        selectFirstPendingRef.current = false;
+        clearSelection();
+      }
+      return;
+    }
 
     // User changed the mark/lang/client filter → select the first item of the
     // new list. Wait until loadedItems reflects the new filter: keepPreviousData
@@ -658,12 +879,8 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
         setItems(prevItems => [newItem, ...prevItems]);
         // Keep the SWR cache in sync so subsequent sort/filter changes see the new item.
         mutate(prev => (prev ? [newItem, ...prev] : prev), { revalidate: false });
-        setSelectedItemId(newItem.id);
-        setTaskId(newItem.taskId);
-        setEditorHelp(typeof newItem.help === "string" ? JSON.parse(newItem.help || "[]") : (newItem.help || []));
-        setUpstreamLangs(Array.isArray(newItem.upstreamLangs) ? newItem.upstreamLangs : []);
-        loadItemSource(newItem.id, newItem.taskId);
-        syncOpenBaseline(newItem);
+        // Nothing to load: the empty pane is the item, editable at once.
+        selectItem(newItem);
         broadcastSelection('itemId', newItem.id, normalizeLangId((newItem as any).lang ?? lang));
         // Mirror handleSelectItem URL handling so initialItemId follows the
         // new item; otherwise the selection-resolution effect snaps back to
@@ -681,146 +898,171 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
     }
   };
 
+  // A save's response for `itemId` (metadata saves here, content saves from the
+  // queue): the banner, the preview reload and the list and cache rows.
+  const mergeSaveResult = (itemId: string, result: any, { contentChanged, evict = false }: { contentChanged: boolean; evict?: boolean }) => {
+    if (selectedItemIdRef.current === itemId && contentChanged && result?.taskId) {
+      // The version row committed with the save (or before updateItem returned),
+      // so one revalidate brings it into the transcript without waiting on a poll.
+      mutateItemVersions();
+      // A new version's write through the current connection: a failure or a
+      // skip (no connection) raises the banner; any other outcome clears it.
+      const write = result.lastWrite;
+      setRetryWriteError(null);
+      setWriteBanner(write && write.taskId === result.taskId && describeWriteProblem(write, brandName)
+        ? { itemId, taskId: result.taskId }
+        : null);
+    }
+    // A new version of a connectable item was written through the current
+    // connection before updateItem returned. The preview may already have
+    // loaded that version's (not yet stored) result, so reload it.
+    if (contentChanged && result?.lastWrite?.status === 'ok' && result.lastWrite.taskId === result.taskId) {
+      window.dispatchEvent(new CustomEvent(ITEM_RUN_EVENT, { detail: { itemId } }));
+    }
+    const merge = (list) => {
+      if (!list) return list;
+      if (evict) return list.filter(item => item.id !== itemId);
+      return list.map(item => (item.id === itemId ? { ...item, ...result } : item));
+    };
+    setItems(prev => merge(prev));
+    // Keep the SWR cache in sync so the client-side sort/filter recompute
+    // (which derives from `loadedItems`) sees the latest values.
+    mutate(prev => merge(prev), { revalidate: false });
+  };
+
+  // Metadata saves from the list (rename, mark, visibility, app). Content goes
+  // through the save queue.
   const handleUpdateItem = async ({ itemId, name, taskId, mark: newMark, help, isPublic, client: newClient, upstreamLangs: newUpstreamLangs, source, label }: { itemId: string; name?: any; taskId?: any; mark?: any; help?: any; isPublic?: any; client?: any; upstreamLangs?: string[]; source?: string; label?: string }) => {
     // Prevent updates with stale item IDs - check both items array and ensure we have a valid user
     const currentItem = items.find(item => item.id === itemId);
-    if (!itemId || !currentItem || !user?.uid) {
+    if (!itemId || !currentItem || !user?.uid || items.length === 0) {
       return;
     }
-
-    // Additional check: ensure the current items were loaded for the current user context
-    // by checking that we have items loaded and they are for the current language/mark
-    if (items.length === 0) {
-      return;
-    }
-
-    // Check if we're changing the mark
-    const isMarkChanging = newMark !== undefined && currentItem && currentItem.mark !== newMark;
+    const isMarkChanging = newMark !== undefined && currentItem.mark !== newMark;
     const currentFilterMark = mark?.id;
-
-    const isClientChanging = newClient !== undefined && currentItem && (currentItem.client ?? 'console') !== newClient;
-
-    // Then update backend
+    const isClientChanging = newClient !== undefined && (currentItem.client ?? 'console') !== newClient;
+    const evict =
+      (isMarkChanging && currentFilterMark && newMark !== currentFilterMark) ||
+      (isClientChanging && clientId !== 'all' && newClient !== clientId);
     try {
       const result = await updateItem({ user, id: itemId, name, taskId, mark: newMark, help, isPublic, client: newClient, upstreamLangs: newUpstreamLangs, source, label });
+      if (!result) return;
+      mergeSaveResult(itemId, result, { contentChanged: taskId !== undefined && taskId !== currentItem.taskId, evict: Boolean(evict) });
 
-      // Advance the open-editor baseline so the adopt effect treats this write as
-      // our own (not a remote change) even before the next poll lands.
-      if (selectedItemId === itemId && result) {
-        if (result.taskId) baselineTaskIdRef.current = result.taskId;
-        baselineUpdatedRef.current = Number(result.updated) || baselineUpdatedRef.current;
-        // updateItem awaits recordVersion before returning, so by now the version
-        // doc is committed — one revalidate here covers every writer (the
-        // debounced editor persist, chat, mark changes, restore) and the new row
-        // reaches the transcript without waiting on the poll.
-        if (result.taskId) mutateItemVersions();
-      }
-
-      // A new version's write through the current connection: a failure or a
-      // skip (no connection) raises the banner; any other outcome clears it.
-      if (result && taskId !== undefined && taskId !== currentItem.taskId && selectedItemId === itemId) {
-        const write = result.lastWrite;
-        setRetryWriteError(null);
-        setWriteBanner(write && write.taskId === result.taskId && describeWriteProblem(write, brandName)
-          ? { itemId, taskId: result.taskId }
-          : null);
-      }
-
-      // A new version of a connectable item was written through the current
-      // connection before updateItem returned. The preview may already have
-      // loaded that version's (not yet stored) result, so reload it.
-      if (result && taskId !== undefined && taskId !== currentItem.taskId &&
-          result.lastWrite?.status === 'ok' && result.lastWrite.taskId === result.taskId) {
-        window.dispatchEvent(new CustomEvent(ITEM_RUN_EVENT, { detail: { itemId } }));
-      }
-
-      // If mark changed and this is the selected item, we need to reload the task data
-      if (isMarkChanging && selectedItemId === itemId && result && result.taskId) {
-        setTaskId(result.taskId);
-        if (result.help !== undefined) {
-          setEditorHelp(typeof result.help === "string" ? JSON.parse(result.help || "[]") : (result.help || []));
-        }
-        loadItemSource(itemId, result.taskId);
-      }
-
-      // Update local state after successful backend update
-      setItems(prevItems => {
-        // If mark is changing and we're filtering by mark, remove the item
-        if (isMarkChanging && currentFilterMark && newMark !== currentFilterMark) {
-          return prevItems.filter(item => item.id !== itemId);
-        }
-        // If client is changing and we're filtering by a specific client, remove the item
-        if (isClientChanging && clientId !== 'all' && newClient !== clientId) {
-          return prevItems.filter(item => item.id !== itemId);
-        }
-        // Otherwise, update the item in place with the result from backend
-        const updated = prevItems.map(item =>
-          item.id === itemId
-            ? {
-                ...item,
-                ...result,  // Use the full result from backend
-              }
-            : item
-        );
-        return updated;
-      });
-
-      // Keep the SWR cache in sync so the client-side sort/filter recompute
-      // (which derives from `loadedItems`) sees the latest values.
-      mutate(prev => {
-        if (!prev) return prev;
-        const shouldEvict =
-          (isMarkChanging && currentFilterMark && newMark !== currentFilterMark) ||
-          (isClientChanging && clientId !== 'all' && newClient !== clientId);
-        if (shouldEvict) {
-          return prev.filter(item => item.id !== itemId);
-        }
-        return prev.map(item =>
-          item.id === itemId ? { ...item, ...result } : item
-        );
-      }, { revalidate: false });
+      // A mark change can come back with a different task (a repost): live sync
+      // compares it with what is shown and loads it if it is newer.
+      if (isMarkChanging && !evict && selectedItemIdRef.current === itemId) setSyncTick(t => t + 1);
 
       // If we removed the current selected item, select the item at the same index
-      if (isMarkChanging && currentFilterMark && newMark !== currentFilterMark && selectedItemId === itemId) {
+      if (evict && selectedItemIdRef.current === itemId) {
         const currentIndex = items.findIndex(item => item.id === itemId);
         const remainingItems = items.filter(item => item.id !== itemId);
         if (remainingItems.length > 0) {
-          const nextIndex = Math.min(currentIndex, remainingItems.length - 1);
-          const nextItem = remainingItems[nextIndex];
-          setSelectedItemId(nextItem.id);
-          setTaskId(nextItem.taskId);
-          setEditorHelp(typeof nextItem.help === "string" ? JSON.parse(nextItem.help || "[]") : (nextItem.help || []));
-          setUpstreamLangs(Array.isArray(nextItem.upstreamLangs) ? nextItem.upstreamLangs : []);
-          loadItemSource(nextItem.id, nextItem.taskId);
-          syncOpenBaseline(nextItem);
+          const nextItem = remainingItems[Math.min(currentIndex, remainingItems.length - 1)];
+          selectItem(nextItem);
           // Persist so SWR refetch doesn't override
           broadcastSelection('itemId', nextItem.id, normalizeLangId((nextItem as any).lang ?? lang));
         } else {
-          setSelectedItemId("");
-          setTaskId("");
-          setEditorCode("");
-          setEditorHelp([]);
-          setUpstreamLangs([]);
-          syncOpenBaseline(null);
+          clearSelection();
         }
       }
       return result;
     } catch (error) {
       console.error("Failed to update item:", error);
-      // Optionally revert local state on error
-      // setItems(prevItems);
+    }
+  };
+
+  // The server's current copy of the open item, from the list or the direct read.
+  const serverItemFor = (id: string | null): any =>
+    (id && Array.isArray(loadedItems) && loadedItems.find((i: any) => i.id === id)) ||
+    (id && directItem && (directItem as any).id === id ? directItem : null);
+
+  // The item's last own save confirmed by the server: a poll at or below it is
+  // not a remote change, even when the editor didn't move to it (more typing came
+  // after that save).
+  const ownSavedRef = useRef(new Map<string, { revision: number; updated: number }>());
+
+  // A load held back while the item's saves were pending: drop it if the saves
+  // made it stale, offer it if the editor holds newer edits, else show it.
+  const reconcileDeferred = (itemId: string) => {
+    const deferred = deferredLoadRef.current;
+    if (deferred && deferred.item.id === itemId) {
+      deferredLoadRef.current = null;
+      const applied = appliedRef.current;
+      const own = ownSavedRef.current.get(itemId);
+      const stillNewer = isNewerThanApplied(deferred.item, applied) &&
+        (!own || !applied || isNewerThanApplied(deferred.item, { ...applied, revision: own.revision, updated: own.updated }));
+      const current = deferred.epoch === editorEpochRef.current && selectedItemIdRef.current === itemId && userRef.current?.uid === deferred.uid;
+      if (stillNewer && current) {
+        if (editorDirtyRef.current) setRemoteUpdateAvailable(true);
+        else applyLoaded(deferred.item, deferred.src);
+      }
+    }
+    setSyncTick(t => t + 1);
+  };
+
+  // What the save queue reports.
+  saveEventRef.current = (e: SaveQueueEvent) => {
+    switch (e.type) {
+    case "saved": {
+      const { itemId, draft, result } = e;
+      const contentChanged = draft.baseRevision !== null && result.savedRevision > draft.baseRevision;
+      const prevOwn = ownSavedRef.current.get(itemId);
+      const savedUpdated = Number(result.savedUpdated) || 0;
+      if (!prevOwn || result.savedRevision > prevOwn.revision || (result.savedRevision === prevOwn.revision && savedUpdated > prevOwn.updated)) {
+        ownSavedRef.current.set(itemId, { revision: result.savedRevision, updated: savedUpdated });
+      }
+      // The editor shows this save's content only if it is still the open item
+      // and nothing was typed after it.
+      const applied = appliedRef.current;
+      if (applied && applied.id === itemId && selectedItemIdRef.current === itemId &&
+          editSeqRef.current === draft.editSeq && result.savedRevision >= applied.revision) {
+        appliedRef.current = { id: itemId, taskId: result.savedTaskId, revision: result.savedRevision, updated: Math.max(applied.updated, savedUpdated) };
+        // An older load in flight would bring older source back.
+        const pending = pendingLoadRef.current;
+        if (pending && pending.item.id === itemId && pending.revision <= result.savedRevision) {
+          loadTokenRef.current += 1;
+          pendingLoadRef.current = null;
+        }
+      }
+      setSaveError(prev => (prev?.itemId === itemId ? null : prev));
+      // The list row takes what the server answered (its current head).
+      mergeSaveResult(itemId, result.item, { contentChanged });
+      mutateKey(unviewedLangsKey(userRef.current?.uid));
+      break;
+    }
+    case "failed":
+      setSaveError({ itemId: e.itemId, stopped: false });
+      break;
+    case "stopped":
+      setSaveError({ itemId: e.itemId, stopped: true });
+      if (selectedItemIdRef.current === e.itemId) editorDirtyRef.current = true;
+      reconcileDeferred(e.itemId);
+      break;
+    case "conflict":
+      if (selectedItemIdRef.current === e.itemId) {
+        // The draft stays in the editor until the user chooses.
+        editorDirtyRef.current = true;
+        setSaveConflict({ itemId: e.itemId, currentRevision: e.currentRevision });
+        setSaveError(prev => (prev?.itemId === e.itemId ? null : prev));
+      } else {
+        // The user moved on and the editor no longer holds this draft: the
+        // newer content stays, and nothing more of the old draft is sent.
+        console.warn(`Save of ${e.itemId} conflicted with a newer revision; local draft dropped.`);
+        saveQueue.discard(e.itemId);
+      }
+      reconcileDeferred(e.itemId);
+      break;
+    case "drained":
+      reconcileDeferred(e.itemId);
+      break;
     }
   };
 
   const handleSelectItem = (itemId) => {
     const item = items.find(i => i.id === itemId);
     if (item) {
-      setSelectedItemId(item.id);
-      setTaskId(item.taskId);
-      setEditorHelp(typeof item.help === "string" ? JSON.parse(item.help || "[]") : (item.help || []));
-      setUpstreamLangs(Array.isArray(item.upstreamLangs) ? item.upstreamLangs : []);
-      loadItemSource(item.id, item.taskId);
-      syncOpenBaseline(item);
+      selectItem(item, { explicit: true });
       broadcastSelection('itemId', item.id, normalizeLangId((item as any).lang ?? lang));
       if (router.pathname === '/items' || router.pathname === '/items/') {
         // From index → first selection promotes URL to detail; preserve back to /items.
@@ -831,138 +1073,149 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
     }
   };
 
-  // Handle loading a task from help panel (when user clicks a previous request)
-  const handleLoadTaskFromHelp = async (taskIdToLoad) => {
-    if (!taskIdToLoad || !user) return;
+  // The pane edits the selected item only once that item's own content is shown.
+  const paneReady = Boolean(selectedItemId) && selectedItemId === appliedItemId;
 
-    try {
-      const taskData = await getTask({ user, id: taskIdToLoad });
-
-      if (taskData) {
-        // Loading a prior task makes it the item's current state → persist it.
-        // Restoring re-derives the SAME content-addressed taskId, so the version
-        // record already exists: recordVersion's create hits ALREADY_EXISTS and
-        // only bumps lastSeenAt. The transcript doesn't grow and the restored row
-        // keeps its original position.
-        editorDirtyRef.current = true;
-        setTaskIdWithSource(taskIdToLoad, "editor");
-        setEditorCode(taskData.src || "");
-        // A compound chain carries its upstreams; without this the previous
-        // item's upstreamLangs would be persisted and fed to the compiler.
-        if (Array.isArray(taskData.langs)) {
-          setUpstreamLangs(taskData.langs.slice(1));
-        }
-      }
-    } catch (error) {
-      console.error('Failed to load task from help panel:', error);
-    }
-  };
-
-  // Update the selected item's state when editor changes
+  // Queue the open item's local edits (lib/save-queue.ts).
   useEffect(() => {
-    // Only proceed if we have a valid selectedItemId and loaded items for current user
-    if (selectedItemId && items.length > 0 && user?.uid) {
-      const selectedItem = items.find(item => item.id === selectedItemId);
-      // Double-check the item exists and hasn't been loaded from a different user
-      if (selectedItem) {
-        // Only persist when the editor holds genuine local edits. Without this
-        // gate, a poll/adopt that advances the server taskId would make the
-        // local taskId look "changed" and push the stale value back, clobbering
-        // the other client's edit.
-        if (!editorDirtyRef.current) return;
-        // Check if any values have changed
-        const hasChanges =
-          (taskId && selectedItem.taskId !== taskId) ||
-          (editorHelp !== undefined && JSON.stringify(selectedItem.help) !== JSON.stringify(editorHelp));
-        const persistedUpstream = Array.isArray(selectedItem.upstreamLangs) ? selectedItem.upstreamLangs : [];
-        const upstreamChanged = JSON.stringify(persistedUpstream) !== JSON.stringify(upstreamLangs);
-        if (hasChanges || upstreamChanged) {
-          const signature = JSON.stringify([taskId || selectedItem.taskId, editorHelp, upstreamLangs]);
-          if (lastSentSaveRef.current?.itemId === selectedItemId && lastSentSaveRef.current.signature === signature) {
-            editorDirtyRef.current = false;
-            return;
-          }
-          lastSentSaveRef.current = { itemId: selectedItemId, signature };
-          // Clear before the async save so edits made during the save re-mark
-          // dirty and trigger a follow-up persist. The local edit is being
-          // saved (last-write-wins), so any pending remote-update prompt is moot.
-          editorDirtyRef.current = false;
-          setRemoteUpdateAvailable(false);
-          // Consume the provenance: it describes THIS taskId change, so a later
-          // metadata-only save must not inherit it.
-          const versionSource = versionSourceRef.current;
-          const versionLabel = versionLabelRef.current;
-          versionSourceRef.current = undefined;
-          versionLabelRef.current = undefined;
-          handleUpdateItem({
-            itemId: selectedItemId,
-            name: selectedItem.name,
-            taskId: taskId || selectedItem.taskId,
-            mark: selectedItem.mark,
-            help: JSON.stringify(editorHelp),
-            isPublic: selectedItem.isPublic,
-            upstreamLangs,
-            source: versionSource,
-            label: versionLabel,
-          });
-        }
-      } else {
-        // Selected item doesn't exist in current items - clear it
-        setSelectedItemId(null);
-      }
-    }
-  }, [taskId, editorHelp, selectedItemId, user?.uid, upstreamLangs]);
+    if (!paneReady || !user?.uid || !editorDirtyRef.current) return;
+    const selectedItem = items.find(item => item.id === selectedItemId);
+    if (!selectedItem) return;
+    if (saveQueue.stopped(selectedItemId)) return; // waits for the user's choice
+    const draftTaskId = taskId || selectedItem.taskId;
+    if (!draftTaskId) return; // nothing to save until the editor posts a task
+    const fields = {
+      taskId: draftTaskId,
+      help: JSON.stringify(editorHelp),
+      upstreamLangs,
+      name: selectedItem.name,
+      mark: selectedItem.mark,
+      isPublic: selectedItem.isPublic,
+    };
+    const persistedUpstream = Array.isArray(selectedItem.upstreamLangs) ? selectedItem.upstreamLangs : [];
+    const persistedHelp = typeof selectedItem.help === "string" ? selectedItem.help : JSON.stringify(selectedItem.help ?? []);
+    const changed =
+      selectedItem.taskId !== draftTaskId ||
+      persistedHelp !== fields.help ||
+      JSON.stringify(persistedUpstream) !== JSON.stringify(upstreamLangs);
+    editorDirtyRef.current = false;
+    if (!changed || saveQueue.isPending(selectedItemId, fields)) return;
+    // The local edit is being saved, so a pending remote-update prompt is moot;
+    // a remote commit since our base comes back as a conflict.
+    setRemoteUpdateAvailable(false);
+    // Consume the provenance: it describes THIS taskId change, so a later
+    // metadata-only save must not inherit it.
+    const source = versionSourceRef.current;
+    const label = versionLabelRef.current;
+    versionSourceRef.current = undefined;
+    versionLabelRef.current = undefined;
+    saveQueue.enqueue(selectedItemId, { ...fields, source, label }, editSeqRef.current, appliedRef.current?.revision ?? 0);
+  }, [taskId, editorHelp, selectedItemId, user?.uid, upstreamLangs, paneReady]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Live-sync the open item: when a poll reveals that another client (e.g. the
-  // MCP server) advanced the selected item's task, adopt it if the editor is
-  // clean, or surface a non-destructive reload prompt if it's dirty.
-  // Freshness is gated on `updated` (which updateItem bumps on every taskId
-  // change) so a stale poll arriving after our own save can't revert it.
+  // Live-sync the open item: when a poll shows the server ahead of what the
+  // editor shows (lib/open-item.ts), load it if the editor is clean, or offer a
+  // reload if it holds local edits. Nothing loads while the item's saves are
+  // pending; the queue reconciles when it drains.
   useEffect(() => {
     if (!selectedItemId || !user?.uid) return;
-    const serverItem =
-      (Array.isArray(loadedItems) && loadedItems.find((i: any) => i.id === selectedItemId)) ||
-      (directItem && (directItem as any).id === selectedItemId ? directItem : null);
+    const serverItem = serverItemFor(selectedItemId);
     if (!serverItem) return;
-    const serverUpdated = Number((serverItem as any).updated) || 0;
-    if (serverUpdated <= baselineUpdatedRef.current) return; // not newer (incl. stale polls)
-    if ((serverItem as any).taskId === taskId) {
-      // Already in sync (e.g. our own optimistic state) — just advance baseline.
-      baselineTaskIdRef.current = (serverItem as any).taskId;
-      baselineUpdatedRef.current = serverUpdated;
+    if (!saveQueue.isDrained(selectedItemId)) return;
+    const applied = appliedRef.current;
+    if (!applied || applied.id !== selectedItemId) {
+      // The selection's own load failed or was cancelled: try again.
+      if (!pendingLoadRef.current && !loadRetryRef.current.timer) startLoad(serverItem);
       return;
     }
+    const own = ownSavedRef.current.get(selectedItemId);
+    const newer = isNewerThanApplied(serverItem, applied) &&
+      (!own || isNewerThanApplied(serverItem, { ...applied, revision: own.revision, updated: own.updated }));
+    if (!newer) {
+      // Already shown, but its acknowledgement hasn't gone through.
+      if (serverItem.unviewed === true && revisionOf(serverItem) === applied.revision) viewAck.acknowledge(selectedItemId, applied.revision);
+      return;
+    }
+    const pending = pendingLoadRef.current;
+    if (pending && pending.item.id === selectedItemId && pending.revision >= revisionOf(serverItem)) return;
+    if (loadRetryRef.current.timer) return; // a failed load's backoff is running
     if (editorDirtyRef.current) {
       // Local unsaved edits — don't overwrite; let the user choose to reload.
       setRemoteUpdateAvailable(true);
       return;
     }
-    // Clean editor — adopt the remote version silently.
-    const si: any = serverItem;
-    setTaskId(si.taskId);
-    setEditorHelp(typeof si.help === "string" ? JSON.parse(si.help || "[]") : (si.help || []));
-    setUpstreamLangs(Array.isArray(si.upstreamLangs) ? si.upstreamLangs : []);
-    loadItemSource(si.id, si.taskId);
-    baselineTaskIdRef.current = si.taskId;
-    baselineUpdatedRef.current = serverUpdated;
-  }, [loadedItems, directItem, selectedItemId, taskId, user?.uid, loadItemSource]);
+    startLoad(serverItem);
+  }, [loadedItems, directItem, selectedItemId, appliedItemId, user?.uid, syncTick]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Adopt the freshest server version of the open item (used by the reload
-  // prompt and when the user accepts a remote update).
-  const reloadOpenItem = useCallback(() => {
-    const serverItem: any =
-      (Array.isArray(loadedItems) && loadedItems.find((i: any) => i.id === selectedItemId)) ||
-      (directItem && (directItem as any).id === selectedItemId ? directItem : null);
-    if (!serverItem) return;
-    editorDirtyRef.current = false;
-    setTaskId(serverItem.taskId);
-    setEditorHelp(typeof serverItem.help === "string" ? JSON.parse(serverItem.help || "[]") : (serverItem.help || []));
-    setUpstreamLangs(Array.isArray(serverItem.upstreamLangs) ? serverItem.upstreamLangs : []);
-    loadItemSource(serverItem.id, serverItem.taskId);
-    baselineTaskIdRef.current = serverItem.taskId;
-    baselineUpdatedRef.current = Number(serverItem.updated) || 0;
+  // Show the server's newest copy of the open item, discarding local edits: the
+  // reload prompt's Reload, and the conflict prompt's Load remote.
+  const reloadOpenItem = useCallback(async () => {
+    const id = selectedItemIdRef.current;
+    const u = userRef.current;
+    if (!id || !u) return;
+    saveQueue.discard(id);
+    setSaveConflict(null);
+    setSaveError(prev => (prev?.itemId === id ? null : prev));
     setRemoteUpdateAvailable(false);
-  }, [loadedItems, directItem, selectedItemId, loadItemSource]);
+    editorDirtyRef.current = false;
+    let fresh: any = null;
+    try {
+      fresh = await getItem({ user: u, id });
+    } catch (err) {
+      console.error("Failed to read the item:", err);
+    }
+    fresh = fresh || serverItemFor(id);
+    if (fresh && selectedItemIdRef.current === id) startLoad(fresh, { force: true });
+  }, [loadedItems, directItem, saveQueue, startLoad]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The conflict prompt's Keep mine: the editor's content replaces the newer
+  // revision, and clears its dot only if that save commits.
+  const keepMine = useCallback(async () => {
+    const conflict = saveConflict;
+    const id = selectedItemIdRef.current;
+    const u = userRef.current;
+    if (!conflict || conflict.itemId !== id || !u) return;
+    const selectedItem = items.find(item => item.id === id);
+    if (!selectedItem || !taskId) return;
+    let revision = conflict.currentRevision;
+    if (revision === null) {
+      try {
+        revision = revisionOf(await getItem({ user: u, id }));
+      } catch (err) {
+        console.error("Failed to read the item:", err);
+        return;
+      }
+    }
+    setSaveConflict(null);
+    setRemoteUpdateAvailable(false);
+    editorDirtyRef.current = false;
+    saveQueue.keepMine(id, revision, {
+      taskId,
+      help: JSON.stringify(editorHelp),
+      upstreamLangs,
+      name: selectedItem.name,
+      mark: selectedItem.mark,
+      isPublic: selectedItem.isPublic,
+    }, editSeqRef.current);
+  }, [saveConflict, items, taskId, editorHelp, upstreamLangs, saveQueue]);
+
+  const retrySave = useCallback(() => {
+    const id = selectedItemIdRef.current;
+    if (!id) return;
+    setSaveError(null);
+    saveQueue.resume(id);
+  }, [saveQueue]);
+
+  // Acknowledgements revalidate what shows the dots.
+  ackSettledRef.current = (id: string) => {
+    mutate();
+    if (directItem && (directItem as any).id === id) mutateDirectItem();
+    mutateKey(unviewedLangsKey(userRef.current?.uid));
+  };
+
+  // A row shows its dot until the revision it carries is acknowledged.
+  const isRowUnviewed = useCallback((item: any) =>
+    item?.unviewed === true && !viewAck.isAcked(item.id, revisionOf(item)),
+  [viewAck]);
 
   // Opening another item drops the banner for the previous one.
   useEffect(() => {
@@ -1276,6 +1529,7 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
                   selectedItemId={selectedItemId}
                   onSelectItem={handleSelectItem}
                   onUpdateItem={handleUpdateItem}
+                  isUnviewed={isRowUnviewed}
                   onRefresh={() => mutate()}
                   panelWidth={itemsPanelWidth}
                 />
@@ -1395,7 +1649,28 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
                 </button>
               </div>
               {isFormPanelCollapsed && !isEditorPanelCollapsed && writeBannerView}
-              {remoteUpdateAvailable && !isEditorPanelCollapsed && (
+              {saveConflict && saveConflict.itemId === selectedItemId && !isEditorPanelCollapsed ? (
+                <div className="flex items-center justify-between gap-2 border-b border-amber-300 bg-amber-50 px-3 py-1.5 text-xs text-amber-800">
+                  <span>This item changed elsewhere since your last save. Your edits aren&apos;t saved.</span>
+                  <span className="flex gap-1">
+                    <button type="button" onClick={reloadOpenItem} className="rounded-none border border-amber-400 bg-white px-2 py-0.5 font-semibold text-amber-800 hover:bg-amber-100">
+                      Load remote
+                    </button>
+                    <button type="button" onClick={keepMine} className="rounded-none border border-amber-400 bg-white px-2 py-0.5 font-semibold text-amber-800 hover:bg-amber-100">
+                      Keep mine
+                    </button>
+                  </span>
+                </div>
+              ) : saveError && saveError.itemId === selectedItemId && !isEditorPanelCollapsed ? (
+                <div className="flex items-center justify-between gap-2 border-b border-red-300 bg-red-50 px-3 py-1.5 text-xs text-red-800">
+                  <span>{saveError.stopped ? "Your edits couldn\u2019t be saved." : "Saving failed; retrying\u2026"}</span>
+                  {saveError.stopped && (
+                    <button type="button" onClick={retrySave} className="rounded-none border border-red-400 bg-white px-2 py-0.5 font-semibold text-red-800 hover:bg-red-100">
+                      Retry
+                    </button>
+                  )}
+                </div>
+              ) : remoteUpdateAvailable && !isEditorPanelCollapsed && (
                 <div className="flex items-center justify-between gap-2 border-b border-amber-300 bg-amber-50 px-3 py-1.5 text-xs text-amber-800">
                   <span>This item was updated elsewhere.</span>
                   <button
@@ -1419,18 +1694,24 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
                 <div className="flex h-full items-center justify-center text-sm text-gray-400 select-none">
                   No item selected
                 </div>
+              ) : !paneReady ? (
+                // The selected item's content hasn't arrived: nothing here is editable.
+                <div className="flex h-full items-center justify-center">
+                  {selectedItemId ? <div className="animate-spin rounded-full h-6 w-6 border-b-2 border-gray-900"></div> : null}
+                </div>
               ) : (
               <Editor
+                key={`${appliedItemId}:${editorEpoch}`}
                 accessToken={accessToken}
                 taskId={taskId}
                 lang={lang}
                 mark={mark}
-                setTaskId={setTaskIdWithSource}
-                setUpstreamLangs={handleEditorUpstreamChange}
-                onLoadTaskFromHelp={handleLoadTaskFromHelp}
+                setTaskId={editorCallbacks.setTaskId}
+                setUpstreamLangs={editorCallbacks.setUpstreamLangs}
+                onLoadTaskFromHelp={editorCallbacks.onLoadTaskFromHelp}
                 height="100%"
-                onCodeChange={handleEditorCodeChange}
-                onHelpChange={handleEditorHelpChange}
+                onCodeChange={editorCallbacks.onCodeChange}
+                onHelpChange={editorCallbacks.onHelpChange}
                 onCompileError={() => {}}
                 onError={(msg) => { dismissedAlertRef.current = null; setSystemAlert(msg); }}
                 initialCode={editorCode}

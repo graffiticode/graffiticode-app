@@ -513,6 +513,8 @@ export const loadItems = async ({ user, lang, mark, client: clientId }) => {
         publicationId
         publicationConnectionId
         publishedTaskId
+        contentRevision
+        unviewed
         ${LAST_WRITE_SELECTION}
       }
     }
@@ -561,6 +563,8 @@ export const createItem = async ({ user, lang, name, taskId, mark, help, isPubli
         client
         upstreamLangs
         connectionId
+        contentRevision
+        unviewed
         ${LAST_WRITE_SELECTION}
       }
     }
@@ -568,7 +572,10 @@ export const createItem = async ({ user, lang, name, taskId, mark, help, isPubli
   return client.request(mutation, { lang, name, taskId, mark, help, isPublic, client: clientId, upstreamLangs, sourceItemId }).then(data => data.createItem);
 };
 
-export const updateItem = async ({ user, id, name, taskId, mark, help, isPublic, client: clientId, upstreamLangs, source, label }: { user: any; id: string; name?: string; taskId?: string; mark?: number; help?: string; isPublic?: boolean; client?: string; upstreamLangs?: string[]; source?: string; label?: string }) => {
+// `clientSaveId`/`baseRevision`/`clearUnviewedThrough`: the gallery's conditional save
+// (lib/save-queue.ts). A refused one rejects with a GraphQL error whose extensions carry
+// conflictReason "stale-revision" (and currentRevision) or "generation_in_progress".
+export const updateItem = async ({ user, id, name, taskId, mark, help, isPublic, client: clientId, upstreamLangs, source, label, clientSaveId, baseRevision, clearUnviewedThrough }: { user: any; id: string; name?: string; taskId?: string; mark?: number; help?: string; isPublic?: boolean; client?: string; upstreamLangs?: string[]; source?: string; label?: string; clientSaveId?: string; baseRevision?: number; clearUnviewedThrough?: number }) => {
   if (!user) {
     return null;
   }
@@ -579,8 +586,8 @@ export const updateItem = async ({ user, id, name, taskId, mark, help, isPublic,
     }
   });
   const mutation = gql`
-    mutation updateItem($id: String!, $name: String, $taskId: String, $mark: Int, $help: String, $isPublic: Boolean, $client: String, $upstreamLangs: [String!], $source: String, $label: String) {
-      updateItem(id: $id, name: $name, taskId: $taskId, mark: $mark, help: $help, isPublic: $isPublic, client: $client, upstreamLangs: $upstreamLangs, source: $source, label: $label) {
+    mutation updateItem($id: String!, $name: String, $taskId: String, $mark: Int, $help: String, $isPublic: Boolean, $client: String, $upstreamLangs: [String!], $source: String, $label: String, $clientSaveId: String, $baseRevision: Int, $clearUnviewedThrough: Int) {
+      updateItem(id: $id, name: $name, taskId: $taskId, mark: $mark, help: $help, isPublic: $isPublic, client: $client, upstreamLangs: $upstreamLangs, source: $source, label: $label, clientSaveId: $clientSaveId, baseRevision: $baseRevision, clearUnviewedThrough: $clearUnviewedThrough) {
         id
         name
         taskId
@@ -596,11 +603,38 @@ export const updateItem = async ({ user, id, name, taskId, mark, help, isPublic,
         publicationId
         publicationConnectionId
         publishedTaskId
+        contentRevision
+        unviewed
+        savedRevision
+        savedTaskId
+        savedUpdated
+        headRevision
+        headTaskId
         ${LAST_WRITE_SELECTION}
       }
     }
   `;
-  return client.request(mutation, { id, name, taskId, mark, help, isPublic, client: clientId, upstreamLangs, source, label }).then(data => data.updateItem);
+  return client.request(mutation, { id, name, taskId, mark, help, isPublic, client: clientId, upstreamLangs, source, label, clientSaveId, baseRevision, clearUnviewedThrough }).then(data => data.updateItem);
+};
+
+// The languages with an unviewed item (core/src/unviewed.ts), as the server names them.
+export const loadUnviewedLangs = async ({ user }): Promise<string[]> => {
+  if (!user) return [];
+  const client = new GraphQLClient("/api", { headers: { authorization: await user.getToken() } });
+  const query = gql`query unviewedLangs { unviewedLangs }`;
+  return client.request(query).then((data: any) => data.unviewedLangs || []);
+};
+
+// The gallery displayed `revision` of an item. Answers with the item's unviewed state
+// after: still unviewed when newer content landed since.
+export const acknowledgeItemViewed = async ({ user, id, revision }: { user: any; id: string; revision: number }): Promise<{ unviewed: boolean; contentRevision: number }> => {
+  const client = new GraphQLClient("/api", { headers: { authorization: await user.getToken() } });
+  const mutation = gql`
+    mutation acknowledgeItemViewed($id: String!, $revision: Int!) {
+      acknowledgeItemViewed(id: $id, revision: $revision) { unviewed contentRevision }
+    }
+  `;
+  return client.request(mutation, { id, revision }).then((data: any) => data.acknowledgeItemViewed);
 };
 
 export const shareItem = async ({ user, itemId, targetUserId }) => {
@@ -695,6 +729,8 @@ export const getItem = async ({ user, id }) => {
         updated
         client
         upstreamLangs
+        contentRevision
+        unviewed
       }
     }
   `;

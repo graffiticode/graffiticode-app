@@ -20,7 +20,7 @@ import { assertItemCreateAllowed, isExpiredForFreePlan, isItemVisibleToFreePlan 
 import { recordBillableItem } from "./billing.js";
 import { freePlanClaimTokenFor, freePlanItemFields, freePlanTokens } from "./claims.js";
 import type { AuthArg } from "./types.js";
-import { currentVersionDoc, defaultVersionSource, normalizeVersionSource, recordVersion, versionLangs, versionPath } from "./versions.js";
+import { buildVersionDoc, currentVersionDoc, defaultVersionSource, normalizeVersionSource, recordVersion, versionLangs, versionPath } from "./versions.js";
 import { appendHelpEntry } from "./generation-jobs.js";
 import type { VersionSource } from "./versions.js";
 import { itemConnectionFields, writeThroughCurrentConnection } from "./writes.js";
@@ -34,6 +34,7 @@ import {
   taskHead, withoutRespondentSession, type TaskHead,
 } from "./respondent-session.js";
 import { nextContentRevision } from "./content-revision.js";
+import { UNVIEWED_FIELD, isExternalOrigin, isRenderableCopy, type WriteOrigin } from "./unviewed.js";
 import { recoveryOf } from "./lib/public-error.js";
 
 // An item's structured generation failure (error handling 3a), as stored by
@@ -114,8 +115,12 @@ export async function createItem({
   source,
   label,
   sourceItemId,
+  origin,
 }: {
   auth: AuthArg;
+  // "external" when the create came from outside the console (MCP, OpenAPI). The
+  // item is then marked unviewed (unviewed.ts). Never derived from `client`.
+  origin?: WriteOrigin;
   lang: string;
   name?: string;
   taskId?: string;
@@ -207,6 +212,7 @@ export async function createItem({
     const item = newItemDoc({ auth, id, lang, name, mark, help: generatedHelp, isPublic, client, upstreamLangs, timestamp });
     if (taskId) {
       item.taskId = taskId;
+      if (isExternalOrigin(origin)) item[UNVIEWED_FIELD] = true;
     }
     if (code !== null) {
       item.code = code;
@@ -298,6 +304,45 @@ export async function createItem({
   }
 }
 
+// The console's conditional save, as committed: kept on the item as `lastClientSave`
+// (only the latest; the console sends one save per item at a time). Writes by other
+// producers never touch it, so a retry finds it even after the item has moved on.
+type SaveReceipt = { id: string; revision: number; taskId: string | null; updated: number | null };
+
+// A conditional save built on a revision that is no longer the item's.
+export class StaleRevisionError extends ConflictError {
+  constructor(currentRevision: number, currentTaskId: string | null) {
+    super("stale-revision", "This item changed since your edit was made.");
+    Object.assign(this.extensions, { currentRevision, currentTaskId });
+  }
+}
+
+// What a conditional save reports: what it committed, and the item's head now. The two
+// differ when another writer committed after it.
+function saveResultFields(receipt: SaveReceipt, data: any) {
+  return {
+    savedRevision: receipt.revision,
+    savedTaskId: receipt.taskId,
+    savedUpdated: receipt.updated == null ? null : String(receipt.updated),
+    headRevision: data?.contentRevision ?? 0,
+    headTaskId: data?.taskId ?? null,
+  };
+}
+
+// A retry of a conditional save that already committed: no writes, the receipt and
+// the current head.
+async function saveReceiptResponse(auth: AuthArg, id: string, receipt: SaveReceipt, data: any) {
+  return {
+    id,
+    ...data,
+    created: String(data.created),
+    updated: String(data.updated),
+    ...(await itemConnectionFields(auth, data)),
+    ...(await freePlanTokens(auth)),
+    ...saveResultFields(receipt, data),
+  };
+}
+
 export async function updateItem({
   auth,
   id,
@@ -313,9 +358,26 @@ export async function updateItem({
   label,
   onRenderable,
   taskCode,
+  origin,
+  clientSaveId,
+  baseRevision,
+  clearUnviewedThrough,
 }: {
   auth: AuthArg;
   id: string;
+  // "external" when the write came from outside the console (MCP, OpenAPI): a content
+  // change then marks the item unviewed (unviewed.ts). Never derived from `client`.
+  origin?: WriteOrigin;
+  // The console's conditional save (its per-item save queue). `clientSaveId` names one
+  // draft and is the same on every retry of it; `baseRevision` is the contentRevision the
+  // draft was built on. With them the save is idempotent (a retry of a committed save
+  // returns its receipt and writes nothing) and conditional (a save built on an older
+  // revision is refused with ConflictError "stale-revision"). See conditionalSave below.
+  clientSaveId?: string;
+  baseRevision?: number;
+  // With a conditional save only: the revision the user chose to replace ("Keep mine").
+  // Its unviewed flag is cleared in the same commit, once the base check has passed.
+  clearUnviewedThrough?: number;
   name?: string;
   taskId?: string;
   mark?: number;
@@ -391,9 +453,17 @@ export async function updateItem({
     // This is a mutation on an existing item, so the item's workspace wins over
     // whatever ephemeral session the request arrived on.
     adoptWorkspace(auth, itemData);
+    const conditional = typeof clientSaveId === "string" && clientSaveId !== "";
+    // A conditional save that already committed answers from its receipt before any
+    // check that only matters to a new write: its response may have been lost, and
+    // since then another writer may have moved the item on or started a generation.
+    if (conditional && itemData.lastClientSave?.id === clientSaveId) {
+      return await saveReceiptResponse(auth, id, itemData.lastClientSave, itemData);
+    }
     // A content change may not write around a running v2 generation (checked
-    // again in the write's transaction below).
-    if (taskId !== undefined && taskId !== itemData.taskId) assertNoActiveGeneration(itemData);
+    // again in the write's transaction below). A conditional save checks only there,
+    // after its receipt.
+    if (!conditional && taskId !== undefined && taskId !== itemData.taskId) assertNoActiveGeneration(itemData);
     if (auth.freePlan && isPublic) {
       throw new Error("Free plan items cannot be made public.");
     }
@@ -534,7 +604,67 @@ export async function updateItem({
     const saveAt = Date.now();
     const saveGrant = saveId ? await connectionWriteGrant(auth, { sourceId: saveId, taskId: taskId!, connection: saveConnection }, saveAt) : null;
     const tWrite = Date.now();
-    if (taskIdChanged) {
+    // The console's conditional save commits in one transaction: content or not, the
+    // receipt, its version record and its connection intent with it.
+    let saved: SaveReceipt | null = null;
+    if (conditional) {
+      const outcome = await db().runTransaction(async (tx) => {
+        const fresh = (await tx.get(itemRef)).data();
+        if (!fresh) throw new Error("Item not found");
+        // A duplicate request may have committed between the early lookup and now.
+        if (fresh.lastClientSave?.id === clientSaveId) return { receipt: fresh.lastClientSave as SaveReceipt };
+        const contentChange = taskId !== undefined && taskId !== fresh.taskId;
+        if (contentChange) assertNoActiveGeneration(fresh);
+        const head = fresh.contentRevision ?? 0;
+        if (typeof baseRevision === "number" && head !== baseRevision) {
+          throw new StaleRevisionError(head, fresh.taskId ?? null);
+        }
+        // All reads before any write: the version record this content becomes.
+        const versionRef = contentChange ? db().doc(versionPath(auth.uid, id, taskId!)) : null;
+        const versionSnap = versionRef ? await tx.get(versionRef) : null;
+        const writes: Record<string, any> = { ...updates };
+        if (contentChange && writes.updated === undefined) writes.updated = Date.now();
+        if (contentChange && respondentSessionsEnabled()) {
+          Object.assign(writes, commitGuard({
+            item: fresh, itemId: id, label: writes.lang ?? fresh.lang, canonical: canonical?.lang, code: canonical?.code, evidence,
+          }));
+        }
+        if (contentChange && isExternalOrigin(origin)) writes[UNVIEWED_FIELD] = true;
+        if (typeof clearUnviewedThrough === "number" && head === clearUnviewedThrough) writes[UNVIEWED_FIELD] = false;
+        const receipt: SaveReceipt = {
+          id: clientSaveId!,
+          revision: contentChange ? head + 1 : head,
+          taskId: contentChange ? taskId! : (fresh.taskId ?? null),
+          updated: contentChange ? writes.updated : (fresh.updated ?? null),
+        };
+        writes.lastClientSave = receipt;
+        if (contentChange) Object.assign(writes, nextContentRevision());
+        tx.update(itemRef, writes);
+        if (contentChange) {
+          if (versionSnap?.exists) {
+            tx.update(versionRef!, { lastSeenAt: writes.updated });
+          } else {
+            const resolvedSource = normalizeVersionSource(source) ?? defaultVersionSource(fresh.client);
+            const after = { ...fresh, ...writes };
+            tx.create(versionRef!, buildVersionDoc({
+              auth, itemId: id, taskId: taskId!, lang: after.lang, upstreamLangs: after.upstreamLangs, name: after.name,
+              mark: after.mark, client: after.client, source: resolvedSource, label, createdAt: writes.updated,
+            }));
+          }
+          if (saveId) {
+            recordConnectionWrite(tx, {
+              sourceId: saveId, uid: auth.uid, itemId: id, taskId: taskId!, lang: writes.lang ?? fresh.lang, connection: saveConnection, effectGrant: saveGrant, now: saveAt,
+            });
+          }
+        }
+        return { receipt, committed: true };
+      });
+      if (!("committed" in outcome)) {
+        // Committed by a duplicate request: answer as a retry would.
+        return await saveReceiptResponse(auth, id, outcome.receipt, (await itemRef.get()).data());
+      }
+      saved = outcome.receipt;
+    } else if (taskIdChanged) {
       // Content changes commit only if no v2 job owns the item.
       await db().runTransaction(async (tx) => {
         const fresh = (await tx.get(itemRef)).data();
@@ -546,7 +676,11 @@ export async function updateItem({
             item: fresh, itemId: id, label: updates.lang ?? fresh?.lang, canonical: canonical?.lang, code: canonical?.code, evidence,
           }));
         }
-        tx.update(itemRef, { ...updates, ...nextContentRevision() });
+        tx.update(itemRef, {
+          ...updates,
+          ...nextContentRevision(),
+          ...(isExternalOrigin(origin) ? { [UNVIEWED_FIELD]: true } : {}),
+        });
         if (saveId) {
           recordConnectionWrite(tx, {
             sourceId: saveId, uid: auth.uid, itemId: id, taskId: taskId!, lang: updates.lang ?? itemData.lang, connection: saveConnection, effectGrant: saveGrant, now: saveAt,
@@ -603,7 +737,8 @@ export async function updateItem({
     if (taskIdChanged) {
       versionMs = Date.now();
       const resolvedSource = normalizeVersionSource(source) ?? defaultVersionSource(data.client);
-      await recordVersion({
+      // A conditional save committed its version record with the item.
+      if (!saved) await recordVersion({
         auth,
         itemId: id,
         taskId,
@@ -669,6 +804,7 @@ export async function updateItem({
       updated: String(data.updated),
       ...(await itemConnectionFields(auth, data)),
       ...tokens,
+      ...(saved ? saveResultFields(saved, data) : {}),
     };
   } catch (error) {
     console.error("updateItem()", "ERROR", error);
@@ -718,8 +854,11 @@ function versionUnreadable(itemId: string, version: string, err: any): Unavailab
   return new UnavailableError("That version couldn't be read, so nothing was restored.", { retry });
 }
 
-export async function restoreItemVersion({ auth, itemId, version, client }: {
+export async function restoreItemVersion({ auth, itemId, version, client, origin }: {
   auth: AuthArg; itemId: string; version: string; client?: string;
+  // "external" when the restore came from outside the console (MCP): the restored
+  // content is then marked unviewed for the console (see UNVIEWED_FIELD).
+  origin?: WriteOrigin;
 }, trusted: { externalWrites?: false; internal?: boolean } = {}) {
   if (trusted.externalWrites !== false) {
     throw new Error("restoreItemVersion: a restore makes no external writes; the caller must pass { externalWrites: false }");
@@ -797,6 +936,7 @@ export async function restoreItemVersion({ auth, itemId, version, client }: {
       updates.upstreamLangs = upstreamLangs;
       updates.updated = now;
       Object.assign(updates, nextContentRevision());
+      if (isExternalOrigin(origin)) updates[UNVIEWED_FIELD] = true;
     }
     if (auth.freePlan) updates.expiresAt = (updates.updated || fresh.updated || now) + freePlanItemTtlMs();
     // Each version reference is written once. The target: created from the item when
@@ -819,6 +959,49 @@ export async function restoreItemVersion({ auth, itemId, version, client }: {
     emitEvent("item_updated", { ...actor(auth), lang: outcome.lang, app: outcome.client ?? client ?? "console", source: "restore", internal: trusted.internal || undefined });
   }
   return { itemId, version, previousVersion: outcome.previous, restored: outcome.restored };
+}
+
+// The console displayed `revision` of an item: clear its unviewed flag, unless newer
+// content has landed since (that stays unviewed until it is shown in turn). Writes only
+// when there is something to clear, and never `updated` or the revision. Answers with
+// the item's state after, so the console can reconcile its dots.
+export async function acknowledgeItemViewed({ auth, id, revision }: { auth: AuthArg; id: string; revision: number }) {
+  if (typeof revision !== "number" || !Number.isInteger(revision) || revision < 0) {
+    throw new InvalidInputError("revision must be a non-negative integer.", "invalid-revision");
+  }
+  const ref = db().doc(`users/${auth.uid}/items/${id}`);
+  return db().runTransaction(async (tx) => {
+    const data = (await tx.get(ref)).data();
+    if (!data || !isItemVisibleToFreePlan(data, auth, { byId: true })) throw new NotFoundError("Item not found");
+    const contentRevision = data.contentRevision ?? 0;
+    const unviewed = data[UNVIEWED_FIELD] === true;
+    if (unviewed && contentRevision <= revision) {
+      tx.update(ref, { [UNVIEWED_FIELD]: false });
+      return { unviewed: false, contentRevision };
+    }
+    return { unviewed, contentRevision };
+  });
+}
+
+// The languages in which the user has an unviewed item the items list would show: not
+// mark 5 (hidden), not expired, and for a free-plan caller only its own workspace. The
+// namespace is a query filter, not a check after it: free-plan workspaces share one uid,
+// so filtering in memory would read every trial workspace's unviewed items on every poll.
+export async function getUnviewedLangs({ auth }: { auth: AuthArg }): Promise<string[]> {
+  let query = db().collection(`users/${auth.uid}/items`).where(UNVIEWED_FIELD, "==", true);
+  if (auth.freePlan) {
+    query = query.where("sessionNamespace", "==", auth.sessionNamespace);
+  }
+  const snap = await query.select("lang", "mark", "sessionNamespace", "expiresAt").get();
+  const now = Date.now();
+  const langs = new Set<string>();
+  for (const doc of snap.docs) {
+    const data = doc.data();
+    if (Number(data.mark) === 5) continue;
+    if (!isItemVisibleToFreePlan(data, auth, {}, now)) continue;
+    if (typeof data.lang === "string" && data.lang) langs.add(data.lang);
+  }
+  return Array.from(langs).sort();
 }
 
 // How many items the user has in each language, all clients, not counting
@@ -858,16 +1041,34 @@ export async function getItemNames({ auth, lang, mark }: { auth: AuthArg; lang: 
 // written only onto the item as it was read: still without a task, at the same content
 // revision. A read that lost a race to another write (another read's re-post, a save) writes
 // nothing and answers with the item's current taskId.
-export async function commitRepostedTask(ref: FirebaseFirestore.DocumentReference, read: any, taskId: string): Promise<{ written: boolean; taskId: string | null }> {
+//
+// The taskId, contentRevision and unviewed flag it answers with come from the same snapshot
+// (the one this transaction read, plus its own write), so a reader never pairs a task with
+// another write's revision. The console acknowledges a revision it displayed by number.
+export async function commitRepostedTask(ref: FirebaseFirestore.DocumentReference, read: any, taskId: string): Promise<{
+  written: boolean; taskId: string | null; contentRevision: number; unviewed: boolean;
+}> {
   return db().runTransaction(async (tx) => {
     const fresh = (await tx.get(ref)).data();
     if (!fresh || fresh.taskId || (fresh.contentRevision ?? 0) !== (read?.contentRevision ?? 0)) {
-      return { written: false, taskId: fresh?.taskId ?? null };
+      return {
+        written: false,
+        taskId: fresh?.taskId ?? null,
+        contentRevision: fresh?.contentRevision ?? 0,
+        unviewed: fresh?.[UNVIEWED_FIELD] === true,
+      };
     }
     tx.update(ref, { taskId, ...nextContentRevision() });
-    return { written: true, taskId };
+    return { written: true, taskId, contentRevision: (fresh.contentRevision ?? 0) + 1, unviewed: fresh[UNVIEWED_FIELD] === true };
   });
 }
+
+// The unviewed state a read reports: the console's dots, and the revision the console
+// acknowledges once it has shown it.
+const viewFields = (snapshot: { contentRevision?: number; unviewed?: boolean } | any) => ({
+  contentRevision: snapshot?.contentRevision ?? 0,
+  unviewed: snapshot?.[UNVIEWED_FIELD] === true,
+});
 
 export async function getItems({ auth, lang, mark, client }) {
   try {
@@ -917,6 +1118,7 @@ export async function getItems({ auth, lang, mark, client }) {
       if (!isItemVisibleToFreePlan(data, auth, {}, now)) return null;
       let help = data.help;
       let taskId = data.taskId;
+      let view = viewFields(data);
 
       // If item doesn't have a taskId (e.g., shared item), post the task to create one
       if (!taskId && data.code) {
@@ -935,6 +1137,7 @@ export async function getItems({ auth, lang, mark, client }) {
             // Update the item with the new taskId, only onto the item as it was read.
             const committed = await commitRepostedTask(doc.ref, data, taskData.id);
             taskId = committed.taskId;
+            view = viewFields(committed);
             // This repost is where a shared/claimed item's v1 comes into
             // existence — the copy sites deliberately leave taskId null, and the
             // original's taskId isn't in this uid's ACL, so it can't be recorded
@@ -1012,6 +1215,7 @@ export async function getItems({ auth, lang, mark, client }) {
         generationChars: typeof data.generationChars === "number" ? data.generationChars : null,
         publicationId: data.publicationId ?? null,
         publishedTaskId: data.publishedTaskId ?? null,
+        ...view,
         // Resolved once per request for the whole list (lib/current-connection.ts).
         ...(await itemConnectionFields(auth, data)),
       };
@@ -1082,6 +1286,7 @@ export async function getItem({ auth, id, includeSpec = false, connectionFields 
     }
     let help = data.help;
     let taskId = data.taskId;
+    let view = viewFields(data);
 
     // If the item has no taskId (e.g., copied via shareItem or claim flow),
     // post the task under the current uid to bind it. Mirrors the guard in
@@ -1095,7 +1300,10 @@ export async function getItem({ auth, id, includeSpec = false, connectionFields 
           isPublic: false,
         });
         const committed = taskData?.id ? await commitRepostedTask(itemRef, data, taskData.id) : null;
-        if (committed) taskId = committed.taskId;
+        if (committed) {
+          taskId = committed.taskId;
+          view = viewFields(committed);
+        }
         if (committed?.written) {
           // Mirrors getItems(): the repost is where a shared/claimed item's
           // first version record is born.
@@ -1154,6 +1362,7 @@ export async function getItem({ auth, id, includeSpec = false, connectionFields 
       generationChars: typeof data.generationChars === "number" ? data.generationChars : null,
       publicationId: data.publicationId ?? null,
       publishedTaskId: data.publishedTaskId ?? null,
+      ...view,
       // Without connection fields, only the Policy-backed current connection is
       // skipped: the last write is the item's own (Firestore) record.
       ...(connectionFields ? await itemConnectionFields(auth, data) : { lastWrite: itemWriteFields(data.lastWrite) }),
@@ -1249,9 +1458,13 @@ export async function shareItem({ auth, itemId, targetUserId }) {
       }]);
     }
 
-    // Never the source's respondent session: the recipient is a new respondent.
+    // Never the source's respondent session: the recipient is a new respondent. Nor the
+    // source's save receipt, which belongs to the sender's console.
+    const { lastClientSave: _senderReceipt, ...sourceFields } = withoutRespondentSession(itemData);
     const sharedItem = {
-      ...withoutRespondentSession(itemData),
+      ...sourceFields,
+      // The recipient hasn't seen it: unviewed, when it has content a read can re-post.
+      [UNVIEWED_FIELD]: isRenderableCopy(itemData),
       id: newItemId,
       taskId: null, // Clear the task ID - it will be created when the user loads the item
       name: itemData.name,

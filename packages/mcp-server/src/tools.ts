@@ -1592,6 +1592,7 @@ export async function handleCreateItem(
       name,
       siblingOf: continue_from_item_id,
       client: "mcp",
+      origin: "external",
       clientKind: normalizeClientKind(ctx.clientKind),
       geoCountry: ctx.geoCountry,
       description,
@@ -1612,6 +1613,7 @@ export async function handleCreateItem(
     // silently declines rather than failing the create if it isn't.
     siblingOf: continue_from_item_id,
     client: "mcp",
+    origin: "external",
     clientKind: normalizeClientKind(ctx.clientKind),
     geoCountry: ctx.geoCountry,
     prompt: description,
@@ -1720,7 +1722,7 @@ export async function handleUpdateItem(
     // In-process only: core's restore is the write path that makes no external
     // write, fenced like a content write (items.ts restoreItemVersion).
     if (!coreBackendEnabled()) throw new Error("Restoring a version needs this server's core backend (GRAFFITICODE_BACKEND=core).");
-    const restored = await coreRestoreItem(ctx.auth, { itemId: item_id, version: (args.restore_version as string).trim(), client: "mcp" }, ctx.internal);
+    const restored = await coreRestoreItem(ctx.auth, { itemId: item_id, version: (args.restore_version as string).trim(), client: "mcp", origin: "external" }, ctx.internal);
     const item = await apiGetItemWithTask({ auth: ctx.auth, id: item_id });
     return buildRestoredResponse(restored.itemId, item?.lang ?? "", item?.name ?? null, restored.previousVersion, restored.restored);
   }
@@ -1732,6 +1734,7 @@ export async function handleUpdateItem(
       itemId: item_id,
       modification,
       client: "mcp",
+      origin: "external",
       clientKind: normalizeClientKind(ctx.clientKind),
       geoCountry: ctx.geoCountry,
     }, ctx.internal);
@@ -1785,6 +1788,7 @@ export async function handleUpdateItem(
     // item_generation_failed as `app`, and the MCP funnel report admits those
     // only when app === "mcp" — so every MCP update was invisible to it.
     client: "mcp",
+    origin: "external",
     clientKind: normalizeClientKind(ctx.clientKind),
     geoCountry: ctx.geoCountry,
     prompt: contextualPrompt,

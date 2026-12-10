@@ -53,7 +53,8 @@ export function startOperation(job: ServiceJobDoc, caller: Caller, claim: Idempo
   if (!request) throw new CapabilityRefusal("no_request", "This job records no request to run.");
   const { input } = request;
   const languages = definition.skill.languages;
-  const common = { client: "mcp", clientKind: caller.clientKind, idempotency: claim };
+  // A skill's work is content from outside the console: it reaches the console unviewed.
+  const common = { client: "mcp", clientKind: caller.clientKind, idempotency: claim, origin: "external" as const };
   if (request.operation === "create") {
     return createFromDescription({ token: caller.token }, { lang: languages[0], description: input.description, ...common }, WRITE_FREE);
   }

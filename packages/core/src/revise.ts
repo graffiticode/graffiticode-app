@@ -2,6 +2,7 @@
 // packages/mcp-server/src/tools.ts so every transport can share it (Phase 1).
 // MCP keeps its own copy until Phase 3 moves it onto core; until then a
 // baseline test checks the two produce the same generation job.
+import type { WriteOrigin } from "./unviewed.js";
 import { getItem, restoreItemVersion } from "./items.js";
 import { listItemVersions } from "./versions.js";
 import { getTask, readItemDataOrFail } from "./tasks.js";
@@ -115,12 +116,13 @@ async function currentDataFor(auth: any, taskId: string | null | undefined): Pro
   return serialized;
 }
 
-type Hints = { client?: string; clientKind?: string; geoCountry?: string };
+// `origin: "external"` from transports outside the console (unviewed.ts).
+type Hints = { client?: string; clientKind?: string; geoCountry?: string; origin?: WriteOrigin };
 
 // create_item: a new item generated from a natural-language description.
 export async function createFromDescription(
   ctx: RequestCredentials & Record<string, unknown>,
-  { lang, description, name, siblingOf, client, clientKind, geoCountry, idempotency }:
+  { lang, description, name, siblingOf, client, clientKind, geoCountry, idempotency, origin }:
     { lang: string; description: string; name?: string; siblingOf?: string; idempotency?: unknown } & Hints,
   // `{ externalWrites: false }` from the in-process MCP backend only
   // (generation.ts startGeneration).
@@ -133,6 +135,7 @@ export async function createFromDescription(
     name,
     siblingOf,
     client,
+    origin,
     clientKind,
     geoCountry,
     prompt: description,
@@ -146,7 +149,7 @@ export async function createFromDescription(
 // as their own arguments.
 export async function reviseItem(
   ctx: RequestCredentials & Record<string, unknown>,
-  { itemId, modification, client, clientKind, geoCountry, idempotency, languages }: { itemId: string; modification: string; idempotency?: unknown; languages?: string[] } & Hints,
+  { itemId, modification, client, clientKind, geoCountry, idempotency, languages, origin }: { itemId: string; modification: string; idempotency?: unknown; languages?: string[] } & Hints,
   trusted: { externalWrites?: false; internal?: boolean } = {},
 ) {
   const auth = await resolveAuth(ctx);
@@ -166,6 +169,7 @@ export async function reviseItem(
     itemId,
     lang: item.lang,
     client,
+    origin,
     clientKind,
     geoCountry,
     prompt,
@@ -184,11 +188,11 @@ export async function reviseItem(
 // generation and no external write (items.ts restoreItemVersion).
 export async function restoreItem(
   ctx: RequestCredentials & Record<string, unknown>,
-  { itemId, version, client }: { itemId: string; version: string; client?: string },
+  { itemId, version, client, origin }: { itemId: string; version: string; client?: string; origin?: WriteOrigin },
   trusted: { externalWrites?: false; internal?: boolean } = {},
 ) {
   const auth = await resolveAuth(ctx);
-  return restoreItemVersion({ auth, itemId, version, client }, trusted);
+  return restoreItemVersion({ auth, itemId, version, client, origin }, trusted);
 }
 
 // get_item's versions: one item's history, for a caller who can read the item.

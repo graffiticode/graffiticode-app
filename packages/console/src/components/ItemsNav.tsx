@@ -11,6 +11,7 @@ import { isConnectableLang } from '@graffiticode-app/core/lib/connectable';
 import ShareItemDialog from './ShareItemDialog';
 import CopyItemButton from './CopyItemButton';
 import CopyableId from './CopyableId';
+import UnviewedDot from './unviewed-dot';
 import { createItem, recompileItem } from '../utils/swr/fetchers';
 import { elideCompoundId } from '../utils';
 import { generateThumbnail } from '../lib/generate-thumbnail';
@@ -389,7 +390,9 @@ function EllipsisMenu({ itemId, name, taskId, mark, isPublic, sharedWith = [], l
   )
 }
 
-const ItemsNav = forwardRef(function ItemsNav({ items, selectedItemId, onSelectItem, onUpdateItem, onRefresh, panelWidth = 210 }: any, ref) {
+// isUnviewed: whether a row shows the unviewed dot. The gallery passes one that also
+// hides it while its acknowledgement is in flight; without it, the item's own flag.
+const ItemsNav = forwardRef(function ItemsNav({ items, selectedItemId, onSelectItem, onUpdateItem, onRefresh, panelWidth = 210, isUnviewed }: any, ref) {
   const [ showId, setShowId ] = useState("");
   const [ openMenuId, setOpenMenuId ] = useState<string | null>(null);
   const itemRefs = useRef<Record<string, HTMLLIElement | null>>({});
@@ -470,6 +473,7 @@ const ItemsNav = forwardRef(function ItemsNav({ items, selectedItemId, onSelectI
                     {item.sharedFrom && (
                       <UserIcon className="h-3 w-3 ml-1 text-gray-400 flex-shrink-0" title={`From ${item.sharedFrom}`} />
                     )}
+                    {(isUnviewed ? isUnviewed(item) : item.unviewed === true) && <UnviewedDot className="ml-1.5" />}
                   </button>
                   { item.id === showId &&
                     <EllipsisMenu

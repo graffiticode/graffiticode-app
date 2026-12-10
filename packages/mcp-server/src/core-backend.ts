@@ -223,7 +223,7 @@ export async function coreReviseItem(auth: AuthContext, args: Parameters<typeof 
 
 // update_item restore_version: in-process only, with the same trusted no-external-writes
 // argument as authoring, which core's restore requires.
-export async function coreRestoreItem(auth: AuthContext, args: { itemId: string; version: string; client?: string }, internal?: boolean) {
+export async function coreRestoreItem(auth: AuthContext, args: { itemId: string; version: string; client?: string; origin?: "external" }, internal?: boolean) {
   const ctx = await contextFor(auth);
   try {
     const r = await restoreItem(ctx, args, mcpAuthoring(internal));
