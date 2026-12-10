@@ -202,7 +202,7 @@ export default function Layout({ children, language, setLanguage, mark, setMark 
                     }
                     { pathName === "items" && mark && setMark &&
                       <div className="ml-4 flex-shrink-0 w-24 h-24 pt-7">
-                        <MarkSelector mark={mark} setMark={setMark} includeUnmarked />
+                        <MarkSelector mark={mark} setMark={setMark} />
                       </div>
                     }
                   </div>

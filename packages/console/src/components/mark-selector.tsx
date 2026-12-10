@@ -18,13 +18,11 @@ function Swatch({ mark, width, height }: { mark: Mark; width: number; height: nu
   );
 }
 
-// `includeUnmarked`: the items filter offers the empty square; an item's own selector
-// doesn't (its menu has Unmark).
-export default function MarkSelector({ mark, setMark, dropUp = false, includeUnmarked = false }: {
-  mark: Mark; setMark: (mark: Mark) => void; dropUp?: boolean; includeUnmarked?: boolean;
+// Every mark, unmarked included: the items filter and an item's own mark alike.
+export default function MarkSelector({ mark, setMark, dropUp = false }: {
+  mark: Mark; setMark: (mark: Mark) => void; dropUp?: boolean;
 }) {
   const current = markById(mark?.id);
-  const options = includeUnmarked ? allMarks : allMarks.filter(m => !m.unmarked);
   return (
     <Listbox value={current} onChange={setMark} by="id">
       <div className="relative w-20 bg-white">
@@ -46,7 +44,7 @@ export default function MarkSelector({ mark, setMark, dropUp = false, includeUnm
           leaveTo="opacity-0"
         >
           <Listbox.Options className={`absolute ${dropUp ? 'bottom-full mb-1' : 'mt-1'} max-h-60 w-full overflow-auto rounded-none bg-white py-1 text-base ring-1 ring-black ring-opacity-25 focus:outline-none sm:text-sm z-[1000]`}>
-            {options.map((option) => (
+            {allMarks.map((option) => (
               <Listbox.Option
                 key={option.id}
                 className={({ active }) =>

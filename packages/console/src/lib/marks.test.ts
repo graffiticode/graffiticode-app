@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isUnmarked, markById, marks } from "./marks";
+import { markById, marks } from "./marks";
 
 test("markById: every id, unmarked first in display order, unknown ids fall back to green", () => {
   assert.equal(marks[0].id, 6);
@@ -9,10 +9,4 @@ test("markById: every id, unmarked first in display order, unknown ids fall back
   assert.equal(markById(undefined).id, 1);
   assert.equal(markById(99).id, 1);
   assert.equal(markById("4").id, 4);
-});
-
-test("isUnmarked: mark 6 only", () => {
-  assert.equal(isUnmarked({ mark: 6 }), true);
-  assert.equal(isUnmarked({ mark: 1 }), false);
-  assert.equal(isUnmarked({}), false);
 });

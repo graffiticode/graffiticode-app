@@ -186,7 +186,7 @@ export default function ItemsHeaderMenu({
 
                 <div className="flex items-center gap-3 mb-3">
                   <label className="block text-xs text-gray-600 w-12">Mark</label>
-                  <MarkSelector mark={mark} setMark={setMark} includeUnmarked />
+                  <MarkSelector mark={mark} setMark={setMark} />
                 </div>
 
                 <div className="flex items-center gap-3 mb-3">
