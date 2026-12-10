@@ -159,7 +159,7 @@ Corpus items live in `users/{EVAL_UID}/items`; personal accounts should never ho
 
 ## Local Development
 
-1. Configure `.env.local` with API keys (ANTHROPIC_API_KEY, OPENAI_API_KEY, Firebase config, etc.). The repo-root `.env.local` holds **no** model-provider key, on purpose: changes are tested in production, not here. A local run that generates takes the dev key from the shell (see Provider keys below).
+1. Configure `.env.local` with Firebase config and the other service settings. It holds **no** model-provider key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`), on purpose: changes are tested in production, not here. A local run that generates takes the dev key from the shell, `ANTHROPIC_API_KEY=$(cat ~/.anthropic.dev.key)` (see Provider keys below).
 2. `npm run dev`
 3. Run Graffiticode API/auth servers separately (see graffiticode/graffiticode repo) — they run on `localhost:3100` and `localhost:4100`
 

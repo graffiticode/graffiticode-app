@@ -76,10 +76,12 @@ from the table. `SPEC_MODEL` still overrides everything, as the no-deploy hatch.
 
 ## Runtime configuration
 
-Both `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` belong in `.env.local` or the
-deployment secret store. Note the dev/prod Anthropic key split described in
-`CLAUDE.md`: local runs must spend the dev key, or per-item cost reporting for
-production is wrong.
+In production the console reaches Anthropic through Workload Identity
+Federation (no static key) and reads `OPENAI_API_KEY` from Secret Manager.
+Neither key goes in `.env.local`. Local runs pass the dev key from the shell,
+`ANTHROPIC_API_KEY=$(cat ~/.anthropic.dev.key)`, and `OPENAI_API_KEY` the same
+way; see Provider keys in `CLAUDE.md`. Local runs must spend the dev key, or
+per-item cost reporting for production is wrong.
 
 ```env
 # Force one family everywhere ("auto" = defer to the language). Incident switch.
