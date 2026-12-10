@@ -11,7 +11,8 @@
 //                      auth service. The grant's uid is that token's, and
 //                      nothing else: a request can't name a uid, so a caller
 //                      holding one user's token can't get another's grant. 401
-//                      when absent or not verified.
+//                      when absent or refused by the auth service; 503 when the
+//                      auth service is down, slow or fails (core/src/auth.ts).
 //
 // The body names one of the two existing flows and only its ids:
 //   { flow: "generation", generationId }
@@ -26,6 +27,7 @@
 import { verifyCaller, CallerRefused } from "./item-authority";
 import { grantClaims, parseGrantRequest, GrantRequestRefused, type GrantRequest } from "@graffiticode-app/core/act-as-grants";
 import type { ActAsGrant } from "@graffiticode-app/core/act-as";
+import { UserTokenRejected } from "@graffiticode-app/core/auth";
 
 export const DEFAULT_CALLERS = [
   "mcp-run@graffiticode-app.iam.gserviceaccount.com",
@@ -86,8 +88,12 @@ export async function actAsGrantAnswer({ callerIdentity, authorization, body }: 
   let uid: string;
   try {
     ({ uid } = await deps.verifyUserToken(match[1]));
-  } catch {
-    return refused(401, "Unauthorized", "user token did not verify");
+  } catch (e) {
+    // 401 only when the auth service definitively refused the token. Its
+    // outage, a timeout or any other upstream failure is 503: the token may be
+    // good, and no grant is issued either way.
+    if (e instanceof UserTokenRejected) return refused(401, "Unauthorized", "user token refused");
+    return refused(503, "Unavailable", `user token not verified: ${(e as Error)?.message ?? e}`);
   }
   if (deps.freePlanUid && uid === deps.freePlanUid) return refused(403, "Forbidden", "free-plan account");
   if (request.flow === "effect" && deps.evalUid && uid === deps.evalUid) return refused(403, "Forbidden", "eval account");

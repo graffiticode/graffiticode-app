@@ -109,10 +109,14 @@ function fakeBackend(calls: Calls, state: BackendState) {
     // auth.graffiticode.org
     if (req.method === "POST" && url.pathname === "/oauth/verify") {
       const token = String(body?.idToken ?? "");
+      // The auth service down (setAuthVerifyDown): a 503, as Cloud Run answers.
+      if (state.authVerifyDown) { res.writeHead(503); return res.end("unavailable"); }
       if (token.startsWith("user:")) {
         return sendJson(res, 200, { status: "success", data: { uid: token.slice(5), token } });
       }
-      return sendJson(res, 401, { status: "error", error: { message: "invalid token" } });
+      // As the auth service answers: the numeric code in the error body
+      // (common/src/http.ts createError) is what marks a definitive refusal.
+      return sendJson(res, 401, { status: "error", error: { code: 401, message: "invalid token" } });
     }
     if (req.method === "POST" && url.pathname === "/internal/act-as") {
       const r = state.actAs({ identity: String(req.headers["x-caller-identity"] ?? ""), ...body });
@@ -269,6 +273,8 @@ export type Harness = {
   setModel(fn: ModelResponder): void;
   // Makes a language asset (e.g. "L0175/lexicon.json") answer 503, or serve again.
   setAssetDown(asset: string, down: boolean): void;
+  // Makes the auth service's /oauth/verify answer 503, or answer again.
+  setAuthVerifyDown(down: boolean): void;
   setCompile(fn: CompileResponder): void;
   setCommand(fn: CommandResponder): void;
   setActAs(fn: ActAsResponder): void;
@@ -329,10 +335,11 @@ export async function start(): Promise<Harness> {
       } },
     };
   };
-  const state: BackendState & { llm: LlmResponder; llmDelayMs: number; data: DataResponder; model: ModelResponder; assetsDown: Set<string> } = {
+  const state: BackendState & { llm: LlmResponder; llmDelayMs: number; data: DataResponder; model: ModelResponder; assetsDown: Set<string>; authVerifyDown: boolean } = {
     data: defaultData,
     model: defaultModel,
     assetsDown: new Set<string>(),
+    authVerifyDown: false,
     actAs: defaultActAs,
     compile: defaultCompile,
     command: defaultCommand,
@@ -476,6 +483,7 @@ export async function start(): Promise<Harness> {
     setLlm(fn, delayMs = 0) { state.llm = fn; state.llmDelayMs = delayMs; },
     setData(fn) { state.data = fn; },
     setModel(fn) { state.model = fn; },
+    setAuthVerifyDown(down) { state.authVerifyDown = down; },
     setAssetDown(asset, down) { if (down) state.assetsDown.add(asset); else state.assetsDown.delete(asset); },
     setCompile(fn) { state.compile = fn; },
     setCommand(fn) { state.command = fn; },
@@ -510,7 +518,7 @@ export async function start(): Promise<Harness> {
       calls.length = 0;
       llmRequests.length = 0;
       jobPayloads.length = 0;
-      state.llm = defaultLlm; state.llmDelayMs = 0; state.data = defaultData; state.model = defaultModel; state.assetsDown.clear();
+      state.llm = defaultLlm; state.llmDelayMs = 0; state.data = defaultData; state.model = defaultModel; state.assetsDown.clear(); state.authVerifyDown = false;
       state.compile = defaultCompile; state.command = defaultCommand; state.reconcile = defaultReconcile; state.actAs = defaultActAs; state.policy = null; state.accountLookup = defaultAccountLookup;
       state.connections = [];
       delete process.env.POLICY_URL;

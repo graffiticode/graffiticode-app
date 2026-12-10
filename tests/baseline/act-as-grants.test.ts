@@ -248,6 +248,20 @@ test("the route refuses callers other than mcp-run@ and openapi-run@, and reques
   assert.equal((await grant(asMcp, "not-a-user-token", body)).status, 401);
 });
 
+test("an auth outage is 503 and issues no grant; a refused token is 401", async () => {
+  const body = { flow: "generation", generationId: GENERATION_ID };
+  h.setAuthVerifyDown(true);
+  try {
+    const r = await grant(asMcp, userToken("alice"), body);
+    assert.equal(r.status, 503);
+    assert.equal(r.body?.grant, undefined);
+  } finally {
+    h.setAuthVerifyDown(false);
+  }
+  assert.equal((await grant(asMcp, "not-a-user-token", body)).status, 401);
+  assert.equal((await grant(asMcp, userToken("alice"), body)).status, 200);
+});
+
 // --- readiness --------------------------------------------------------------
 
 test("readiness: console mode needs the route and refuses a mounted secret; local mode needs the secret", async () => {

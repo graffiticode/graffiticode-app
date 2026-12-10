@@ -2,6 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { actAsGrantAnswer, DEFAULT_CALLERS, parseGrantCallers, type GrantDeps } from "./act-as-grant";
+import { UserTokenRejected, UserTokenUnavailable } from "@graffiticode-app/core/auth";
 
 const AUD = "urn:graffiticode:console:act-as-grant";
 const MCP = "mcp-run@graffiticode-app.iam.gserviceaccount.com";
@@ -19,7 +20,7 @@ const deps = (over: Partial<GrantDeps> = {}): GrantDeps => ({
     return { iss: "https://accounts.google.com", email, email_verified: true, aud };
   },
   verifyUserToken: async token => {
-    if (!token.startsWith("user:")) throw new Error("bad token");
+    if (!token.startsWith("user:")) throw new UserTokenRejected("bad token");
     return { uid: token.slice(5) };
   },
   sign: grant => { signed.push(grant); return `grant-for-${grant.uid}`; },
@@ -58,6 +59,24 @@ test("a missing or unverified user token is 401", async () => {
   for (const authorization of [undefined, "", "user:alice", "Basic user:alice", "Bearer someone-else"]) {
     assert.equal((await ask(`${MCP}|${AUD}`, authorization, generation)).status, 401, String(authorization));
   }
+});
+
+test("an auth outage is 503 with no grant; only a definitive refusal is 401", async () => {
+  const failures: [string, () => Promise<never>][] = [
+    ["unavailable", async () => { throw new UserTokenUnavailable("auth service did not answer within 10000ms"); }],
+    ["unclassified", async () => { throw new Error("socket hang up"); }],
+  ];
+  for (const [name, verifyUserToken] of failures) {
+    signed.length = 0;
+    const r = await ask(`${MCP}|${AUD}`, "Bearer user:alice", generation, deps({ verifyUserToken }));
+    assert.equal(r.status, 503, name);
+    assert.deepEqual(r.body, { error: "Unavailable" }, name);
+    assert.equal(signed.length, 0, name);
+  }
+  signed.length = 0;
+  const refused = await ask(`${MCP}|${AUD}`, "Bearer user:alice", generation, deps({ verifyUserToken: async () => { throw new UserTokenRejected("refused"); } }));
+  assert.equal(refused.status, 401);
+  assert.equal(signed.length, 0);
 });
 
 test("only the existing flows: service jobs and anything else are 400", async () => {

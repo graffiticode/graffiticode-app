@@ -32,9 +32,46 @@ export async function authenticate(token: string): Promise<{ uid: string; idToke
 // A user's own sign-in token (a Firebase ID token or the auth service's JWT),
 // verified by the auth service; never an api key. For routes that act only on
 // the token's own user (the console's act-as grant route).
-export async function verifyUserToken(token: string): Promise<{ uid: string }> {
-  const { uid } = await client().verifyToken(token);
-  if (typeof uid !== "string" || !uid) throw new Error("token has no uid");
+//
+// Two kinds of failure, kept apart so a caller can answer each correctly:
+//   UserTokenRejected     the auth service answered and refused the token (its
+//                         400 or 401, which the auth client turns into an error
+//                         with that numeric code): definitively invalid.
+//   UserTokenUnavailable  anything else: no answer within the timeout, a
+//                         network error, any other status (5xx), an unreadable
+//                         body, or a success without a uid. The token may be
+//                         good; it wasn't verified.
+// Neither yields a uid.
+export class UserTokenRejected extends Error {}
+export class UserTokenUnavailable extends Error {}
+
+export const USER_TOKEN_TIMEOUT_MS = 10_000;
+
+const definitiveRefusal = (err: unknown) => {
+  const code = (err as { code?: unknown } | null)?.code;
+  return code === 400 || code === 401;
+};
+
+export async function verifyUserToken(token: string, { timeoutMs = USER_TOKEN_TIMEOUT_MS, verify = (t: string) => client().verifyToken(t) }: {
+  timeoutMs?: number;
+  verify?: (token: string) => Promise<{ uid?: unknown }>;
+} = {}): Promise<{ uid: string }> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new UserTokenUnavailable(`auth service did not answer within ${timeoutMs}ms`)), timeoutMs);
+  });
+  let answer: { uid?: unknown };
+  try {
+    answer = await Promise.race([verify(token), timeout]);
+  } catch (err) {
+    if (err instanceof UserTokenUnavailable) throw err;
+    if (definitiveRefusal(err)) throw new UserTokenRejected("auth service refused the token");
+    throw new UserTokenUnavailable(`auth service: ${(err as Error)?.message ?? err}`);
+  } finally {
+    clearTimeout(timer);
+  }
+  const uid = answer?.uid;
+  if (typeof uid !== "string" || !uid) throw new UserTokenUnavailable("auth service answered without a uid");
   return { uid };
 }
 
