@@ -111,8 +111,17 @@ function fakeBackend(calls: Calls, state: BackendState) {
       const token = String(body?.idToken ?? "");
       // The auth service down (setAuthVerifyDown): a 503, as Cloud Run answers.
       if (state.authVerifyDown) { res.writeHead(503); return res.end("unavailable"); }
+      // As the auth service answers: `token` is the verified token's decoded
+      // claims, custom claims at the top level. A delegated token (the auth
+      // service's act-as token) carries `act`.
       if (token.startsWith("user:")) {
-        return sendJson(res, 200, { status: "success", data: { uid: token.slice(5), token } });
+        const uid = token.slice(5);
+        return sendJson(res, 200, { status: "success", data: { uid, token: { sub: uid, uid } } });
+      }
+      if (token.startsWith("delegated:")) {
+        const uid = token.slice(10);
+        const act = { sub: "console-run@graffiticode-app.iam.gserviceaccount.com", purpose: "generation", subject: "g-1" };
+        return sendJson(res, 200, { status: "success", data: { uid, token: { sub: uid, uid, act } } });
       }
       // As the auth service answers: the numeric code in the error body
       // (common/src/http.ts createError) is what marks a definitive refusal.
@@ -569,3 +578,5 @@ function invoke(handler: any, { method, headers, body }: { method: string; heade
 
 // Signed-in user tokens the fake auth service accepts.
 export const userToken = (uid: string) => `user:${uid}`;
+// A token that verifies for uid but is delegated: its claims carry `act`.
+export const delegatedToken = (uid: string) => `delegated:${uid}`;

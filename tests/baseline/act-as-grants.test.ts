@@ -11,7 +11,7 @@ process.env.GENERATION_PROTOCOL = "v2";
 import { test, before, after, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { start, userToken, ACT_AS_SECRET, type Harness } from "./harness";
+import { start, userToken, delegatedToken, ACT_AS_SECRET, type Harness } from "./harness";
 import { createItem, ok } from "./helpers";
 
 const MCP = "mcp-run@graffiticode-app.iam.gserviceaccount.com";
@@ -246,6 +246,22 @@ test("the route refuses callers other than mcp-run@ and openapi-run@, and reques
   assert.equal((await grant(`idt|${OPENAPI}|${AUDIENCE}`, userToken("alice"), body)).status, 200);
   assert.equal((await grant(asMcp, null, body)).status, 401);
   assert.equal((await grant(asMcp, "not-a-user-token", body)).status, 401);
+});
+
+test("a delegated credential (verified claims carrying act) gets no grant, for a generation or an effect", async () => {
+  const requests = [
+    { flow: "generation", generationId: GENERATION_ID },
+    { flow: "effect", sourceId: `save-${GENERATION_ID}`, kind: "connection_write", taskId: "t1" },
+  ];
+  for (const body of requests) {
+    const delegated = await grant(asMcp, delegatedToken("alice"), body);
+    assert.equal(delegated.status, 401, body.flow);
+    assert.equal(delegated.body?.grant, undefined, body.flow);
+    const fromOpenApi = await grant(`idt|${OPENAPI}|${AUDIENCE}`, delegatedToken("alice"), body);
+    assert.equal(fromOpenApi.status, 401, `${body.flow} via openapi`);
+    // The same user's own sign-in token is granted.
+    assert.equal((await grant(asMcp, userToken("alice"), body)).status, 200, `${body.flow} own token`);
+  }
 });
 
 test("an auth outage is 503 and issues no grant; a refused token is 401", async () => {

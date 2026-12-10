@@ -36,11 +36,17 @@ export async function authenticate(token: string): Promise<{ uid: string; idToke
 // Two kinds of failure, kept apart so a caller can answer each correctly:
 //   UserTokenRejected     the auth service answered and refused the token (its
 //                         400 or 401, which the auth client turns into an error
-//                         with that numeric code): definitively invalid.
+//                         with that numeric code): definitively invalid. Also a
+//                         token that verifies but is delegated: its verified
+//                         claims carry `act` (the auth service's act-as tokens,
+//                         graffiticode auth routes/internal.js), so it is a
+//                         service acting for the user, not the user's own
+//                         sign-in. A grant is never issued on one.
 //   UserTokenUnavailable  anything else: no answer within the timeout, a
 //                         network error, any other status (5xx), an unreadable
-//                         body, or a success without a uid. The token may be
-//                         good; it wasn't verified.
+//                         body, or a success without a uid or without its
+//                         verified claims (which the delegation check needs).
+//                         The token may be good; it wasn't verified.
 // Neither yields a uid.
 export class UserTokenRejected extends Error {}
 export class UserTokenUnavailable extends Error {}
@@ -54,13 +60,13 @@ const definitiveRefusal = (err: unknown) => {
 
 export async function verifyUserToken(token: string, { timeoutMs = USER_TOKEN_TIMEOUT_MS, verify = (t: string) => client().verifyToken(t) }: {
   timeoutMs?: number;
-  verify?: (token: string) => Promise<{ uid?: unknown }>;
+  verify?: (token: string) => Promise<{ uid?: unknown; token?: unknown }>;
 } = {}): Promise<{ uid: string }> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new UserTokenUnavailable(`auth service did not answer within ${timeoutMs}ms`)), timeoutMs);
   });
-  let answer: { uid?: unknown };
+  let answer: { uid?: unknown; token?: unknown };
   try {
     answer = await Promise.race([verify(token), timeout]);
   } catch (err) {
@@ -72,6 +78,14 @@ export async function verifyUserToken(token: string, { timeoutMs = USER_TOKEN_TI
   }
   const uid = answer?.uid;
   if (typeof uid !== "string" || !uid) throw new UserTokenUnavailable("auth service answered without a uid");
+  // The verified claims, as the auth service decoded them (a Firebase ID
+  // token's or its own JWT's, custom claims at the top level). Without them
+  // delegation can't be ruled out, so nothing is granted.
+  const claims = answer.token;
+  if (!claims || typeof claims !== "object" || Array.isArray(claims)) {
+    throw new UserTokenUnavailable("auth service answered without the token's claims");
+  }
+  if (Object.prototype.hasOwnProperty.call(claims, "act")) throw new UserTokenRejected("delegated credential (act)");
   return { uid };
 }
 

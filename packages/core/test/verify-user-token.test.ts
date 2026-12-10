@@ -38,5 +38,23 @@ test("no answer within the timeout is unavailable", async () => {
 });
 
 test("a verified token yields its uid", async () => {
-  assert.deepEqual(await verifyUserToken("t", { verify: async () => ({ uid: "alice" }) }), { uid: "alice" });
+  assert.deepEqual(await verifyUserToken("t", { verify: async () => ({ uid: "alice", token: { sub: "alice", uid: "alice" } }) }), { uid: "alice" });
+});
+
+// The auth service's act-as token verifies (graffiticode auth routes/internal.js
+// mints it with additionalClaims { act }), but it is a service acting for the
+// user, never the user's own sign-in.
+test("a delegated token (claims carrying act) is refused, whatever act holds", async () => {
+  const act = { sub: "console-run@graffiticode-app.iam.gserviceaccount.com", purpose: "generation", subject: "g-1", installation: "graffiticode" };
+  for (const value of [act, { ...act, purpose: "effect" }, { ...act, purpose: "service-job" }, {}, null, false, "x"]) {
+    await assert.rejects(
+      verifyUserToken("t", { verify: async () => ({ uid: "alice", token: { sub: "alice", uid: "alice", act: value } }) }),
+      UserTokenRejected, JSON.stringify(value));
+  }
+});
+
+test("an answer without the verified claims is unavailable: delegation can't be ruled out", async () => {
+  for (const token of [undefined, null, "a-raw-token-string", ["act"]]) {
+    await assert.rejects(verifyUserToken("t", { verify: async () => ({ uid: "alice", token }) }), UserTokenUnavailable, String(token));
+  }
 });
