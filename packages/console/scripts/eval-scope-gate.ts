@@ -67,6 +67,10 @@ const CASES: Case[] = [
   { tag: "chart", lang: "0184", want: "in", prompt: "Box plot of quiz scores by class. Class A: 72, 75, 78, 80, 84, 91. Class B: 60, 68, 70, 74, 77, 99." },
   { tag: "chart", lang: "0179", want: "0184", prompt: "Make a pie chart of traffic sources: search 48, direct 26, email 14, social 12." },
   { tag: "chart", lang: "0184", want: "0179", prompt: "Make a budget spreadsheet with rent 1500, food 400 and a SUM total." },
+  // A display-only spreadsheet is still a spreadsheet. On 2026-12-10 the gate refused a read-only
+  // reference sheet sent to L0179 while its own reason said L0179 handles it.
+  { tag: "sheet", lang: "0179", want: "in", prompt: "Create a read-only reference spreadsheet with three columns (Term, Translation, Notes) and rows grouped by topic." },
+  { tag: "sheet", lang: "0179", want: "in", prompt: "Build a non-interactive reference document as a spreadsheet: three columns, grouped rows. No assessment, no input cells." },
   // L0185 (fetch and shape data, successor to L0170) holds fetching and reshaping, and hands off
   // drawing. A fetch sent to the charts dialect comes here.
   { tag: "data", lang: "0185", want: "in", prompt: "Fetch https://l0185.graffiticode.org/data/people.json and list the people over 30, oldest first." },

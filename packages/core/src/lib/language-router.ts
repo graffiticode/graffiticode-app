@@ -251,6 +251,34 @@ export interface RouteResult {
   reason: string;
 }
 
+function rawRoutedLangOf(parsed: { routedLang?: unknown }): string | null {
+  return parsed.routedLang ? String(parsed.routedLang).trim().replace(/^L/i, "") : null;
+}
+
+/**
+ * Turn the scope classifier's parsed JSON into a verdict about `evalLang`.
+ *
+ * "Out of scope — route it to the language it's already in" is an in-scope verdict
+ * that contradicts its own flag. The catalog the model routes into excludes evalLang,
+ * so that id used to fail validation, become null, and the gate then REFUSED a
+ * request the model had just placed in the client's language. On 2026-12-10 a
+ * read-only reference spreadsheet sent to L0179 was refused with the reason "…a
+ * tabular, non-interactive reference document that L0179 (spreadsheet authoring)
+ * handles". Trust the routing over the flag.
+ */
+export function readClassifierVerdict(
+  parsed: { inScope?: unknown; routedLang?: unknown; reason?: unknown },
+  evalLang: string,
+  candidateIds: string[],
+): RouteResult {
+  if (parsed.inScope === true) return { inScope: true, routedLang: null, reason: "" };
+  let routedLang = rawRoutedLangOf(parsed);
+  if (routedLang === evalLang) return { inScope: true, routedLang: null, reason: "" };
+  // Validate against the real, non-internal catalog (buildLanguageCatalog already excludes internal).
+  if (routedLang && !candidateIds.includes(routedLang)) routedLang = null;
+  return { inScope: false, routedLang, reason: String(parsed.reason || "") };
+}
+
 // Authoritative pre-flight head router. Given a request and the language the client picked,
 // decide whether the request is in-scope for that language; if not, name the best-fit language
 // from the catalog. The SERVER uses this to honor or override the client's pick — the guardrail
@@ -489,11 +517,20 @@ The request names ${branded.length === 1 ? "a product that" : "a platform whose 
         return verdict(FAIL_OPEN);
       }
       const parsed = JSON.parse(m[0]);
-      if (parsed.inScope === true) return verdict({ inScope: true, routedLang: null, reason: "" });
-      let routedLang: string | null = parsed.routedLang ? String(parsed.routedLang).replace(/^L/i, "") : null;
-      // Validate against the real, non-internal catalog (buildLanguageCatalog already excludes internal).
-      if (routedLang && !candidates.some((c) => c.id === routedLang)) routedLang = null;
-      return { inScope: false, routedLang, reason: String(parsed.reason || "") };
+      const read = readClassifierVerdict(parsed, evalLang, candidates.map((c) => c.id));
+      if (read.inScope === true && parsed.inScope === true) return verdict(read);
+      // The classifier's own answer, before validation rewrites it. The decision line
+      // in generate-for-request logs only the validated result, so a refusal could not
+      // say whether the model named no language or named one the validation threw
+      // away. Ids and the verdict only, never request text (privacy contract).
+      console.log(
+        `[routing] rid=${rid} scope-gate raw lang=L${evalLang} inScope=${parsed.inScope} routedLang=${rawRoutedLangOf(parsed) ?? "none"} phase=${src ? "source" : "ask"}`,
+      );
+      if (read.inScope) {
+        console.log(`[routing] rid=${rid} scope-gate self-route lang=L${evalLang} — treating as in-scope`);
+        return verdict(read);
+      }
+      return read;
     };
 
     const askOnly = await classify("");
