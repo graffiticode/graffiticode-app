@@ -3,7 +3,7 @@ import { Fragment, useEffect, useState, useRef, forwardRef, useImperativeHandle 
 import { EllipsisVerticalIcon } from '@heroicons/react/16/solid';
 import { PlusIcon, ShareIcon, UserIcon } from '@heroicons/react/20/solid';
 import { ArrowTopRightOnSquareIcon, ArrowPathIcon, PhotoIcon } from '@heroicons/react/24/outline';
-import MarkSelector, { marks } from './mark-selector';
+import MarkSelector, { markById } from './mark-selector';
 import { clientOptionForId } from './client-selector';
 import PublicToggle from './public-toggle';
 import ItemConnection, { ITEM_RUN_EVENT } from './ItemConnection';
@@ -11,7 +11,8 @@ import { isConnectableLang } from '@graffiticode-app/core/lib/connectable';
 import ShareItemDialog from './ShareItemDialog';
 import CopyItemButton from './CopyItemButton';
 import CopyableId from './CopyableId';
-import UnviewedDot from './unviewed-dot';
+import MarkSquare from './mark-square';
+import { UNMARKED_MARK, rowSquare } from '../lib/marks';
 import { createItem, recompileItem } from '../utils/swr/fetchers';
 import { elideCompoundId } from '../utils';
 import { generateThumbnail } from '../lib/generate-thumbnail';
@@ -281,7 +282,7 @@ function EllipsisMenu({ itemId, name, taskId, mark, isPublic, sharedWith = [], l
                 <div>
                   <label className="block text-xs font-semibold text-gray-600 mb-1">Mark</label>
                   <MarkSelector
-                    mark={marks[(mark || 1) - 1]}
+                    mark={markById(mark)}
                     setMark={newMark => onChange({itemId, mark: newMark.id})}
                     dropUp={true}
                   />
@@ -312,6 +313,20 @@ function EllipsisMenu({ itemId, name, taskId, mark, isPublic, sharedWith = [], l
               )}
 
               <div className="mt-4 border-t pt-4">
+                {Number(mark) !== UNMARKED_MARK && (
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onChange({ itemId, mark: UNMARKED_MARK });
+                      onClose();
+                    }}
+                    className="flex items-center w-full px-3 py-2 text-xs text-gray-700 hover:bg-gray-100 rounded-none"
+                    title="Mark this item unmarked, as if it had just arrived"
+                  >
+                    <MarkSquare state="unmarked" className="mr-2 h-3 w-3" />
+                    <span>Unmark</span>
+                  </button>
+                )}
                 <CopyItemButton onCopy={copyItem} onCopied={() => { onClose(); onRefresh(); }} disabled={!user} />
                 {!isSnapLang && (
                   <button
@@ -390,9 +405,10 @@ function EllipsisMenu({ itemId, name, taskId, mark, isPublic, sharedWith = [], l
   )
 }
 
-// isUnviewed: whether a row shows the unviewed dot. The gallery passes one that also
-// hides it while its acknowledgement is in flight; without it, the item's own flag.
-const ItemsNav = forwardRef(function ItemsNav({ items, selectedItemId, onSelectItem, onUpdateItem, onRefresh, panelWidth = 210, isUnviewed }: any, ref) {
+// rowSquareOf: what a row's mark square shows (lib/marks.ts). The gallery passes one
+// that turns it green once the item was marked on view here; without it, the empty
+// square for an unmarked item.
+const ItemsNav = forwardRef(function ItemsNav({ items, selectedItemId, onSelectItem, onUpdateItem, onRefresh, panelWidth = 210, rowSquareOf }: any, ref) {
   const [ showId, setShowId ] = useState("");
   const [ openMenuId, setOpenMenuId ] = useState<string | null>(null);
   const itemRefs = useRef<Record<string, HTMLLIElement | null>>({});
@@ -473,7 +489,7 @@ const ItemsNav = forwardRef(function ItemsNav({ items, selectedItemId, onSelectI
                     {item.sharedFrom && (
                       <UserIcon className="h-3 w-3 ml-1 text-gray-400 flex-shrink-0" title={`From ${item.sharedFrom}`} />
                     )}
-                    {(isUnviewed ? isUnviewed(item) : item.unviewed === true) && <UnviewedDot className="ml-1.5" />}
+                    <MarkSquare state={rowSquareOf ? rowSquareOf(item) : rowSquare(item, () => false, () => 0)} className="ml-1.5" />
                   </button>
                   { item.id === showId &&
                     <EllipsisMenu

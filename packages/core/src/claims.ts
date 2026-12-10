@@ -1,5 +1,5 @@
 // Moved from pages/api/resolvers.ts (Phase 1: untangle inside the console).
-import { UNVIEWED_FIELD, isRenderableCopy } from "./unviewed.js";
+import { UNVIEWED_FIELD, isRenderableCopy, readMarksFence, newUnmarkedFields, markedCopyMark } from "./marks.js";
 import { randomUUID } from "crypto";
 import { getFirestore } from "./utils/db/index.js";
 import { getApiTask } from "./lib/api.js";
@@ -352,19 +352,27 @@ export async function claimFreePlanSession({
     delete claimedItem.expiresAt;
     delete claimedItem.app; // legacy field; new items use `client` only
     delete claimedItem.lastClientSave; // a save receipt belongs to the console that saved
+    delete claimedItem.unmarkSeq; // marks belong to the holder: set below
+    delete claimedItem.unmarkSource;
+    delete claimedItem[UNVIEWED_FIELD];
+    claimedItem.mark = markedCopyMark(claimedItem.mark);
     if (code !== null) {
       claimedItem.code = code;
     } else {
       delete claimedItem.code;
     }
-    // Not yet seen in this account's console: unviewed, when the copy has a program to
-    // re-post. A claimed failed generation (no program) is never listed, so it isn't.
-    claimedItem[UNVIEWED_FIELD] = isRenderableCopy({ code });
+    // Not yet seen in this account's console: unmarked, when the copy has a program to
+    // re-post (a claimed failed generation, with none, is never listed). Written in a
+    // transaction that reads the marks fence (marks.ts).
+    const unmarked = isRenderableCopy({ code });
     // A survey response keeps its demonstrated session: the copy is the same respondent's
     // response under a new holder (holding it doesn't make the holder its author).
     if (plan?.kind === "survey" && plan.session !== null) claimedItem[RESPONDENT_SESSION_FIELD] = plan.session;
 
-    await targetRef.set(claimedItem);
+    await db().runTransaction(async (tx) => {
+      const fenceOn = unmarked ? await readMarksFence(tx) : true;
+      tx.set(targetRef, unmarked ? { ...claimedItem, ...newUnmarkedFields(fenceOn, claimedItem.mark) } : claimedItem);
+    });
     transferred += 1;
     claimedPairs.push({ from: doc.id, to: newId });
     if (plan?.kind === "survey") sessions.push({ id: newId, sourceId: doc.id, disposition: plan.disposition });

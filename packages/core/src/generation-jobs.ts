@@ -41,7 +41,7 @@ import { bindClaim, readClaim, type IdempotencyClaim } from "./idempotency.js";
 import { NEVER, processEffectsFor, recordEffect, connectionIntent, connectionWriteGrant, recordConnectionWrite, type ConnectionIntent } from "./effects.js";
 import { RespondentSessionRefused, commitGuard, gatherEvidence, governs, planSession, type TaskHead } from "./respondent-session.js";
 import { nextContentRevision } from "./content-revision.js";
-import { UNVIEWED_FIELD, isExternalOrigin, type WriteOrigin } from "./unviewed.js";
+import { isExternalOrigin, readMarksFence, externalUnmarkWrites, type WriteOrigin } from "./marks.js";
 import { recoveryOf, type Recovery } from "./lib/public-error.js";
 
 export const JOB_DEADLINE_MS = 45 * 60_000;
@@ -551,6 +551,8 @@ export async function completeJob(generationId: string, owner: string, auth: Pri
       }
     }
 
+    // The last read before any write: an external commit unmarks (marks.ts).
+    const fenceOn = taskIdChanged && isExternalOrigin(env.origin) ? await readMarksFence(tx) : true;
     const updates: Record<string, any> = {
       help: appendHelpEntry(item.help ?? "[]", env.modification, result.taskId, new Date(now)),
       generationStatus: "ready",
@@ -565,9 +567,9 @@ export async function completeJob(generationId: string, owner: string, auth: Pri
       updates.taskId = result.taskId;
       updates.updated = now;
       Object.assign(updates, nextContentRevision());
-      // Flagged here, when renderable content commits, never at reservation: a failed
-      // generation leaves no unviewed item the list can't show.
-      if (isExternalOrigin(env.origin)) updates[UNVIEWED_FIELD] = true;
+      // Unmarked here, when renderable content commits, never at reservation: a failed
+      // generation leaves no unmarked item the list can't show.
+      if (isExternalOrigin(env.origin)) Object.assign(updates, externalUnmarkWrites(item, fenceOn));
       if (result.taskCode !== undefined && result.taskCode !== null) updates.code = result.taskCode;
       Object.assign(updates, sessionFields);
     }

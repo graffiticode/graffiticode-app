@@ -16,8 +16,8 @@ import { useState } from 'react'
 import { CheckIcon, ChevronUpDownIcon } from '@heroicons/react/20/solid'
 import { Combobox } from '@headlessui/react'
 import { useCatalog, type Language } from '../lib/catalog';
-import UnviewedDot from './unviewed-dot';
-import { normalizeLangKey, useUnviewedLangs } from '../hooks/use-unviewed-langs';
+import UnmarkedDot from './unmarked-dot';
+import { normalizeLangKey, useUnmarkedLangs } from '../hooks/use-unmarked-langs';
 
 export type { Language };
 
@@ -30,16 +30,16 @@ interface LanguageSelectorProps {
   language: Language | null;
   setLanguage: (language: Language | null) => void;
   // A dot by each language with an item not yet shown in the console.
-  showUnviewed?: boolean;
+  showUnmarked?: boolean;
 }
 
-export default function LanguageSelector({ domain, language, setLanguage, showUnviewed = true }: LanguageSelectorProps) {
+export default function LanguageSelector({ domain, language, setLanguage, showUnmarked = true }: LanguageSelectorProps) {
   const [query, setQuery] = useState('')
-  const unviewedLangs = useUnviewedLangs();
-  const hasUnviewed = (lang: Language | null) => {
-    if (!showUnviewed || !lang) return false;
+  const unmarkedLangs = useUnmarkedLangs();
+  const hasUnmarked = (lang: Language | null) => {
+    if (!showUnmarked || !lang) return false;
     const key = normalizeLangKey(lang.name);
-    return key !== null && unviewedLangs.has(key);
+    return key !== null && unmarkedLangs.has(key);
   };
   // The installation's catalog, newest first (lib/catalog).
   const { selectLanguages } = useCatalog();
@@ -78,7 +78,7 @@ export default function LanguageSelector({ domain, language, setLanguage, showUn
           displayValue={(language: Language | null) => language?.name || ''}
         />
         <Combobox.Button className="absolute inset-y-0 right-0 flex items-center rounded-none px-2 focus:outline-none">
-          {hasUnviewed(language) && <UnviewedDot className="mr-1" label="This language has items with new content" />}
+          {hasUnmarked(language) && <UnmarkedDot className="mr-1" label="This language has unmarked items" />}
           <ChevronUpDownIcon className="h-5 w-5 text-gray-400" aria-hidden="true" />
         </Combobox.Button>
 
@@ -129,7 +129,7 @@ export default function LanguageSelector({ domain, language, setLanguage, showUn
                   <>
                     <span className={classNames('flex items-center truncate', selected && 'font-semibold')}>
                       {language.name}
-                      {hasUnviewed(language) && <UnviewedDot className="ml-2" label="Items with new content" />}
+                      {hasUnmarked(language) && <UnmarkedDot className="ml-2" label="Unmarked items" />}
                     </span>
 
                     {selected && (

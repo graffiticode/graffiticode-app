@@ -19,7 +19,7 @@ import { useEffect } from 'react';
 import Link from 'next/link';
 import FormView from '../components/FormView';
 import LanguageSelector from '../components/language-selector';
-import MarkSelector, { marks } from '../components/mark-selector';
+import MarkSelector, { markById } from '../components/mark-selector';
 import useSwr from 'swr';
 import useLocalStorage from '../hooks/use-local-storage';
 import useGraffiticodeAuth from "@graffiticode/auth-react";
@@ -33,7 +33,7 @@ const parseQuery =
 export default function Form() {
   const router = useRouter();
   const { lang, id } = parseQuery(router.query);
-  const [mark, setMark] = useLocalStorage("graffiticode:items:mark", marks[0]);
+  const [mark, setMark] = useLocalStorage("graffiticode:items:mark", markById(1));
   if (id === undefined) {
     return <div />;
   }

@@ -38,7 +38,7 @@ import { parseCode, postTask } from "./lib/task-api.js";
 import { assertItemCreateAllowed, isItemVisibleToFreePlan } from "./access.js";
 import { recordBillableItem } from "./billing.js";
 import { newItemDoc } from "./items.js";
-import { UNVIEWED_FIELD, isRenderableCopy } from "./unviewed.js";
+import { isRenderableCopy, readMarksFence, newUnmarkedFields, markedCopyMark } from "./marks.js";
 import {
   RESPONDENT_SESSION_FIELD, RespondentSessionRefused, isRespondentBound, refusal, respondentSessionsEnabled, surveyForm, taskHead,
 } from "./respondent-session.js";
@@ -157,15 +157,18 @@ export async function shareRespondentItem({ auth, itemId, targetUserId }: { auth
   const ref = db().collection(`users/${targetUserId}/items`).doc();
   const { code } = await reconstructFreshCopy({ auth, taskId: source.taskId, label: source.lang, newItemId: ref.id });
   const now = Date.now();
-  // The recipient hasn't seen it: unviewed, when it has a program to re-post (items.ts
-  // isRenderableCopy). Set here, whatever the source's client tag says.
-  const item = {
+  // The recipient hasn't seen it: unmarked, when it has a program to re-post (marks.ts
+  // isRenderableCopy), whatever the source's client tag or mark says.
+  const base: Record<string, any> = {
     ...freshItem({ owner: { uid: targetUserId } as AuthArg, id: ref.id, source: { ...source, id: itemId }, code, taskId: null, now }),
     sharedFrom: auth.uid,
-    [UNVIEWED_FIELD]: isRenderableCopy({ code }),
   };
+  for (const field of ["unmarkSeq", "unmarkSource", "unviewed", "lastClientSave"]) delete base[field];
+  base.mark = markedCopyMark(base.mark);
   await db().runTransaction(async (tx) => {
     if (!(await tx.get(targetRef)).exists) throw new NotFoundError("Target user not found");
+    const fenceOn = await readMarksFence(tx);
+    const item = isRenderableCopy({ code }) ? { ...base, ...newUnmarkedFields(fenceOn, base.mark) } : base;
     tx.create(ref, item);
     // By field path: the item and recipient ids are keys, never looked up on an object.
     tx.set(db().doc(`users/${auth.uid}`), {

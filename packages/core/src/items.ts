@@ -34,7 +34,11 @@ import {
   taskHead, withoutRespondentSession, type TaskHead,
 } from "./respondent-session.js";
 import { nextContentRevision } from "./content-revision.js";
-import { UNVIEWED_FIELD, isExternalOrigin, isRenderableCopy, type WriteOrigin } from "./unviewed.js";
+import {
+  UNVIEWED_FIELD, UNMARKED_MARK, MARK_IDS, isExternalOrigin, isRenderableCopy, isUnmarked, unmarkSeqOf, readMarksFence,
+  externalUnmarkWrites, newUnmarkedFields, markedCopyMark, manualMarkWrites, viewedWrites, legacyViewedWrites,
+  UnmarkDisabledError, type WriteOrigin,
+} from "./marks.js";
 import { recoveryOf } from "./lib/public-error.js";
 
 // An item's structured generation failure (error handling 3a), as stored by
@@ -119,7 +123,7 @@ export async function createItem({
 }: {
   auth: AuthArg;
   // "external" when the create came from outside the console (MCP, OpenAPI). The
-  // item is then marked unviewed (unviewed.ts). Never derived from `client`.
+  // item then arrives unmarked (marks.ts). Never derived from `client`.
   origin?: WriteOrigin;
   lang: string;
   name?: string;
@@ -210,10 +214,22 @@ export async function createItem({
 
     const timestamp = Date.now();
     const item = newItemDoc({ auth, id, lang, name, mark, help: generatedHelp, isPublic, client, upstreamLangs, timestamp });
-    if (taskId) {
-      item.taskId = taskId;
-      if (isExternalOrigin(origin)) item[UNVIEWED_FIELD] = true;
-    }
+    if (taskId) item.taskId = taskId;
+    // An external create arrives unmarked; a request for mark 6 is the user's own
+    // (New Item under the unmarked filter). Either way the write reads the fence in
+    // its transaction (marks.ts).
+    const externalCreate = Boolean(taskId) && isExternalOrigin(origin);
+    const mayUnmark = externalCreate || Number(item.mark) === UNMARKED_MARK;
+    const applyMarks = async (tx: FirebaseFirestore.Transaction) => {
+      if (!mayUnmark) return;
+      const fenceOn = await readMarksFence(tx);
+      if (externalCreate) {
+        Object.assign(item, newUnmarkedFields(fenceOn, item.mark));
+      } else {
+        if (!fenceOn) throw new UnmarkDisabledError();
+        Object.assign(item, { mark: UNMARKED_MARK, unmarkSeq: 1, unmarkSource: "user", [UNVIEWED_FIELD]: true });
+      }
+    };
     if (code !== null) {
       item.code = code;
     }
@@ -227,6 +243,7 @@ export async function createItem({
       const effectGrant = saveId ? await connectionWriteGrant(auth, { sourceId: saveId, taskId, connection }, timestamp) : null;
       await db().runTransaction(async (tx) => {
         const fresh = (await tx.get(itemRef)).data() ?? null;
+        await applyMarks(tx);
         Object.assign(item, commitGuard({ item: fresh, itemId: id, label: lang, canonical: generatedLang, code: item.code ?? null }));
         tx.set(itemRef, item, { merge: true });
         if (saveId) recordConnectionWrite(tx, { sourceId: saveId, uid: auth.uid, itemId: id, taskId, lang, connection, effectGrant, now: timestamp });
@@ -234,10 +251,16 @@ export async function createItem({
     } else if (saveId) {
       const connection = await connectionIntent(auth, lang, code);
       const effectGrant = await connectionWriteGrant(auth, { sourceId: saveId, taskId, connection }, timestamp);
-      const batch = db().batch();
-      batch.set(itemRef, item, { merge: true });
-      recordConnectionWrite(batch, { sourceId: saveId, uid: auth.uid, itemId: id, taskId, lang, connection, effectGrant, now: timestamp });
-      await batch.commit();
+      await db().runTransaction(async (tx) => {
+        await applyMarks(tx);
+        tx.set(itemRef, item, { merge: true });
+        recordConnectionWrite(tx, { sourceId: saveId, uid: auth.uid, itemId: id, taskId, lang, connection, effectGrant, now: timestamp });
+      });
+    } else if (mayUnmark) {
+      await db().runTransaction(async (tx) => {
+        await applyMarks(tx);
+        tx.set(itemRef, item, { merge: true });
+      });
     } else {
       await itemRef.set(item, { merge: true });
     }
@@ -290,6 +313,8 @@ export async function createItem({
       ...(await freePlanTokens(auth)),
     };
   } catch (error) {
+    // The fence's refusal is a typed CONFLICT the caller acts on: passed through as is.
+    if (error instanceof UnmarkDisabledError) throw error;
     console.error("createItem()", "ERROR", error);
     // Message and type are unchanged — callers and MCP error rendering both read
     // `.message`. `cause` is attached so a caller can still tell a quota refusal
@@ -361,12 +386,13 @@ export async function updateItem({
   origin,
   clientSaveId,
   baseRevision,
-  clearUnviewedThrough,
+  markThrough,
+  legacyClearThrough,
 }: {
   auth: AuthArg;
   id: string;
   // "external" when the write came from outside the console (MCP, OpenAPI): a content
-  // change then marks the item unviewed (unviewed.ts). Never derived from `client`.
+  // change then unmarks the item (marks.ts). Never derived from `client`.
   origin?: WriteOrigin;
   // The console's conditional save (its per-item save queue). `clientSaveId` names one
   // draft and is the same on every retry of it; `baseRevision` is the contentRevision the
@@ -375,9 +401,13 @@ export async function updateItem({
   // revision is refused with ConflictError "stale-revision"). See conditionalSave below.
   clientSaveId?: string;
   baseRevision?: number;
-  // With a conditional save only: the revision the user chose to replace ("Keep mine").
-  // Its unviewed flag is cleared in the same commit, once the base check has passed.
-  clearUnviewedThrough?: number;
+  // With a conditional save only: the unmarked revision the user chose to replace
+  // ("Keep mine"). It is marked green in the same commit, once the base check has
+  // passed, if it is still that revision and that unmark (marks.ts viewedWrites).
+  markThrough?: { revision: number; unmarkSeq: number };
+  // The shipped console's Keep mine, which carries no unmark token (marks.ts
+  // legacyViewedWrites): refused with "reload-required" after a manual Unmark.
+  legacyClearThrough?: number;
   name?: string;
   taskId?: string;
   mark?: number;
@@ -454,6 +484,18 @@ export async function updateItem({
     // whatever ephemeral session the request arrived on.
     adoptWorkspace(auth, itemData);
     const conditional = typeof clientSaveId === "string" && clientSaveId !== "";
+    // Autosaves carry content only. Shipped consoles still send the item's name,
+    // mark and visibility with them (a conditional save in release rmxi1al8h; help
+    // together with mark before it), and a queued one could restore a stale value
+    // over an Unmark, a rename or a visibility change. Explicit metadata actions send
+    // one field at a time, and MCP never sends mark.
+    if (conditional || (help !== undefined && mark !== undefined)) {
+      name = undefined;
+      mark = undefined;
+      isPublic = undefined;
+      client = undefined;
+    }
+    if (mark !== undefined && !MARK_IDS.includes(Number(mark))) throw new InvalidInputError(`Unknown mark: ${mark}`);
     // A conditional save that already committed answers from its receipt before any
     // check that only matters to a new write: its response may have been lost, and
     // since then another writer may have moved the item on or started a generation.
@@ -509,7 +551,7 @@ export async function updateItem({
         }
       }
     }
-    if (mark !== undefined) updates.mark = mark;
+    // The mark is written in its own transaction below (manualMarkWrites).
     if (client !== undefined) updates.client = client;
     if (lang !== undefined) updates.lang = lang;
     if (help !== undefined) updates.help = help;
@@ -619,9 +661,12 @@ export async function updateItem({
         if (typeof baseRevision === "number" && head !== baseRevision) {
           throw new StaleRevisionError(head, fresh.taskId ?? null);
         }
-        // All reads before any write: the version record this content becomes.
+        // All reads before any write: the version record this content becomes, and
+        // the marks fence when the write could unmark.
         const versionRef = contentChange ? db().doc(versionPath(auth.uid, id, taskId!)) : null;
         const versionSnap = versionRef ? await tx.get(versionRef) : null;
+        const externalChange = contentChange && isExternalOrigin(origin);
+        const fenceOn = externalChange ? await readMarksFence(tx) : true;
         const writes: Record<string, any> = { ...updates };
         if (contentChange && writes.updated === undefined) writes.updated = Date.now();
         if (contentChange && respondentSessionsEnabled()) {
@@ -629,8 +674,14 @@ export async function updateItem({
             item: fresh, itemId: id, label: writes.lang ?? fresh.lang, canonical: canonical?.lang, code: canonical?.code, evidence,
           }));
         }
-        if (contentChange && isExternalOrigin(origin)) writes[UNVIEWED_FIELD] = true;
-        if (typeof clearUnviewedThrough === "number" && head === clearUnviewedThrough) writes[UNVIEWED_FIELD] = false;
+        if (externalChange) Object.assign(writes, externalUnmarkWrites(fresh, fenceOn));
+        if (markThrough && head === markThrough.revision) {
+          Object.assign(writes, viewedWrites(fresh, markThrough.revision, markThrough.unmarkSeq) ?? {});
+        } else if (typeof legacyClearThrough === "number" && head === legacyClearThrough) {
+          const legacy = legacyViewedWrites(fresh, legacyClearThrough);
+          if (legacy.refused) throw new ConflictError("reload-required", "This item was unmarked since this page loaded. Reload to keep your changes.");
+          Object.assign(writes, legacy.writes ?? {});
+        }
         const receipt: SaveReceipt = {
           id: clientSaveId!,
           revision: contentChange ? head + 1 : head,
@@ -668,6 +719,7 @@ export async function updateItem({
       // Content changes commit only if no v2 job owns the item.
       await db().runTransaction(async (tx) => {
         const fresh = (await tx.get(itemRef)).data();
+        const fenceOn = isExternalOrigin(origin) ? await readMarksFence(tx) : true;
         assertNoActiveGeneration(fresh);
         // A respondent-bound program carries the item's session, as this transaction reads
         // it (respondent-session.ts); a refusal writes nothing.
@@ -679,7 +731,7 @@ export async function updateItem({
         tx.update(itemRef, {
           ...updates,
           ...nextContentRevision(),
-          ...(isExternalOrigin(origin) ? { [UNVIEWED_FIELD]: true } : {}),
+          ...(isExternalOrigin(origin) ? externalUnmarkWrites(fresh, fenceOn) : {}),
         });
         if (saveId) {
           recordConnectionWrite(tx, {
@@ -687,6 +739,8 @@ export async function updateItem({
           });
         }
       });
+    } else if (Object.keys(updates).length === 0) {
+      // Nothing but (possibly) the mark, written below.
     } else if (respondentSessionsEnabled() && isRespondentBound(itemData.lang)) {
       // A respondent-bound item's update lands only on the version checked, else it is
       // refused unchanged.
@@ -698,6 +752,17 @@ export async function updateItem({
       }
     } else {
       await itemRef.update(updates);
+    }
+    // The user's own mark change, in a transaction: Unmark increments the item's
+    // unmarkSeq and reads the marks fence (marks.ts manualMarkWrites).
+    if (mark !== undefined) {
+      await db().runTransaction(async (tx) => {
+        const fresh = (await tx.get(itemRef)).data();
+        if (!fresh) throw new Error("Item not found");
+        const fenceOn = Number(mark) === UNMARKED_MARK ? await readMarksFence(tx) : true;
+        const writes = manualMarkWrites(fresh, Number(mark), fenceOn);
+        if (Object.keys(writes).length > 0) tx.update(itemRef, writes);
+      });
     }
     writeMs = Date.now() - tWrite;
     // The item now has its taskId: renderable. Announce before the bookkeeping.
@@ -857,7 +922,7 @@ function versionUnreadable(itemId: string, version: string, err: any): Unavailab
 export async function restoreItemVersion({ auth, itemId, version, client, origin }: {
   auth: AuthArg; itemId: string; version: string; client?: string;
   // "external" when the restore came from outside the console (MCP): the restored
-  // content is then marked unviewed for the console (see UNVIEWED_FIELD).
+  // content then unmarks the item (marks.ts).
   origin?: WriteOrigin;
 }, trusted: { externalWrites?: false; internal?: boolean } = {}) {
   if (trusted.externalWrites !== false) {
@@ -923,6 +988,8 @@ export async function restoreItemVersion({ auth, itemId, version, client, origin
     const langs = targetData ? versionLangs(targetData) : [fresh.lang, ...(Array.isArray(fresh.upstreamLangs) ? fresh.upstreamLangs : [])];
     const lang = langs[0] ?? fresh.lang;
     const upstreamLangs = langs.slice(1);
+    // The last read of this transaction: an external restore can unmark (marks.ts).
+    const fenceOn = !sameVersion && isExternalOrigin(origin) ? await readMarksFence(tx) : true;
     const updates: Record<string, any> = {
       help: appendHelpEntry(fresh.help ?? "[]", RESTORE_HELP_TEXT, version, new Date(now)),
       generationStatus: "ready",
@@ -936,7 +1003,7 @@ export async function restoreItemVersion({ auth, itemId, version, client, origin
       updates.upstreamLangs = upstreamLangs;
       updates.updated = now;
       Object.assign(updates, nextContentRevision());
-      if (isExternalOrigin(origin)) updates[UNVIEWED_FIELD] = true;
+      if (isExternalOrigin(origin)) Object.assign(updates, externalUnmarkWrites(fresh, fenceOn));
     }
     if (auth.freePlan) updates.expiresAt = (updates.updated || fresh.updated || now) + freePlanItemTtlMs();
     // Each version reference is written once. The target: created from the item when
@@ -961,45 +1028,69 @@ export async function restoreItemVersion({ auth, itemId, version, client, origin
   return { itemId, version, previousVersion: outcome.previous, restored: outcome.restored };
 }
 
-// The console displayed `revision` of an item: clear its unviewed flag, unless newer
-// content has landed since (that stays unviewed until it is shown in turn). Writes only
-// when there is something to clear, and never `updated` or the revision. Answers with
-// the item's state after, so the console can reconcile its dots.
-export async function acknowledgeItemViewed({ auth, id, revision }: { auth: AuthArg; id: string; revision: number }) {
+const checkRevision = (revision: unknown, what = "revision") => {
   if (typeof revision !== "number" || !Number.isInteger(revision) || revision < 0) {
-    throw new InvalidInputError("revision must be a non-negative integer.", "invalid-revision");
+    throw new InvalidInputError(`${what} must be a non-negative integer.`, `invalid-${what}`);
   }
+};
+
+// The console showed `revision` of an item as unmarked by unmark `unmarkSeq`: mark it
+// green, unless newer content landed or the item was unmarked again since (marks.ts
+// viewedWrites). Writes nothing else. Answers with the item's state after.
+export async function markItemViewed({ auth, id, revision, unmarkSeq }: { auth: AuthArg; id: string; revision: number; unmarkSeq: number }) {
+  checkRevision(revision);
+  checkRevision(unmarkSeq, "unmarkSeq");
   const ref = db().doc(`users/${auth.uid}/items/${id}`);
   return db().runTransaction(async (tx) => {
     const data = (await tx.get(ref)).data();
     if (!data || !isItemVisibleToFreePlan(data, auth, { byId: true })) throw new NotFoundError("Item not found");
-    const contentRevision = data.contentRevision ?? 0;
-    const unviewed = data[UNVIEWED_FIELD] === true;
-    if (unviewed && contentRevision <= revision) {
-      tx.update(ref, { [UNVIEWED_FIELD]: false });
-      return { unviewed: false, contentRevision };
-    }
-    return { unviewed, contentRevision };
+    const writes = viewedWrites(data, revision, unmarkSeq);
+    if (writes) tx.update(ref, writes);
+    const after = { ...data, ...(writes ?? {}) };
+    return { mark: after.mark || 1, contentRevision: after.contentRevision ?? 0, unmarkSeq: unmarkSeqOf(after) };
   });
 }
 
-// The languages in which the user has an unviewed item the items list would show: not
-// mark 5 (hidden), not expired, and for a free-plan caller only its own workspace. The
-// namespace is a query filter, not a check after it: free-plan workspaces share one uid,
-// so filtering in memory would read every trial workspace's unviewed items on every poll.
-export async function getUnviewedLangs({ auth }: { auth: AuthArg }): Promise<string[]> {
-  let query = db().collection(`users/${auth.uid}/items`).where(UNVIEWED_FIELD, "==", true);
-  if (auth.freePlan) {
-    query = query.where("sessionNamespace", "==", auth.sessionNamespace);
-  }
-  const snap = await query.select("lang", "mark", "sessionNamespace", "expiresAt").get();
+// The shipped console's acknowledgement (release rmxi1al8h), which has no unmark
+// token: marks.ts legacyViewedWrites. Answers in its old shape.
+export async function acknowledgeItemViewed({ auth, id, revision }: { auth: AuthArg; id: string; revision: number }) {
+  checkRevision(revision);
+  const ref = db().doc(`users/${auth.uid}/items/${id}`);
+  return db().runTransaction(async (tx) => {
+    const data = (await tx.get(ref)).data();
+    if (!data || !isItemVisibleToFreePlan(data, auth, { byId: true })) throw new NotFoundError("Item not found");
+    const { writes } = legacyViewedWrites(data, revision);
+    if (writes) tx.update(ref, writes);
+    const after = { ...data, ...(writes ?? {}) };
+    return { unviewed: isUnmarked(after) || after[UNVIEWED_FIELD] === true, contentRevision: after.contentRevision ?? 0 };
+  });
+}
+
+// The languages in which the user has an unmarked item the items list would show: not
+// expired, and for a free-plan caller only its own workspace. The namespace is a query
+// filter, not a check after it: free-plan workspaces share one uid, so filtering in
+// memory would read every trial workspace's items on every poll.
+//
+// `legacy`: for the shipped console, also the languages of items still flagged
+// `unviewed` (not hidden), before the backfill moves them to mark 6.
+export async function getUnmarkedLangs({ auth, legacy = false }: { auth: AuthArg; legacy?: boolean }): Promise<string[]> {
+  const base = () => {
+    let query: FirebaseFirestore.Query = db().collection(`users/${auth.uid}/items`);
+    if (auth.freePlan) query = query.where("sessionNamespace", "==", auth.sessionNamespace);
+    return query;
+  };
+  const queries = [base().where("mark", "==", UNMARKED_MARK)];
+  if (legacy) queries.push(base().where(UNVIEWED_FIELD, "==", true));
+  const snaps = await Promise.all(queries.map(q => q.select("lang", "mark", "sessionNamespace", "expiresAt").get()));
   const now = Date.now();
   const langs = new Set<string>();
-  for (const doc of snap.docs) {
-    const data = doc.data();
-    if (Number(data.mark) === 5) continue;
-    if (!isItemVisibleToFreePlan(data, auth, {}, now)) continue;
-    if (typeof data.lang === "string" && data.lang) langs.add(data.lang);
+  for (const snap of snaps) {
+    for (const doc of snap.docs) {
+      const data = doc.data();
+      if (Number(data.mark) === 5) continue;
+      if (!isItemVisibleToFreePlan(data, auth, {}, now)) continue;
+      if (typeof data.lang === "string" && data.lang) langs.add(data.lang);
+    }
   }
   return Array.from(langs).sort();
 }
@@ -1046,7 +1137,7 @@ export async function getItemNames({ auth, lang, mark }: { auth: AuthArg; lang: 
 // (the one this transaction read, plus its own write), so a reader never pairs a task with
 // another write's revision. The console acknowledges a revision it displayed by number.
 export async function commitRepostedTask(ref: FirebaseFirestore.DocumentReference, read: any, taskId: string): Promise<{
-  written: boolean; taskId: string | null; contentRevision: number; unviewed: boolean;
+  written: boolean; taskId: string | null; contentRevision: number; unviewed: boolean; mark: number; unmarkSeq: number;
 }> {
   return db().runTransaction(async (tx) => {
     const fresh = (await tx.get(ref)).data();
@@ -1056,17 +1147,25 @@ export async function commitRepostedTask(ref: FirebaseFirestore.DocumentReferenc
         taskId: fresh?.taskId ?? null,
         contentRevision: fresh?.contentRevision ?? 0,
         unviewed: fresh?.[UNVIEWED_FIELD] === true,
+        mark: fresh?.mark || 1,
+        unmarkSeq: unmarkSeqOf(fresh),
       };
     }
     tx.update(ref, { taskId, ...nextContentRevision() });
-    return { written: true, taskId, contentRevision: (fresh.contentRevision ?? 0) + 1, unviewed: fresh[UNVIEWED_FIELD] === true };
+    return {
+      written: true, taskId, contentRevision: (fresh.contentRevision ?? 0) + 1, unviewed: fresh[UNVIEWED_FIELD] === true,
+      mark: fresh.mark || 1, unmarkSeq: unmarkSeqOf(fresh),
+    };
   });
 }
 
-// The unviewed state a read reports: the console's dots, and the revision the console
-// acknowledges once it has shown it.
-const viewFields = (snapshot: { contentRevision?: number; unviewed?: boolean } | any) => ({
+// The mark state a read reports, from one snapshot: the mark, and the revision and
+// unmark the console marks once it has shown them. `unviewed` is the raw legacy flag
+// (the GraphQL layer projects it for shipped consoles).
+const viewFields = (snapshot: any) => ({
+  mark: snapshot?.mark || 1,
   contentRevision: snapshot?.contentRevision ?? 0,
+  unmarkSeq: unmarkSeqOf(snapshot),
   unviewed: snapshot?.[UNVIEWED_FIELD] === true,
 });
 
@@ -1460,11 +1559,12 @@ export async function shareItem({ auth, itemId, targetUserId }) {
 
     // Never the source's respondent session: the recipient is a new respondent. Nor the
     // source's save receipt, which belongs to the sender's console.
-    const { lastClientSave: _senderReceipt, ...sourceFields } = withoutRespondentSession(itemData);
-    const sharedItem = {
+    const {
+      lastClientSave: _senderReceipt, unmarkSeq: _seq, unmarkSource: _source, [UNVIEWED_FIELD]: _flag, ...sourceFields
+    } = withoutRespondentSession(itemData);
+    const sharedItem: Record<string, any> = {
       ...sourceFields,
-      // The recipient hasn't seen it: unviewed, when it has content a read can re-post.
-      [UNVIEWED_FIELD]: isRenderableCopy(itemData),
+      mark: markedCopyMark(itemData.mark),
       id: newItemId,
       taskId: null, // Clear the task ID - it will be created when the user loads the item
       name: itemData.name,
@@ -1476,7 +1576,12 @@ export async function shareItem({ auth, itemId, targetUserId }) {
       isPublic: false,
     };
 
-    await targetItemRef.set(sharedItem);
+    // The recipient hasn't seen it: unmarked, when it has content a read can re-post.
+    // In a transaction that reads the marks fence (marks.ts).
+    await db().runTransaction(async (tx) => {
+      const fenceOn = await readMarksFence(tx);
+      tx.set(targetItemRef, isRenderableCopy(itemData) ? { ...sharedItem, ...newUnmarkedFields(fenceOn, sharedItem.mark) } : sharedItem);
+    });
 
     // Update the sender's user document to track shared items
     const senderUserRef = db().doc(`users/${auth.uid}`);
