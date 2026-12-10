@@ -17,7 +17,7 @@
  * The survey cases pin that rating-scale requests — Likert, NPS, stars, semantic differentials —
  * reach L0182 now that it takes them, rather than L0180 or L0174.
  *
- * Costs one Haiku call per case per run. Uses ANTHROPIC_API_KEY from .env.local (the dev key).
+ * Costs one Haiku call per case per run. Uses the dev key: ANTHROPIC_API_KEY=$(cat ~/.anthropic.dev.key).
  */
 import { config } from "dotenv";
 
@@ -99,9 +99,26 @@ const runs = Number(arg("--runs") ?? 3);
 
 (async () => {
   if (!process.env.ANTHROPIC_API_KEY) {
-    console.error("Set ANTHROPIC_API_KEY (.env.local) — without it the gate fails open and every case reads 'in'.");
+    console.error("Set ANTHROPIC_API_KEY=$(cat ~/.anthropic.dev.key) — without it the gate fails open and every case reads 'in'.");
     process.exit(2);
   }
+  // The gate fails open: a rejected key (401), a timeout or an unparseable answer
+  // returns in-scope and only says so in a warning. Every "in" case then passes, so
+  // a dead key once produced 17/33 that read as real results (2026-12-10). Any
+  // fail-open makes the run meaningless, so stop at the first one.
+  const warn = console.warn.bind(console);
+  console.warn = (...args: unknown[]) => {
+    warn(...args);
+    const text = args.map(String).join(" ");
+    if (text.includes("fail-open")) {
+      console.error(
+        text.includes("401")
+          ? "\nStopped: the classifier rejected ANTHROPIC_API_KEY (401). Results would all read 'in'."
+          : "\nStopped: the gate failed open, so the classifier never decided. Results would all read 'in'.",
+      );
+      process.exit(2);
+    }
+  };
   const { classifyAndRoute } = await import("@graffiticode-app/core/lib/language-router");
   const cases = CASES.filter((c) => !only || c.tag.includes(only) || c.prompt.includes(only));
 
