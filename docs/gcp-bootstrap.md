@@ -78,10 +78,16 @@ Firestore floor; see "Enabling v2" below). The floor is one-way: never deploy a
 console older than R1 (`deploy.json` baselines refuse it).
 
 - `ACT_AS_GRANT_SECRET` (this project) holds the same value as
-  `act-as-grant-secret` in project `graffiticode`. Read by the producers that
-  sign grants: `console-run@`, `mcp-run@` (R2) and `openapi-run@` (Phase 4).
-  Only `console-run@` may exchange one at auth's `/internal/act-as` (IAM review
-  Step 12 in the backend repo). Mounted by `deploy.json`.
+  `act-as-grant-secret` in project `graffiticode`. Mounted only on the console
+  (`console-run@`), which signs every grant. MCP and OpenAPI ask the console's
+  `POST /api/internal/act-as-grant` for theirs, with their own identity and the
+  user's sign-in token (`ACT_AS_GRANT_SIGNER=console`; core/src/act-as-grants.ts),
+  and their `deploy.json` entries remove the mount (`removeSecrets`) and forbid
+  it on every reachable revision (`forbiddenEnv`). Only `console-run@` may
+  exchange a grant at auth's `/internal/act-as` (IAM review Step 12 in the
+  backend repo). Before mcp-run@/openapi-run@ stopped holding the secret they
+  signed grants themselves; their `secretAccessor` bindings on it predate that
+  and are removed separately.
 - The sweeper: a Cloud Scheduler job calling the console's own origin every
   minute with the internal job secret (see
   `packages/console/src/pages/api/internal/sweep-generations.ts`):
@@ -131,10 +137,12 @@ SA=serviceAccount:mcp-run@graffiticode-app.iam.gserviceaccount.com
 gcloud projects add-iam-policy-binding graffiticode-app --member=$SA --role=roles/datastore.user --condition=None
 gcloud tasks queues add-iam-policy-binding generation-jobs --location=us-central1 --project=graffiticode-app \
   --member=$SA --role=roles/cloudtasks.enqueuer
-for s in INTERNAL_JOB_SECRET FREE_PLAN_API_KEY ACT_AS_GRANT_SECRET; do
+for s in INTERNAL_JOB_SECRET FREE_PLAN_API_KEY; do
   gcloud secrets add-iam-policy-binding $s --project=graffiticode-app --member=$SA \
     --role=roles/secretmanager.secretAccessor --condition=None; done
 ```
+
+(No `ACT_AS_GRANT_SECRET`: the console signs mcp's grants.)
 
 (`FREE_PLAN_NAMESPACE_SALT` it already reads.) No Stripe key: core's only use
 on this path repairs an empty subscription cache, which the console still does.
@@ -157,14 +165,15 @@ P=graffiticode-app
 SA=openapi-run@$P.iam.gserviceaccount.com
 
 # Runtime SA, with what core needs here: Firestore (default database only), the
-# generation queue, and the four secrets core mounts. A new SA takes a few
+# generation queue, and the three secrets core mounts (not ACT_AS_GRANT_SECRET:
+# the console signs this service's act-as grants). A new SA takes a few
 # seconds to be usable in IAM bindings; retry a "does not exist" refusal.
 gcloud iam service-accounts create openapi-run --project $P --display-name "Cloud Run runtime: openapi-service"
 gcloud projects add-iam-policy-binding $P --member serviceAccount:$SA --role roles/datastore.user \
   --condition='expression=resource.name=="projects/graffiticode-app/databases/(default)",title=default-db-only'
 gcloud tasks queues add-iam-policy-binding generation-jobs --location=us-central1 --project=$P \
   --member=serviceAccount:$SA --role=roles/cloudtasks.enqueuer
-for s in INTERNAL_JOB_SECRET FREE_PLAN_API_KEY FREE_PLAN_NAMESPACE_SALT ACT_AS_GRANT_SECRET; do
+for s in INTERNAL_JOB_SECRET FREE_PLAN_API_KEY FREE_PLAN_NAMESPACE_SALT; do
   gcloud secrets add-iam-policy-binding $s --project=$P --member=serviceAccount:$SA \
     --role=roles/secretmanager.secretAccessor --condition=None; done
 

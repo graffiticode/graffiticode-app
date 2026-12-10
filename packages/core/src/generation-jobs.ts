@@ -24,7 +24,8 @@ import admin from "firebase-admin";
 import { db } from "./db.js";
 import { ConflictError, NotFoundError } from "./errors.js";
 import { assertNoActiveGeneration, type GenerationPointer } from "./generation-protocol.js";
-import { actAsToken, ActAsError, signGrant } from "./act-as.js";
+import { actAsToken, ActAsError } from "./act-as.js";
+import { GENERATION_GRANT_MS, grantFor } from "./act-as-grants.js";
 import { resolveAuth, type Principal } from "./auth.js";
 import { dispatchGenerationTask } from "./lib/generation-queue.js";
 import { generateCodeForRequest } from "./lib/code-generation/generate-for-request.js";
@@ -37,7 +38,7 @@ import { buildVersionDoc, currentVersionDoc, versionPath, type VersionSource } f
 import { accountFirstCompletion, billingRefs } from "./billing.js";
 import { newItemDoc } from "./items.js";
 import { bindClaim, readClaim, type IdempotencyClaim } from "./idempotency.js";
-import { NEVER, processEffectsFor, recordEffect, connectionIntent, recordConnectionWrite, type ConnectionIntent } from "./effects.js";
+import { NEVER, processEffectsFor, recordEffect, connectionIntent, connectionWriteGrant, recordConnectionWrite, type ConnectionIntent } from "./effects.js";
 import { RespondentSessionRefused, commitGuard, gatherEvidence, governs, planSession, type TaskHead } from "./respondent-session.js";
 import { nextContentRevision } from "./content-revision.js";
 import { recoveryOf, type Recovery } from "./lib/public-error.js";
@@ -53,8 +54,8 @@ export const FIRST_WAKE_GRACE_MS = 60_000;
 export const MAX_DISPATCHES = 5;
 const DISPATCH_BACKOFF_MIN = [1, 2, 4, 8];
 export const dispatchBackoffMs = (dispatchCount: number) => (DISPATCH_BACKOFF_MIN[dispatchCount - 1] ?? 8) * 60_000;
-// The generation grant outlives the job's deadline by a margin.
-export const GENERATION_GRANT_MS = 60 * 60_000;
+// The generation grant outlives the job's deadline by a margin (act-as-grants.ts).
+export { GENERATION_GRANT_MS };
 // currentSrc travels in the envelope up to this size; beyond it the worker
 // re-reads the source from baseTaskId.
 const MAX_INLINE_SRC = 200_000;
@@ -229,10 +230,11 @@ export async function reserveGeneration({
   const principal: JobPrincipal = auth.freePlan
     ? { kind: "freePlan", sessionNamespace: auth.sessionNamespace ?? sessionNamespace ?? null, sessionUuid: sessionUuid ?? null }
     : { kind: "user", uid: auth.uid };
-  // Signed before anything is written: a producer without the secret fails
-  // here rather than leaving a job its worker can never run.
+  // Obtained before anything is written: a producer that can't get a grant
+  // (no secret here, or the console refused or was unreachable) fails here
+  // rather than leaving a job its worker can never run.
   const actAsGrant = principal.kind === "user"
-    ? signGrant({ purpose: "generation", uid: auth.uid, subject: generationId, notAfter: now + GENERATION_GRANT_MS })
+    ? await grantFor(auth, { flow: "generation", generationId }, now)
     : null;
   const itemRef = itemId
     ? db().doc(`users/${auth.uid}/items/${itemId}`)
@@ -497,6 +499,8 @@ type Generated = { taskId: string; taskCode?: unknown; language?: string; upstre
 
 export async function completeJob(generationId: string, owner: string, auth: Principal, result: Generated, connection: ConnectionIntent, now = Date.now()) {
   const source: VersionSource = "generation-job";
+  // The worker runs in the console, which signs; acting as the job's user (auth).
+  const effectGrant = await connectionWriteGrant(auth, { sourceId: generationId, taskId: result.taskId, connection }, now);
   await db().runTransaction(async (tx) => {
     const { job, item, itemRef } = await fenced(tx, generationId, owner, now);
     const env = job.envelope;
@@ -595,7 +599,7 @@ export async function completeJob(generationId: string, owner: string, auth: Pri
         }, now);
         if (auth.freePlan) updates.trialRevisions = admin.firestore.FieldValue.increment(1);
       }
-      recordConnectionWrite(tx, { sourceId: generationId, uid: env.uid, itemId: env.itemId, taskId: result.taskId, lang, connection, now });
+      recordConnectionWrite(tx, { sourceId: generationId, uid: env.uid, itemId: env.itemId, taskId: result.taskId, lang, connection, effectGrant, now });
     }
     if (env.workspaceKey) {
       recordEffect(tx, `${generationId}:first_outcome`, {

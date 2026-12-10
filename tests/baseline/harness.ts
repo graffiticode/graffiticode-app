@@ -109,10 +109,23 @@ function fakeBackend(calls: Calls, state: BackendState) {
     // auth.graffiticode.org
     if (req.method === "POST" && url.pathname === "/oauth/verify") {
       const token = String(body?.idToken ?? "");
+      // The auth service down (setAuthVerifyDown): a 503, as Cloud Run answers.
+      if (state.authVerifyDown) { res.writeHead(503); return res.end("unavailable"); }
+      // As the auth service answers: `token` is the verified token's decoded
+      // claims, custom claims at the top level. A delegated token (the auth
+      // service's act-as token) carries `act`.
       if (token.startsWith("user:")) {
-        return sendJson(res, 200, { status: "success", data: { uid: token.slice(5), token } });
+        const uid = token.slice(5);
+        return sendJson(res, 200, { status: "success", data: { uid, token: { sub: uid, uid } } });
       }
-      return sendJson(res, 401, { status: "error", error: { message: "invalid token" } });
+      if (token.startsWith("delegated:")) {
+        const uid = token.slice(10);
+        const act = { sub: "console-run@graffiticode-app.iam.gserviceaccount.com", purpose: "generation", subject: "g-1" };
+        return sendJson(res, 200, { status: "success", data: { uid, token: { sub: uid, uid, act } } });
+      }
+      // As the auth service answers: the numeric code in the error body
+      // (common/src/http.ts createError) is what marks a definitive refusal.
+      return sendJson(res, 401, { status: "error", error: { code: 401, message: "invalid token" } });
     }
     if (req.method === "POST" && url.pathname === "/internal/act-as") {
       const r = state.actAs({ identity: String(req.headers["x-caller-identity"] ?? ""), ...body });
@@ -269,6 +282,8 @@ export type Harness = {
   setModel(fn: ModelResponder): void;
   // Makes a language asset (e.g. "L0175/lexicon.json") answer 503, or serve again.
   setAssetDown(asset: string, down: boolean): void;
+  // Makes the auth service's /oauth/verify answer 503, or answer again.
+  setAuthVerifyDown(down: boolean): void;
   setCompile(fn: CompileResponder): void;
   setCommand(fn: CommandResponder): void;
   setActAs(fn: ActAsResponder): void;
@@ -329,10 +344,11 @@ export async function start(): Promise<Harness> {
       } },
     };
   };
-  const state: BackendState & { llm: LlmResponder; llmDelayMs: number; data: DataResponder; model: ModelResponder; assetsDown: Set<string> } = {
+  const state: BackendState & { llm: LlmResponder; llmDelayMs: number; data: DataResponder; model: ModelResponder; assetsDown: Set<string>; authVerifyDown: boolean } = {
     data: defaultData,
     model: defaultModel,
     assetsDown: new Set<string>(),
+    authVerifyDown: false,
     actAs: defaultActAs,
     compile: defaultCompile,
     command: defaultCommand,
@@ -375,7 +391,15 @@ export async function start(): Promise<Harness> {
   }
 
   // Policy calls carry Google-signed service identity tokens; stub the minting.
-  const { GoogleAuth } = await import("google-auth-library");
+  const { GoogleAuth, OAuth2Client } = await import("google-auth-library");
+  // …and their verification, for the console's internal routes: the fake
+  // identity tokens (setIdentityTokenProvider below) are `idt|<email>|<audience>`,
+  // verified only for the audience they name.
+  (OAuth2Client.prototype as any).verifyIdToken = async ({ idToken, audience }: { idToken: string; audience: string }) => {
+    const [kind, email, aud] = String(idToken).split("|");
+    if (kind !== "idt" || !email || aud !== audience) throw new Error("baseline: identity token did not verify");
+    return { getPayload: () => ({ iss: "https://accounts.google.com", email, email_verified: true, aud }) };
+  };
   (GoogleAuth.prototype as any).getIdTokenClient = async () => ({
     getRequestHeaders: async () => ({ Authorization: "Bearer baseline-service-identity" }),
   });
@@ -433,6 +457,7 @@ export async function start(): Promise<Harness> {
 
   const apiHandler = (await import("../../packages/console/src/pages/api/index")).default;
   jobHandler = (await import("../../packages/console/src/pages/api/generate-job")).default;
+  const grantHandler = (await import("../../packages/console/src/pages/api/internal/act-as-grant")).default;
   // The installation's Firestore, as core resolves it (core/src/storage.ts):
   // the harness reads and writes the same handle the code under test uses.
   // (core's db module: utils/db/index default-exports the firebase-admin
@@ -445,7 +470,9 @@ export async function start(): Promise<Harness> {
     const r: any = req;
     r.query = Object.fromEntries(url.searchParams);
     r.body = raw ? JSON.parse(raw) : undefined;
-    const handler = url.pathname === "/api/generate-job" ? jobHandler : apiHandler;
+    const handler = url.pathname === "/api/generate-job" ? jobHandler
+      : url.pathname === "/api/internal/act-as-grant" ? grantHandler
+        : apiHandler;
     await handler(r, nextRes(res));
   });
 
@@ -465,6 +492,7 @@ export async function start(): Promise<Harness> {
     setLlm(fn, delayMs = 0) { state.llm = fn; state.llmDelayMs = delayMs; },
     setData(fn) { state.data = fn; },
     setModel(fn) { state.model = fn; },
+    setAuthVerifyDown(down) { state.authVerifyDown = down; },
     setAssetDown(asset, down) { if (down) state.assetsDown.add(asset); else state.assetsDown.delete(asset); },
     setCompile(fn) { state.compile = fn; },
     setCommand(fn) { state.command = fn; },
@@ -499,7 +527,7 @@ export async function start(): Promise<Harness> {
       calls.length = 0;
       llmRequests.length = 0;
       jobPayloads.length = 0;
-      state.llm = defaultLlm; state.llmDelayMs = 0; state.data = defaultData; state.model = defaultModel; state.assetsDown.clear();
+      state.llm = defaultLlm; state.llmDelayMs = 0; state.data = defaultData; state.model = defaultModel; state.assetsDown.clear(); state.authVerifyDown = false;
       state.compile = defaultCompile; state.command = defaultCommand; state.reconcile = defaultReconcile; state.actAs = defaultActAs; state.policy = null; state.accountLookup = defaultAccountLookup;
       state.connections = [];
       delete process.env.POLICY_URL;
@@ -550,3 +578,5 @@ function invoke(handler: any, { method, headers, body }: { method: string; heade
 
 // Signed-in user tokens the fake auth service accepts.
 export const userToken = (uid: string) => `user:${uid}`;
+// A token that verifies for uid but is delegated: its claims carry `act`.
+export const delegatedToken = (uid: string) => `delegated:${uid}`;

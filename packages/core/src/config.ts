@@ -11,6 +11,7 @@ import { installedProfile } from "./profile/current.js";
 import { resolveHosts } from "./profile/hosts.js";
 import type { PublicConfig } from "./profile/public-config.js";
 import { storageProjectOrNull } from "./profile/storage-config.js";
+import { ACT_AS_GRANT_AUDIENCE, ACT_AS_GRANT_PATH } from "./act-as-grant-route.js";
 
 const list = (raw: string | undefined) => (raw ?? "").split(",").map(s => s.trim()).filter(Boolean);
 
@@ -60,9 +61,14 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env) {
       internalToken: env.FUNNEL_INTERNAL_TOKEN ?? "",
     },
     // Acting as a user for generation jobs and their effects (act-as.ts).
+    // Who signs the grants (act-as-grants.ts): "local" with the secret (the
+    // console), or "console", asking the console's route (MCP, OpenAPI).
     actAs: {
       grantSecret: env.ACT_AS_GRANT_SECRET || "",
       audience: env.ACT_AS_AUDIENCE || "urn:graffiticode:auth",
+      signer: env.ACT_AS_GRANT_SIGNER || "local",
+      grantUrl: env.ACT_AS_GRANT_URL || `${consoleUrl}${ACT_AS_GRANT_PATH}`,
+      grantAudience: ACT_AS_GRANT_AUDIENCE,
     },
     // I4: whether this server attests itself to the api with X-Caller-Identity
     // (lib/api-identity.ts). Off until the api's pinned installation registry
@@ -95,7 +101,7 @@ export function configFromPublic(pc: PublicConfig): CoreConfig {
     generationQueue: { project: "", location: "", name: "", secret: "", consoleUrl: pc.hosts.console, workerUrl: "", local: false },
     alerts: { sendgridApiKey: "", emailFrom: "", twilioAccountSid: "", twilioAuthToken: "", twilioFrom: "", smsTo: "" },
     funnel: { excludeSessions: [], internalNamespaces: [], internalToken: "" },
-    actAs: { grantSecret: "", audience: "" },
+    actAs: { grantSecret: "", audience: "", signer: "local", grantUrl: "", grantAudience: "" },
     apiIdentity: { enabled: false, audience: "" },
     generationProtocol: 1,
     ragDebug: false,

@@ -22,7 +22,8 @@
 import { randomUUID } from "crypto";
 import type admin from "firebase-admin";
 import { db } from "./db.js";
-import { actAsToken, ActAsError, signGrant } from "./act-as.js";
+import { actAsToken, ActAsError } from "./act-as.js";
+import { CONNECTION_WRITE, EFFECT_GRANT_MS, grantFor } from "./act-as-grants.js";
 import type { Principal } from "./auth.js";
 import { isConnectableLang, programSavesToItemBank } from "./lib/connectable.js";
 import { resolveCurrentConnection, saveWriteKey } from "./lib/current-connection.js";
@@ -346,17 +347,34 @@ export async function connectionIntent(auth: Principal, lang: string, code: unkn
 }
 
 
-// An effect grant lasts the effect's whole retry window (a week-long outage).
-export const EFFECT_GRANT_MS = 7 * 24 * 60 * 60_000;
+// An effect grant lasts the effect's whole retry window (a week-long outage; act-as-grants.ts).
+export { EFFECT_GRANT_MS };
+
+// Whether recordConnectionWrite records anything for this intent.
+export const recordsConnectionWrite = (connection: ConnectionIntent) =>
+  !!connection && !!(connection.connectionId || connection.lookupError || connection.savesToItemBank);
+
+// The grant a connection write's effect carries, obtained before the
+// transaction that records it (a grant may come from the console, which can't
+// be asked inside a transaction); null when nothing will be recorded. A
+// failure throws, and the save writes nothing.
+export async function connectionWriteGrant(principal: { uid: string; token: string }, { sourceId, taskId, connection }: {
+  sourceId: string; taskId: string; connection: ConnectionIntent;
+}, now: number): Promise<string | null> {
+  if (!recordsConnectionWrite(connection)) return null;
+  return grantFor(principal, { flow: "effect", sourceId, kind: CONNECTION_WRITE, taskId }, now);
+}
 
 // Records the connection write that follows a new version, in the transaction
 // (or batch) that commits it. The connection and idempotency key are fixed
-// here, so every rerun sends exactly this write.
+// here, so every rerun sends exactly this write. `effectGrant` is
+// connectionWriteGrant's, for the same source, task and connection.
 export function recordConnectionWrite(tx: { set(ref: admin.firestore.DocumentReference, data: any): unknown }, {
-  sourceId, uid, itemId, taskId, lang, connection, now,
-}: { sourceId: string; uid: string; itemId: string; taskId: string; lang: string; connection: ConnectionIntent; now: number }) {
-  if (!connection || !(connection.connectionId || connection.lookupError || connection.savesToItemBank)) return;
-  const kind = "connection_write";
+  sourceId, uid, itemId, taskId, lang, connection, effectGrant, now,
+}: { sourceId: string; uid: string; itemId: string; taskId: string; lang: string; connection: ConnectionIntent; effectGrant: string | null; now: number }) {
+  if (!recordsConnectionWrite(connection)) return;
+  if (!effectGrant) throw new Error("recordConnectionWrite: no effect grant for a connection write");
+  const kind = CONNECTION_WRITE;
   recordEffect(tx, `${sourceId}:${kind}`, {
     kind, sourceId, uid, itemId, now,
     payload: {
@@ -367,7 +385,7 @@ export function recordConnectionWrite(tx: { set(ref: admin.firestore.DocumentRef
       idempotencyKey: connection.connectionId ? saveWriteKey({ itemId, taskId, connectionId: connection.connectionId }) : null,
       lookupError: connection.lookupError,
       savesToItemBank: connection.savesToItemBank,
-      effectGrant: signGrant({ purpose: "effect", uid, subject: `${sourceId}:${kind}:${taskId}`, notAfter: now + EFFECT_GRANT_MS }),
+      effectGrant,
     },
   });
 }
