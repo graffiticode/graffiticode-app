@@ -1,6 +1,6 @@
 // Marked and unmarked items (core/src/marks.ts): content that reached an item from
-// outside the console unmarks it (mark 6) until the console shows that revision; the
-// user can Unmark any item. Marking on view names the revision and the unmark shown.
+// outside the console unmarks it (mark 6), and the user can Unmark any item. Only the
+// user's own mark change marks it again: viewing never does.
 // Also: the console's conditional save, the legacy bridge for shipped consoles, the
 // writer fence and the backfill (core/src/marks-admin.ts).
 import { test, before, after, beforeEach } from "node:test";
@@ -187,29 +187,17 @@ test("unmarked languages leave out expired and other workspaces' items", async (
   assert.deepEqual(await items.getUnmarkedLangs({ auth: trial("ns-a") }), ["0182"]);
 });
 
-// --- Marking on view, Unmark ----------------------------------------------
+// --- Viewing never marks; Unmark ----------------------------------------
 
-test("marking on view names the revision: N doesn't mark N+1", async () => {
-  await seedItem("alice", "it", { taskId: task("1"), contentRevision: 5, mark: 6, unmarkSeq: 1, updated: 7_000 });
-  assert.deepEqual(await items.markItemViewed({ auth: alice, id: "it", revision: 4, unmarkSeq: 1 }), { mark: 6, contentRevision: 5, unmarkSeq: 1 });
-  assert.deepEqual(await items.markItemViewed({ auth: alice, id: "it", revision: 5, unmarkSeq: 1 }), { mark: 1, contentRevision: 5, unmarkSeq: 1 });
-  const after = await it();
-  assert.equal(after.unviewed, false);
-  assert.equal(after.updated, 7_000, "updated untouched");
-  assert.equal(after.contentRevision, 5, "revision untouched");
-});
-
-test("a delayed view across an Unmark in another tab marks nothing; the new unmark can be marked", async () => {
-  await seedItem("alice", "it", { taskId: task("1"), contentRevision: 2, mark: 6, unmarkSeq: 1 });
-  // Tab A marks with seq 1.
-  await items.markItemViewed({ auth: alice, id: "it", revision: 2, unmarkSeq: 1 });
-  // Tab B unmarks: seq 2.
-  await items.updateItem({ auth: alice, id: "it", mark: 6 });
-  unmarkedBy(await it(), "user", 2);
-  // Tab A's delayed request for seq 1 arrives.
-  assert.equal((await items.markItemViewed({ auth: alice, id: "it", revision: 2, unmarkSeq: 1 })).mark, 6);
-  assert.equal((await it()).mark, 6);
-  assert.equal((await items.markItemViewed({ auth: alice, id: "it", revision: 2, unmarkSeq: 2 })).mark, 1);
+test("a view, from any console, leaves an unmarked item unmarked and writes nothing", async () => {
+  await seedItem("alice", "it", { taskId: task("1"), contentRevision: 5, mark: 6, unmarkSeq: 1, unmarkSource: "external", unviewed: true, updated: 7_000 });
+  const before = await it();
+  // Release rmxi3qk1a's markItemViewed, with the marker.
+  assert.deepEqual(ok(await h.gql(`mutation { markItemViewed(id:"it", revision:5, unmarkSeq:1){ mark contentRevision unmarkSeq } }`, {}, aliceGql, MARKS)).markItemViewed,
+    { mark: 6, contentRevision: 5, unmarkSeq: 1 });
+  // Release rmxi1al8h's acknowledgement, without it.
+  assert.deepEqual(ok(await h.gql(legacy.rmxiAcknowledge, { id: "it", revision: 5 }, aliceGql)).acknowledgeItemViewed, { unviewed: true, contentRevision: 5 });
+  assert.deepEqual(await it(), before);
 });
 
 test("Unmark works from green and from hidden, without a revision bump; a colour clears the legacy flag", async () => {
@@ -225,9 +213,9 @@ test("Unmark works from green and from hidden, without a revision bump; a colour
   await assert.rejects(items.updateItem({ auth: alice, id: "it", mark: 9 }), /Unknown mark/);
 });
 
-test("an item another session can't see can't be marked", async () => {
+test("an item another session can't see can't be reported viewed", async () => {
   await seedItem(TRIAL_UID, "x", { taskId: task("1"), mark: 6, freePlan: true, sessionNamespace: "ns-a", expiresAt: Date.now() - 1 });
-  await assert.rejects(items.markItemViewed({ auth: trial("ns-a"), id: "x", revision: 0, unmarkSeq: 0 }), /not found/i);
+  await assert.rejects(items.markItemViewed({ auth: trial("ns-a"), id: "x", revision: 0 }), /not found/i);
 });
 
 // --- Autosaves carry content only -------------------------------------------
@@ -263,10 +251,10 @@ test("explicit metadata actions and MCP's update still apply their fields", asyn
   assert.equal(after.help, "[\"h\"]");
 });
 
-test("a help-only draft sent after the item was marked green leaves it green", async () => {
+test("a help-only draft sent after the user marked the item green leaves it green", async () => {
   const t1 = task("1");
   await seedItem("alice", "it", { taskId: t1, contentRevision: 2, mark: 6, unmarkSeq: 1 });
-  await items.markItemViewed({ auth: alice, id: "it", revision: 2, unmarkSeq: 1 });
+  await items.updateItem({ auth: alice, id: "it", mark: 1 });
   await conditional({ taskId: t1, help: "[\"n\"]", clientSaveId: "h1", baseRevision: 2 });
   assert.equal((await it()).mark, 1);
 });
@@ -355,14 +343,13 @@ test("a save built on an older revision is refused and writes nothing", async ()
   assert.deepEqual(await it(), before);
 });
 
-test("Keep mine marks the replaced revision green only with its unmark, in a successful save", async () => {
+test("Keep mine replaces only the named revision and leaves the mark alone (markThrough ignored)", async () => {
   await seedItem("alice", "it", { taskId: task("1"), contentRevision: 5, mark: 6, unmarkSeq: 2 });
-  await assert.rejects(conditional({ taskId: task("2"), clientSaveId: "k1", baseRevision: 4, markThrough: { revision: 4, unmarkSeq: 2 } }));
-  assert.equal((await it()).mark, 6, "a failed replacement leaves it unmarked");
-  await conditional({ taskId: task("2"), clientSaveId: "k2", baseRevision: 5, markThrough: { revision: 5, unmarkSeq: 1 } });
-  assert.equal((await it()).mark, 6, "a stale unmark marks nothing");
-  await conditional({ taskId: task("3"), clientSaveId: "k3", baseRevision: 6, markThrough: { revision: 6, unmarkSeq: 2 } });
-  assert.equal((await it()).mark, 1);
+  await assert.rejects(conditional({ taskId: task("2"), clientSaveId: "k1", baseRevision: 4 }), (e: any) => e.reason === "stale-revision");
+  ok(await h.gql(`mutation($id:String!,$taskId:String,$help:String,$m:MarkThroughInput){ updateItem(id:$id,taskId:$taskId,help:$help,clientSaveId:"k2",baseRevision:5,markThrough:$m){ id } }`,
+    { id: "it", taskId: task("2"), help: "[]", m: { revision: 5, unmarkSeq: 2 } }, aliceGql, MARKS));
+  const after = await it();
+  assert.deepEqual([after.contentRevision, after.mark], [6, 6]);
 });
 
 test("a revisited version is touched in the commit, never duplicated", async () => {
@@ -418,31 +405,11 @@ test("clients with the marker see mark 6 as it is", async () => {
   assert.deepEqual(six, [{ id: "unmarked", mark: 6, unmarkSeq: 1 }]);
 });
 
-test("legacy acknowledgement: migrated, external, manual and delayed cases", async () => {
-  const ack = async (id: string, revision: number) => ok(await h.gql(legacy.rmxiAcknowledge, { id, revision }, aliceGql)).acknowledgeItemViewed;
-  // Not yet migrated: the old flag clear, with its revision check.
-  await seedItem("alice", "old", { taskId: task("1"), contentRevision: 3, unviewed: true });
-  assert.deepEqual(await ack("old", 2), { unviewed: true, contentRevision: 3 });
-  assert.deepEqual(await ack("old", 3), { unviewed: false, contentRevision: 3 });
-  assert.equal((await doc(itemPath("alice", "old"))).mark, 1);
-  // External unmark: marked green.
-  await seedItem("alice", "ext", { taskId: task("1"), contentRevision: 3, mark: 6, unmarkSeq: 1, unmarkSource: "external", unviewed: true });
-  assert.deepEqual(await ack("ext", 3), { unviewed: false, contentRevision: 3 });
-  assert.equal((await doc(itemPath("alice", "ext"))).mark, 1);
-  // Manual Unmark at the same revision: refused, stays unmarked (needs a reload).
-  await seedItem("alice", "man", { taskId: task("1"), contentRevision: 3, mark: 6, unmarkSeq: 2, unmarkSource: "user", unviewed: true });
-  assert.deepEqual(await ack("man", 3), { unviewed: true, contentRevision: 3 });
-  assert.equal((await doc(itemPath("alice", "man"))).mark, 6);
-  // A delayed request for N after an external N+1: refused.
-  await seedItem("alice", "late", { taskId: task("1"), contentRevision: 4, mark: 6, unmarkSeq: 3, unmarkSource: "external", unviewed: true });
-  assert.deepEqual(await ack("late", 3), { unviewed: true, contentRevision: 4 });
-});
-
-test("legacy Keep mine is refused as reload-required after a manual Unmark", async () => {
+test("legacy Keep mine saves, and its clearUnviewedThrough leaves the item unmarked", async () => {
   await seedItem("alice", "it", { taskId: task("1"), contentRevision: 2, mark: 6, unmarkSeq: 1, unmarkSource: "user", unviewed: true });
-  const r = await h.gql(legacy.rmxiUpdateItem, { id: "it", taskId: task("2"), help: "[]", upstreamLangs: [], clientSaveId: "k", baseRevision: 2, clearUnviewedThrough: 2 }, aliceGql);
-  assert.equal(r.body.errors?.[0]?.extensions?.conflictReason, "reload-required");
-  assert.equal((await it()).mark, 6);
+  ok(await h.gql(legacy.rmxiUpdateItem, { id: "it", taskId: task("2"), help: "[]", upstreamLangs: [], clientSaveId: "k", baseRevision: 2, clearUnviewedThrough: 2 }, aliceGql));
+  const after = await it();
+  assert.deepEqual([after.contentRevision, after.mark, after.unviewed], [3, 6, true]);
 });
 
 // --- The writer fence -----------------------------------------------------

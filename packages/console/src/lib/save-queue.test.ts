@@ -144,15 +144,14 @@ test("generation_in_progress is retried, not shown as a conflict", () => {
   assert.equal(classifySaveError(new Error("Failed to fetch")).kind, "transient");
 });
 
-test("Keep mine sends the local content on the current revision and asks the server to clear what it replaces", async () => {
+test("Keep mine sends the local content conditional on the revision it replaces", async () => {
   const { q, sent } = harness();
   q.enqueue("A", fields("t1"), 1, 3);
   sent[0].reject(gqlError({ conflictReason: "stale-revision", currentRevision: 5 }));
   await flush();
-  q.keepMine("A", 5, 3, fields("mine"), 2);
+  q.keepMine("A", 5, fields("mine"), 2);
   assert.equal(q.stopped("A"), null);
   assert.equal(sent[1].draft.baseRevision, 5);
-  assert.deepEqual(sent[1].draft.markThrough, { revision: 5, unmarkSeq: 3 });
   assert.notEqual(sent[1].draft.clientSaveId, sent[0].draft.clientSaveId);
 });
 
@@ -201,6 +200,6 @@ test("an identical draft while one is pending is not sent again", async () => {
 test("draftPayload sends content only, even if a draft were given metadata", () => {
   const draft: any = { ...fields("t1"), name: "old", mark: 6, isPublic: true, clientSaveId: "d1", baseRevision: 3, editSeq: 1, source: "editor" };
   const payload = draftPayload(draft);
-  assert.deepEqual(Object.keys(payload).sort(), ["baseRevision", "clientSaveId", "help", "label", "markThrough", "source", "taskId", "upstreamLangs"]);
+  assert.deepEqual(Object.keys(payload).sort(), ["baseRevision", "clientSaveId", "help", "label", "source", "taskId", "upstreamLangs"]);
   assert.equal((payload as any).mark, undefined);
 });

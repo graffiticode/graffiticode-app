@@ -28,9 +28,6 @@ export type Draft = DraftFields & {
   // Set when the draft is first sent, from the queue's confirmed base; every
   // retry reuses it.
   baseRevision: number | null;
-  // "Keep mine": the unmarked revision (and unmark) this draft replaces, which the save
-  // marks green when it commits, if it is still that revision and unmark.
-  markThrough?: { revision: number; unmarkSeq: number };
   // The gallery's edit counter when the draft was made.
   editSeq: number;
 };
@@ -170,15 +167,15 @@ export class SaveQueue {
   }
 
   // "Keep mine" after a conflict: the local content replaces revision
-  // `currentRevision`, and marks it green only if the save commits.
-  keepMine(itemId: string, currentRevision: number, currentUnmarkSeq: number, fields: DraftFields, editSeq: number) {
+  // `currentRevision`, and only that one (the save is conditional on it).
+  keepMine(itemId: string, currentRevision: number, fields: DraftFields, editSeq: number) {
     const q = this.ensure(itemId, currentRevision);
     this.clearTimer(q);
     q.stopped = null;
     q.failures = 0;
     q.retry = null;
     q.confirmedBase = currentRevision;
-    q.next = { ...fields, clientSaveId: this.deps.newId(), baseRevision: null, markThrough: { revision: currentRevision, unmarkSeq: currentUnmarkSeq }, editSeq };
+    q.next = { ...fields, clientSaveId: this.deps.newId(), baseRevision: null, editSeq };
     this.pump(itemId);
   }
 
@@ -294,7 +291,6 @@ export const draftPayload = (draft: Draft) => ({
   label: draft.label,
   clientSaveId: draft.clientSaveId,
   baseRevision: draft.baseRevision ?? undefined,
-  markThrough: draft.markThrough,
 });
 
 // How a failed save is handled, from the GraphQL error the fetcher rejects with.

@@ -583,10 +583,10 @@ export const createItem = async ({ user, lang, name, taskId, mark, help, isPubli
   return client.request(mutation, { lang, name, taskId, mark, help, isPublic, client: clientId, upstreamLangs, sourceItemId }).then(data => data.createItem);
 };
 
-// `clientSaveId`/`baseRevision`/`markThrough`: the gallery's conditional save
+// `clientSaveId`/`baseRevision`: the gallery's conditional save
 // (lib/save-queue.ts). A refused one rejects with a GraphQL error whose extensions carry
 // conflictReason "stale-revision" (and currentRevision) or "generation_in_progress".
-export const updateItem = async ({ user, id, name, taskId, mark, help, isPublic, client: clientId, upstreamLangs, source, label, clientSaveId, baseRevision, markThrough }: { user: any; id: string; name?: string; taskId?: string; mark?: number; help?: string; isPublic?: boolean; client?: string; upstreamLangs?: string[]; source?: string; label?: string; clientSaveId?: string; baseRevision?: number; markThrough?: { revision: number; unmarkSeq: number } }) => {
+export const updateItem = async ({ user, id, name, taskId, mark, help, isPublic, client: clientId, upstreamLangs, source, label, clientSaveId, baseRevision }: { user: any; id: string; name?: string; taskId?: string; mark?: number; help?: string; isPublic?: boolean; client?: string; upstreamLangs?: string[]; source?: string; label?: string; clientSaveId?: string; baseRevision?: number }) => {
   if (!user) {
     return null;
   }
@@ -598,8 +598,8 @@ export const updateItem = async ({ user, id, name, taskId, mark, help, isPublic,
     }
   });
   const mutation = gql`
-    mutation updateItem($id: String!, $name: String, $taskId: String, $mark: Int, $help: String, $isPublic: Boolean, $client: String, $upstreamLangs: [String!], $source: String, $label: String, $clientSaveId: String, $baseRevision: Int, $markThrough: MarkThroughInput) {
-      updateItem(id: $id, name: $name, taskId: $taskId, mark: $mark, help: $help, isPublic: $isPublic, client: $client, upstreamLangs: $upstreamLangs, source: $source, label: $label, clientSaveId: $clientSaveId, baseRevision: $baseRevision, markThrough: $markThrough) {
+    mutation updateItem($id: String!, $name: String, $taskId: String, $mark: Int, $help: String, $isPublic: Boolean, $client: String, $upstreamLangs: [String!], $source: String, $label: String, $clientSaveId: String, $baseRevision: Int) {
+      updateItem(id: $id, name: $name, taskId: $taskId, mark: $mark, help: $help, isPublic: $isPublic, client: $client, upstreamLangs: $upstreamLangs, source: $source, label: $label, clientSaveId: $clientSaveId, baseRevision: $baseRevision) {
         id
         name
         taskId
@@ -626,27 +626,7 @@ export const updateItem = async ({ user, id, name, taskId, mark, help, isPublic,
       }
     }
   `;
-  return client.request(mutation, { id, name, taskId, mark, help, isPublic, client: clientId, upstreamLangs, source, label, clientSaveId, baseRevision, markThrough }).then(data => data.updateItem);
-};
-
-// The languages with an unmarked item (core/src/marks.ts), as the server names them.
-export const loadUnmarkedLangs = async ({ user }): Promise<string[]> => {
-  const client = new GraphQLClient("/api", { headers: { authorization: await user.getToken(), "X-GC-Marks": "1" } });
-  const query = gql`query unmarkedLangs { unmarkedLangs }`;
-  return client.request(query).then((data: any) => data.unmarkedLangs || []);
-};
-
-// The gallery showed `revision` of an unmarked item, unmarked by `unmarkSeq`: mark it
-// green. Answers with the item's mark state after: still unmarked when it changed or
-// was unmarked again since.
-export const markItemViewed = async ({ user, id, revision, unmarkSeq }: { user: any; id: string; revision: number; unmarkSeq: number }): Promise<{ mark: number; contentRevision: number; unmarkSeq: number }> => {
-  const client = new GraphQLClient("/api", { headers: { authorization: await user.getToken(), "X-GC-Marks": "1" } });
-  const mutation = gql`
-    mutation markItemViewed($id: String!, $revision: Int!, $unmarkSeq: Int!) {
-      markItemViewed(id: $id, revision: $revision, unmarkSeq: $unmarkSeq) { mark contentRevision unmarkSeq }
-    }
-  `;
-  return client.request(mutation, { id, revision, unmarkSeq }).then((data: any) => data.markItemViewed);
+  return client.request(mutation, { id, name, taskId, mark, help, isPublic, client: clientId, upstreamLangs, source, label, clientSaveId, baseRevision }).then(data => data.updateItem);
 };
 
 export const shareItem = async ({ user, itemId, targetUserId }) => {
