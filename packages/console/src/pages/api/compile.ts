@@ -83,7 +83,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       authorization: downstreamAuth,
       "x-graffiticode-storage-type": "persistent",
     };
-    const post = bent(getBaseUrlForApi(), "POST", "json", await withApiIdentity(headers));
+    const post = bent(getBaseUrlForApi(), "POST", "json", await withApiIdentity(headers, { path: "/compile" }));
     const resp = await post("/compile", req.body);
     res.status(200).json(resp);
   } catch (err: any) {

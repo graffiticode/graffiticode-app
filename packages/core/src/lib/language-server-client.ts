@@ -141,7 +141,7 @@ async function fetchText(url: string, accessToken?: string): Promise<string | nu
     const busted = `${url}${url.includes("?") ? "&" : "?"}_cb=${Date.now()}`;
     const auth = accessToken ? { Authorization: accessToken } : undefined;
     // The attestation goes only to the api, never to a LANGUAGE_SERVER_BASE_URL override.
-    const headers = url.startsWith(`${apiUrl()}/`) ? await withApiIdentity(auth) : auth;
+    const headers = url.startsWith(`${apiUrl()}/`) ? await withApiIdentity(auth, { path: url }) : auth;
     const res = await fetch(busted, headers ? { headers } : undefined);
     if (!res.ok) return null;
     return await res.text();

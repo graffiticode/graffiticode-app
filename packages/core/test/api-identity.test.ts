@@ -63,9 +63,9 @@ test("an empty token is no token", async () => {
 
 test("withApiIdentity keeps the caller's headers and replaces any caller-set identity", async () => {
   config({ GC_API_ATTESTATION: "on" });
-  assert.deepEqual(await withApiIdentity({ authorization: "user", "x-caller-identity": "forged" }), { authorization: "user", [CALLER_IDENTITY_HEADER]: "id-token" });
+  assert.deepEqual(await withApiIdentity({ authorization: "user", "x-caller-identity": "forged" }), { authorization: "user", "User-Agent": "graffiticode-app-unknown/unknown", [CALLER_IDENTITY_HEADER]: "id-token" });
   config();
-  assert.deepEqual(await withApiIdentity({ authorization: "user", "X-Caller-Identity": "forged" }), { authorization: "user" });
+  assert.deepEqual(await withApiIdentity({ authorization: "user", "X-Caller-Identity": "forged" }), { authorization: "user", "User-Agent": "graffiticode-app-unknown/unknown" });
 });
 
 test("in a browser: no header, even when enabled", async () => {

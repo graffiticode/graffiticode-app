@@ -6,9 +6,9 @@ import { withApiIdentity } from "./api-identity.js";
 // side effect (Phase 1e). Each request carries this server's attestation
 // (api-identity.ts; none in a browser).
 const getApiString = async (path: string, body: any = null, headers?: Record<string, string>) =>
-  (bent(coreConfig().apiUrl, "GET", "string") as any)(path, body, await withApiIdentity(headers));
+  (bent(coreConfig().apiUrl, "GET", "string") as any)(path, body, await withApiIdentity(headers, { path }));
 const getApiJSON = async (path: string, body: any = null, headers?: Record<string, string>) =>
-  (bent(coreConfig().apiUrl, "GET", "json") as any)(path, body, await withApiIdentity(headers));
+  (bent(coreConfig().apiUrl, "GET", "json") as any)(path, body, await withApiIdentity(headers, { path }));
 
 export const getBaseUrlForApi = () => coreConfig().apiUrl;
 
@@ -279,7 +279,7 @@ export const postApiCompile = async ({ accessToken, id, data, connectionId = nul
     const headers = await withApiIdentity({
       authorization: accessToken,
       "x-graffiticode-storage-type": "persistent",
-    });
+    }, { path: "/compile" });
     const post = bent(coreConfig().apiUrl, "POST", "json", headers);
     const body = connectionId ? { id, data, connectionId, ...(idempotencyKey ? { idempotencyKey } : {}) } : { id, data };
     const resp = await post('/compile', body);
@@ -323,7 +323,7 @@ const commandFetch = async (path: string, init: RequestInit, signal?: AbortSigna
   const aborted = abortOf(signal);
   let res: Response | typeof NO_ANSWER;
   try {
-    const headers = await withApiIdentity(init.headers as Record<string, string> | undefined);
+    const headers = await withApiIdentity(init.headers as Record<string, string> | undefined, { path });
     res = await Promise.race([fetch(`${coreConfig().apiUrl}${path}`, { ...init, headers, signal }), aborted]);
   } catch {
     return NO_ANSWER;
