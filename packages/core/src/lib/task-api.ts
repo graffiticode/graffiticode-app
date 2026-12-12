@@ -120,26 +120,46 @@ export async function compileThroughConnection(
   return await post("/compile", { id, data: {}, connectionId, idempotencyKey }) as any;
 }
 
+// The api's command contract version header (graffiticode
+// packages/api/docs/command.md). Version 2 is D-4's nonblocking submission:
+// the api answers 202 `pending` once the command is allocated, and the
+// command runs on its own. Without the header the api serves version 1.
+export const COMMAND_VERSION_HEADER = "X-Graffiticode-Command-Version";
+export type CommandVersion = 1 | 2;
+
 // Runs a program's writes as a command (C6, D3; api POST /command): the api
-// allocates or finds the command for this key and runs it before answering
+// allocates or finds the command for this key and answers
 // `{ commandId, outcome, result, statusUrl }`, or, for a key the legacy path
 // holds, `{ protocol: "legacy", outcome, … }`. The same key never writes
 // twice. A chain with no write is refused (`no-effects`, or
 // `commands-not-enabled` for a language whose saves aren't commands), and the
 // caller compiles it through the connection instead. Error statuses come back
-// as the api's JSON body rather than a throw.
-export async function postCommand(
-  { authToken, id, connectionId, idempotencyKey }:
-  { authToken: string; id: string; connectionId: string; idempotencyKey: string },
-) {
-  const post = bent(getBaseUrlForApi(), "POST", "json", 200, 400, 401, 403, 404, 409, 422, 429, 500, 502, 503, await withApiIdentity({
+// as the api's JSON body rather than a throw, with the HTTP status beside it.
+// `version`: 2 sends the version header, and the answer is 202 while the
+// command is pending; anything else sends none (version 1, which runs the
+// command before answering). 202 is accepted either way.
+export async function postCommandAnswer(
+  { authToken, id, connectionId, idempotencyKey, version = 1 }:
+  { authToken: string; id: string; connectionId: string; idempotencyKey: string; version?: CommandVersion },
+): Promise<{ httpStatus: number; body: any }> {
+  const post = bent(getBaseUrlForApi(), "POST", 200, 202, 400, 401, 403, 404, 409, 422, 429, 500, 502, 503, await withApiIdentity({
+    accept: "application/json",
     authorization: authToken,
+    ...(version === 2 ? { [COMMAND_VERSION_HEADER]: "2" } : {}),
   }, { path: "/command" }));
-  return await post("/command", { id, data: {}, connectionId, idempotencyKey }) as any;
+  const res = await post("/command", { id, data: {}, connectionId, idempotencyKey }) as any;
+  return { httpStatus: res.statusCode, body: await res.json() };
+}
+
+// postCommandAnswer's body alone.
+export async function postCommand(args: { authToken: string; id: string; connectionId: string; idempotencyKey: string; version?: CommandVersion }) {
+  return (await postCommandAnswer(args)).body;
 }
 
 // A command's current outcome (api GET /command/:id, the statusUrl
-// postCommand answered with), for its own user.
+// postCommand answered with), for its own user. Never with a version header:
+// a status read is the same under every version, and a version-1 read is
+// still served after the api is rolled back to a revision without version 2.
 export async function getCommand({ authToken, statusUrl }: { authToken: string; statusUrl: string }) {
   const get = bent(getBaseUrlForApi(), "GET", "json", 200, 401, 404, 429, 500, 502, 503, await withApiIdentity({
     authorization: authToken,

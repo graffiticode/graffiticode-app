@@ -84,6 +84,10 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env) {
     },
     // Generation protocol this revision produces (1 or 2); see generation-protocol.ts.
     generationProtocol: env.GENERATION_PROTOCOL === "v2" || env.GENERATION_PROTOCOL === "2" ? 2 : 1,
+    // D-4 (writes.ts sendWriteOutcome): saves are submitted as command
+    // contract version 2, nonblocking, only when this is exactly "on". Off by
+    // default; anything else is off.
+    nonblockingWrites: env.NONBLOCKING_WRITES === "on",
     ragDebug: !!env.RAG_DEBUG,
     judgeMaxTokens: parseInt(env.JUDGE_MAX_TOKENS || "8192", 10),
     // The RAG fallback's example files. Phase 2 points this at the core package.
@@ -122,6 +126,7 @@ export function configFromPublic(pc: PublicConfig): CoreConfig {
     actAs: { grantSecret: "", audience: "", signer: "local", grantUrl: "", grantAudience: "" },
     apiIdentity: { enabled: false, audience: "", service: "unknown" as ApiAgentService, release: "unknown" },
     generationProtocol: 1,
+    nonblockingWrites: false,
     ragDebug: false,
     judgeMaxTokens: 8192,
     trainingDir: "training",
