@@ -77,6 +77,10 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env) {
     apiIdentity: {
       enabled: env.GC_API_ATTESTATION === "on",
       audience: env.API_IDENTITY_AUDIENCE || "urn:graffiticode:api",
+      // T2 (graffiticode docs/i4-rollout-plan.md §2): this server's name and
+      // release, for the User-Agent of its api requests (api-identity.ts).
+      service: apiAgentService(env.K_SERVICE),
+      release: apiAgentRelease(env.GC_RELEASE),
     },
     // Generation protocol this revision produces (1 or 2); see generation-protocol.ts.
     generationProtocol: env.GENERATION_PROTOCOL === "v2" || env.GENERATION_PROTOCOL === "2" ? 2 : 1,
@@ -88,6 +92,20 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env) {
 }
 
 export type CoreConfig = ReturnType<typeof configFromEnv>;
+
+// The four frontends' Cloud Run service names (graffiticode-app deploy.json),
+// as the names their api User-Agent carries. Anything else, local runs
+// included, is "unknown"; the api maps an unknown agent to its own `unknown`.
+const API_AGENT_SERVICES = { console: "console", app: "app", "mcp-service": "mcp", "openapi-service": "openapi" } as const;
+export type ApiAgentService = (typeof API_AGENT_SERVICES)[keyof typeof API_AGENT_SERVICES] | "unknown";
+export const apiAgentService = (kService: string | undefined): ApiAgentService =>
+  (kService && Object.prototype.hasOwnProperty.call(API_AGENT_SERVICES, kService)
+    ? API_AGENT_SERVICES[kService as keyof typeof API_AGENT_SERVICES]
+    : "unknown");
+// The deploy CLI's release id (GC_RELEASE, e.g. rmxi7506x-2a8114), whose
+// receipt names the source commit. Only a plain token is kept.
+export const apiAgentRelease = (release: string | undefined): string =>
+  (typeof release === "string" && /^[A-Za-z0-9._-]{1,64}$/.test(release) ? release : "unknown");
 
 // Core's configuration in a browser, from the installation's validated public
 // configuration: its public hosts and the shared sign-in project's web key.
@@ -102,7 +120,7 @@ export function configFromPublic(pc: PublicConfig): CoreConfig {
     alerts: { sendgridApiKey: "", emailFrom: "", twilioAccountSid: "", twilioAuthToken: "", twilioFrom: "", smsTo: "" },
     funnel: { excludeSessions: [], internalNamespaces: [], internalToken: "" },
     actAs: { grantSecret: "", audience: "", signer: "local", grantUrl: "", grantAudience: "" },
-    apiIdentity: { enabled: false, audience: "" },
+    apiIdentity: { enabled: false, audience: "", service: "unknown" as ApiAgentService, release: "unknown" },
     generationProtocol: 1,
     ragDebug: false,
     judgeMaxTokens: 8192,

@@ -1026,7 +1026,7 @@ export async function getTemplate(language: string): Promise<string | null> {
   const langId = language.replace(/^L/i, "");
   const startedAt = Date.now();
   try {
-    const response = await fetch(`${apiUrl()}/L${langId}/template.gc`, { headers: await withApiIdentity() });
+    const response = await fetch(`${apiUrl()}/L${langId}/template.gc`, { headers: await withApiIdentity(undefined, { path: `/L${langId}/template.gc` }) });
     recordUpstream(startedAt);
     if (!response.ok) return null;
     const text = await response.text();

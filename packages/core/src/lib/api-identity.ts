@@ -19,7 +19,21 @@
 //
 // The token goes only to the api: callers add these headers to requests for
 // coreConfig().apiUrl, never anywhere else. Browser-safe: lib/api.ts imports it.
+//
+// T2 (graffiticode docs/i4-rollout-plan.md §2): evidence for the api's
+// telemetry. Every server-side api request also carries
+// `User-Agent: graffiticode-app-<service>/<release>`, with or without
+// attestation, so the api can label a request that has no identity with the
+// frontend that claims it. And each request that is about to go without an
+// identity while attestation is on writes one structured event first:
+//   { event: "api-identity", outcome: "no-token", service, route }
+// synchronously, before the caller dispatches it, with nothing buffered, so
+// the number of events is the number of omissions even if the instance is
+// stopped without running any shutdown handling. `route` is a fixed class of
+// the api path, never the path or its query. The rate-limited message below
+// stays as well, as a readable signal; it doesn't count anything.
 import { coreConfig } from "../config.js";
+import type { ApiAgentService } from "../config.js";
 import { identityToken } from "../identity-token.js";
 
 export const CALLER_IDENTITY_HEADER = "X-Caller-Identity";
@@ -47,9 +61,58 @@ const tokenFor = async (audience: string, now: number): Promise<string> => {
   }
 };
 
+// The api's route classes, as the api's own telemetry (T1) names them.
+export type ApiRouteClass = "data" | "compile" | "sign" | "form" | "command" | "task" | "other";
+
+// The class of an api path or URL: its first path segment, matched exactly.
+// Never returns any text from the path itself.
+export function apiRouteClass(path: string | undefined): ApiRouteClass {
+  if (typeof path !== "string" || !path) return "other";
+  let pathname = path;
+  try {
+    pathname = new URL(path, "http://route.invalid").pathname;
+  } catch {
+    return "other";
+  }
+  const [first = "", second = ""] = pathname.split("/").filter(Boolean);
+  switch (first) {
+    case "data": return "data";
+    case "compile": return "compile";
+    case "form": return "form";
+    case "command": return "command";
+    case "task": case "tasks": return "task";
+    case "preview": return second === "sign" ? "sign" : "other";
+    default: return "other";
+  }
+}
+
+export const USER_AGENT_HEADER = "User-Agent";
+
+// `graffiticode-app-<service>/<release>`: both parts come from config, which
+// keeps only known service names and a plain release token.
+export function apiUserAgent(): string {
+  const { apiIdentity } = coreConfig();
+  const service: ApiAgentService = apiIdentity?.service ?? "unknown";
+  return `graffiticode-app-${service}/${apiIdentity?.release ?? "unknown"}`;
+}
+
+// The event for one request about to go to the api without an identity. A
+// plain synchronous write: no buffer, timer or flush to lose it.
+const logNoToken = (route: ApiRouteClass) => {
+  console.log(JSON.stringify({
+    severity: "WARNING",
+    event: "api-identity",
+    outcome: "no-token",
+    service: coreConfig().apiIdentity?.service ?? "unknown",
+    route,
+  }));
+};
+
 // The headers that attest this server to the api: `{ X-Caller-Identity }`, or
-// none (above). Never throws.
-export async function apiIdentityHeaders(): Promise<Record<string, string>> {
+// none (above). Never throws. With attestation on and no token, it writes the
+// no-token event for `path`'s route class before returning, so before the
+// caller sends the request.
+export async function apiIdentityHeaders({ path }: { path?: string } = {}): Promise<Record<string, string>> {
   if (typeof window !== "undefined") return {};
   const { apiIdentity } = coreConfig();
   if (!apiIdentity?.enabled) return {};
@@ -57,6 +120,7 @@ export async function apiIdentityHeaders(): Promise<Record<string, string>> {
   try {
     return { [CALLER_IDENTITY_HEADER]: await tokenFor(apiIdentity.audience, now) };
   } catch (err) {
+    logNoToken(apiRouteClass(path));
     // At most once a minute; never the token.
     if (now - lastFailureLogged > 60_000) {
       lastFailureLogged = now;
@@ -66,14 +130,20 @@ export async function apiIdentityHeaders(): Promise<Record<string, string>> {
   }
 }
 
-// `headers` with this server's attestation added (it replaces any caller-set
-// X-Caller-Identity, whatever its case).
-export async function withApiIdentity<T extends Record<string, string>>(headers?: T): Promise<Record<string, string>> {
+// `headers` with this server's attestation and User-Agent added (they replace
+// any caller-set X-Caller-Identity or User-Agent, whatever its case). `path`
+// is the api path or URL the headers are for: one call per request, made just
+// before it is sent. In a browser, the headers are returned as given.
+export async function withApiIdentity<T extends Record<string, string>>(headers?: T, { path }: { path?: string } = {}): Promise<Record<string, string>> {
+  const replaced = typeof window === "undefined"
+    ? [CALLER_IDENTITY_HEADER.toLowerCase(), USER_AGENT_HEADER.toLowerCase()]
+    : [CALLER_IDENTITY_HEADER.toLowerCase()];
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(headers ?? {})) {
-    if (k.toLowerCase() !== CALLER_IDENTITY_HEADER.toLowerCase()) out[k] = v;
+    if (!replaced.includes(k.toLowerCase())) out[k] = v;
   }
-  return { ...out, ...(await apiIdentityHeaders()) };
+  if (typeof window !== "undefined") return out;
+  return { ...out, [USER_AGENT_HEADER]: apiUserAgent(), ...(await apiIdentityHeaders({ path })) };
 }
 
 // For tests.

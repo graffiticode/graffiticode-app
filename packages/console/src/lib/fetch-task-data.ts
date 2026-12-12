@@ -25,7 +25,7 @@ const MAX_RETRY_AFTER_MS = 30_000;
 export async function fetchTaskData(taskId: string, accessToken: string, timeoutMs: number): Promise<Response> {
   for (let attempt = 0; ; attempt++) {
     const resp = await fetch(`${getBaseUrlForApi()}/data?id=${encodeURIComponent(taskId)}&refresh=1`, {
-      headers: await withApiIdentity({ Authorization: accessToken }),
+      headers: await withApiIdentity({ Authorization: accessToken }, { path: "/data" }),
       signal: AbortSignal.timeout(timeoutMs),
     });
     const retryable = resp.status === 429 || resp.status === 404;

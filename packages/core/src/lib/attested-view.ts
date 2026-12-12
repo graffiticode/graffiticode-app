@@ -135,7 +135,7 @@ export async function attestedFormRedirect({ query, consoleUrl, authorization }:
     return { status: 302, headers: { Location: `${coreConfig().apiUrl}/form?${params.toString()}`, "Cache-Control": "no-store" }, body: "" };
   }
   const res = await fetch(`${coreConfig().apiUrl}/form?${params.toString()}`, {
-    headers: await withApiIdentity(authorization ? { Authorization: authorization } : {}),
+    headers: await withApiIdentity(authorization ? { Authorization: authorization } : {}, { path: "/form" }),
     redirect: "manual",
     cache: "no-store",
   });
@@ -165,7 +165,7 @@ export async function attestedData({ query, authorization }: {
   if (!params) return refusal(400, "repeated parameter");
   if (!params.get("id")) return refusal(400, "a view needs an id");
   const res = await fetch(`${coreConfig().apiUrl}/data?${params.toString()}`, {
-    headers: await withApiIdentity(authorization ? { Authorization: authorization } : {}),
+    headers: await withApiIdentity(authorization ? { Authorization: authorization } : {}, { path: "/data" }),
     cache: "no-store",
   });
   return relayed(res);
@@ -214,7 +214,7 @@ export async function attestedCompile({ rawBody, contentType, authorization, sto
   if (storageType && STORAGE_TYPES.has(storageType)) headers["x-graffiticode-storage-type"] = storageType;
   const res = await fetch(`${coreConfig().apiUrl}/compile`, {
     method: "POST",
-    headers: await withApiIdentity(headers),
+    headers: await withApiIdentity(headers, { path: "/compile" }),
     body: JSON.stringify(forwarded),
     cache: "no-store",
   });
@@ -248,7 +248,7 @@ export async function attestedSign({ rawBody, contentType, authorization }: {
   if (authorization) headers.Authorization = authorization;
   const res = await fetch(`${coreConfig().apiUrl}/preview/sign`, {
     method: "POST",
-    headers: await withApiIdentity(headers),
+    headers: await withApiIdentity(headers, { path: "/preview/sign" }),
     body: JSON.stringify({ activity: { type: activity.type, data: activity.data } }),
     cache: "no-store",
   });

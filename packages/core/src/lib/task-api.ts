@@ -81,7 +81,7 @@ export async function parseCode(
 }
 
 const postApiJSON = async (path: string, body: any, headers?: Record<string, string>) =>
-  (bent(getBaseUrlForApi(), "POST", "json") as any)(path, body, await withApiIdentity(headers));
+  (bent(getBaseUrlForApi(), "POST", "json") as any)(path, body, await withApiIdentity(headers, { path }));
 
 export async function postTask({ auth, task, ephemeral, isPublic }) {
   try {
@@ -116,7 +116,7 @@ export async function compileThroughConnection(
   const post = bent(getBaseUrlForApi(), "POST", "json", 200, 400, 401, 403, 404, 409, 422, 429, 500, 502, 503, await withApiIdentity({
     authorization: authToken,
     "x-graffiticode-storage-type": "persistent",
-  }));
+  }, { path: "/compile" }));
   return await post("/compile", { id, data: {}, connectionId, idempotencyKey }) as any;
 }
 
@@ -134,7 +134,7 @@ export async function postCommand(
 ) {
   const post = bent(getBaseUrlForApi(), "POST", "json", 200, 400, 401, 403, 404, 409, 422, 429, 500, 502, 503, await withApiIdentity({
     authorization: authToken,
-  }));
+  }, { path: "/command" }));
   return await post("/command", { id, data: {}, connectionId, idempotencyKey }) as any;
 }
 
@@ -143,7 +143,7 @@ export async function postCommand(
 export async function getCommand({ authToken, statusUrl }: { authToken: string; statusUrl: string }) {
   const get = bent(getBaseUrlForApi(), "GET", "json", 200, 401, 404, 429, 500, 502, 503, await withApiIdentity({
     authorization: authToken,
-  }));
+  }, { path: statusUrl }));
   return await get(statusUrl) as any;
 }
 
@@ -154,7 +154,7 @@ export async function getCommand({ authToken, statusUrl }: { authToken: string; 
 export async function recompileTask({ authToken, id }: { authToken: string; id: string }) {
   const get = bent(getBaseUrlForApi(), "GET", "json", 200, 400, 401, 403, 404, 429, 500, 502, 503, await withApiIdentity({
     authorization: authToken,
-  }));
+  }, { path: "/data" }));
   return await get(`/data?id=${encodeURIComponent(id)}&refresh=1`) as any;
 }
 
@@ -180,7 +180,7 @@ export async function getDataForVerification({ authToken, id, connectionId = nul
   try {
     const connection = connectionId ? `&connection=${encodeURIComponent(connectionId)}` : "";
     res = await fetch(`${getBaseUrlForApi()}/data?id=${encodeURIComponent(id)}&access_token=${encodeURIComponent(authToken)}${connection}`, {
-      headers: await withApiIdentity(),
+      headers: await withApiIdentity(undefined, { path: "/data" }),
     });
   } catch (x) {
     console.log("getDataForVerification()", "no answer", networkCodeOf(x));
@@ -311,7 +311,7 @@ export async function getApiModel({ authToken, id, stage = 0 }: { authToken: str
   let res: Response;
   try {
     res = await fetch(`${getBaseUrlForApi()}/model?id=${encodeURIComponent(id)}&stage=${encodeURIComponent(String(stage))}`, {
-      headers: await withApiIdentity({ Authorization: authToken }),
+      headers: await withApiIdentity({ Authorization: authToken }, { path: "/model" }),
     });
   } catch (x) {
     console.log("getApiModel()", "no answer", networkCodeOf(x));
@@ -338,7 +338,7 @@ export async function getApiModel({ authToken, id, stage = 0 }: { authToken: str
 export async function getData({ authToken, id, connectionId = null }: { authToken: string; id: string; connectionId?: string | null }) {
   try {
     const baseUrl = getBaseUrlForApi();
-    const get = bent(baseUrl, "GET", "json", 200, await withApiIdentity());
+    const get = bent(baseUrl, "GET", "json", 200, await withApiIdentity(undefined, { path: "/data" }));
     const connection = connectionId ? `&connection=${encodeURIComponent(connectionId)}` : "";
     const resp = await get(`/data?id=${id}&access_token=${authToken}${connection}`);
     return resp.data;
