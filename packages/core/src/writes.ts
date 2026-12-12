@@ -1,6 +1,7 @@
 // Moved from pages/api/resolvers.ts (Phase 1: untangle inside the console).
 import { randomUUID } from "crypto";
-import { compileThroughConnection, getCommand, postCommand, recompileTask } from "./lib/task-api.js";
+import { compileThroughConnection, getCommand, postCommandAnswer, recompileTask } from "./lib/task-api.js";
+import { coreConfig } from "./config.js";
 import { createPublication, deletePublication, PublicationError } from "./lib/publications.js";
 import { isConnectableLang, programSavesToItemBank } from "./lib/connectable.js";
 import { resolveCurrentConnection, currentConnectionId, saveWriteKey } from "./lib/current-connection.js";
@@ -136,6 +137,14 @@ export const COMMAND_POLL_MS = [500, 1000, 2000, 4000, 8000, 8000, 8000];
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
+// D-4: the api refused version 2 as unsupported: its NONBLOCKING_COMMANDS is
+// off, or it was rolled back to a revision without version 2. The api refuses
+// it before reading or allocating anything, so the same save is sent once
+// more as version 1. Only this explicit answer falls back: a transport
+// failure, a 5xx or any other refusal is the save's outcome, as before.
+const versionUnsupported = ({ httpStatus, body }: { httpStatus: number; body: any }) =>
+  httpStatus === 400 && body?.status === "error" && body?.error?.reason === "command-version-unsupported";
+
 // A command's outcome as a write message: null when it completed. Any other
 // outcome reads as the compile bridge reports it (api commands/bridge.js), so
 // lib/write-errors.ts explains it the same way and the partial and uncertain
@@ -160,6 +169,12 @@ const commandMessage = ({ outcome, statusUrl, reason }: { outcome: string; statu
 // key the legacy path already holds (a save from before commands, which stays
 // legacy) compile through the connection as before; the legacy key's compile
 // replays its recorded receipts and writes nothing again.
+// With NONBLOCKING_WRITES=on (config `nonblockingWrites`, off by default) the
+// command is submitted as contract version 2 (D-4): the api answers 202
+// `pending`, and the command is read at its status URL within the same
+// polling budget as a version-1 command still pending. Status reads never
+// carry a version. This is the version only: moving saves to the save-head
+// routes is M1's, behind SAVE_HEADS.
 export async function sendWrite(args: {
   token: string;
   taskId: string;
@@ -185,7 +200,11 @@ export async function sendWriteOutcome({ token, taskId, connectionId, idempotenc
   idempotencyKey: string;
 }): Promise<WriteOutcome> {
   try {
-    const resp = await postCommand({ authToken: token, id: taskId, connectionId, idempotencyKey });
+    const request = { authToken: token, id: taskId, connectionId, idempotencyKey };
+    const nonblocking = coreConfig().nonblockingWrites;
+    let answered = await postCommandAnswer({ ...request, version: nonblocking ? 2 : 1 });
+    if (nonblocking && versionUnsupported(answered)) answered = await postCommandAnswer(request);
+    const resp = answered.body;
     const reason = resp?.error?.reason;
     const legacy = resp?.status === "success" && resp.data?.protocol === "legacy";
     if (legacy || NOT_A_COMMAND.has(reason)) {

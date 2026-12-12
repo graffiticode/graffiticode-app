@@ -72,9 +72,12 @@ export type CompileResponder = (req: { id: string; connectionId: string; idempot
   { status: number; body: unknown };
 
 // POST /command and GET /command/:id (C6, D3). `id` is the command's id for a
-// status read, absent for a POST.
-export type CommandResponder = (req: { method: "POST" | "GET"; id?: string; taskId?: string; connectionId?: string; idempotencyKey?: string }) =>
-  { status: number; body: unknown };
+// status read, absent for a POST. `version`: the request's
+// X-Graffiticode-Command-Version header, or null when it sent none. A
+// response with `drop` ends the connection without answering (a transport
+// failure).
+export type CommandResponder = (req: { method: "POST" | "GET"; id?: string; taskId?: string; connectionId?: string; idempotencyKey?: string; version: string | null }) =>
+  { status: number; body: unknown; drop?: true };
 
 export type ReconcileResponder = (req: { connectionId: string; idempotencyKey: string }) =>
   { status: number; body: unknown } | Promise<{ status: number; body: unknown }>;
@@ -97,6 +100,11 @@ type BackendState = {
   // Runs before each GET /task is answered (setTaskGetGate). A response it
   // returns is sent instead of the task, as is (a raw body).
   taskGetGate?: TaskGetGate | null;
+};
+
+const commandVersionOf = (req: http.IncomingMessage) => {
+  const v = req.headers["x-graffiticode-command-version"];
+  return typeof v === "string" ? v : null;
 };
 
 function fakeBackend(calls: Calls, state: BackendState) {
@@ -215,12 +223,14 @@ function fakeBackend(calls: Calls, state: BackendState) {
       return sendJson(res, r.status, r.body);
     }
     if (req.method === "POST" && url.pathname === "/command") {
-      const r = state.command({ method: "POST", taskId: body?.id, connectionId: body?.connectionId, idempotencyKey: body?.idempotencyKey });
+      const r = state.command({ method: "POST", taskId: body?.id, connectionId: body?.connectionId, idempotencyKey: body?.idempotencyKey, version: commandVersionOf(req) });
+      if (r.drop) return req.socket.destroy();
       return sendJson(res, r.status, r.body);
     }
     const command = url.pathname.match(/^\/command\/([^/]+)$/);
     if (req.method === "GET" && command) {
-      const r = state.command({ method: "GET", id: decodeURIComponent(command[1]) });
+      const r = state.command({ method: "GET", id: decodeURIComponent(command[1]), version: commandVersionOf(req) });
+      if (r.drop) return req.socket.destroy();
       return sendJson(res, r.status, r.body);
     }
     if (req.method === "POST" && url.pathname === "/compile") {
