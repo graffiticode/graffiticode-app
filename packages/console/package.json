@@ -55,7 +55,7 @@
     "@graffiticode/l0002": "^0.1.0",
     "@graffiticode/l0011": "^0.0.6",
     "@graffiticode/l0012": "^0.1.1",
-    "@graffiticode/l0175": "^0.3.0",
+    "@graffiticode/l0175": "^0.4.0",
     "@graffiticode/lang-graffiticode": "^0.1.0",
     "@graffiticode/lezer-graffiticode": "^0.1.1",
     "@graffiticode/parser": "^1.11.2",
