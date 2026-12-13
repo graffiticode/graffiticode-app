@@ -133,12 +133,11 @@ async function catalogInvariants() {
   } else skip('search:"learnosity" still finds them', "L0176");
 
   // A named brand outranks the item-type word beside it (console `brands`, 2026-09-16).
-  // FigJam is a brand both FigJam languages carry (L0186 places by coordinates, L0187 lays
-  // out automatically), so either may rank first; "retro" alone would not pick them over
-  // nothing. L0182 carried a brand until 2026-09-22 (87cfc14: generic surveys, no brand), and
+  // FigJam is a brand L0187 carries (L0186 carried it too until it was deprecated,
+  // 2026-12-12); "retro" alone would not pick it over nothing. L0182 carried a brand until 2026-09-22 (87cfc14: generic surveys, no brand), and
   // its brand searches were removed from this eval with it.
   const brandSearches: Array<[string, string[]]> = [
-    ["figjam retro board", ["L0186", "L0187"]],
+    ["figjam retro board", ["L0187"]],
     ["learnosity multiple choice", ["L0176", "L0177", "L0178"]],
   ];
   for (const [term, want] of brandSearches) {
@@ -312,7 +311,8 @@ const CASES: Case[] = [
   // enforces this server-side (and refuses a brand request for a different kind of artifact,
   // which this eval cannot see, because create_item is stubbed). These assert the agent gets
   // there on its own, from the catalog line naming the brand. "quiz" would pull L0180; FigJam
-  // names the board, and automatic layout names L0187 (L0186 is placement by coordinates).
+  // names the board, and FigJam is L0187 even when the request gives coordinates (L0186, which
+  // placed boards by coordinates, was deprecated 2026-12-12).
   {
     tag: "brand",
     prompt:
@@ -326,8 +326,8 @@ const CASES: Case[] = [
     prompt:
       "Make a FigJam board with a sticky note 'Plan' at x=100, y=200 and a sticky note 'Ship' " +
       "at x=400, y=200, joined by an arrow.",
-    expectReachable: "L0186",
-    why: "explicit coordinates are L0186",
+    expectReachable: "L0187",
+    why: "L0186 is deprecated; L0187 lays out a board even when positions are given",
   },
   // L0182 takes an existing survey and records a response; it doesn't author questionnaires.
   // Answering one is render_item then update_item on the survey's id, so these cases name a
