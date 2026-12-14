@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useMemo, useState, useEffect, useRef } from 'react'
 import { ITEM_RUN_EVENT } from './ItemConnection';
-import { viewConnectionId } from '@graffiticode-app/core/lib/connectable';
+import { reloadsPreview, viewConnectionId } from '@graffiticode-app/core/lib/connectable';
 import { canRetryWrite, describeWriteProblem } from '@graffiticode-app/core/lib/write-errors';
 import Link from 'next/link';
 import useSWR, { mutate as mutateKey } from "swr";
@@ -891,7 +891,7 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
     // connection before updateItem returned. The preview may already have
     // loaded that version's (not yet stored) result, so reload it.
     // No effects (status 'none') compiled the preview through it too.
-    if (contentChanged && (result?.lastWrite?.status === 'ok' || result?.lastWrite?.status === 'none') && result.lastWrite.taskId === result.taskId) {
+    if (contentChanged && reloadsPreview(result?.lastWrite, result?.taskId)) {
       window.dispatchEvent(new CustomEvent(ITEM_RUN_EVENT, { detail: { itemId } }));
     }
     const merge = (list) => {
@@ -1258,7 +1258,7 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
       if (result) {
         setItems(prev => prev.map(item => (item.id === itemId ? { ...item, ...result } : item)));
         mutate(prev => prev?.map(item => (item.id === itemId ? { ...item, ...result } : item)), { revalidate: false });
-        if ((result.lastWrite?.status === 'ok' || result.lastWrite?.status === 'none') && result.lastWrite.taskId === result.taskId) {
+        if (reloadsPreview(result.lastWrite, result.taskId)) {
           setWriteBanner(null);
           window.dispatchEvent(new CustomEvent(ITEM_RUN_EVENT, { detail: { itemId } }));
         } else if (result.lastWrite?.taskId) {

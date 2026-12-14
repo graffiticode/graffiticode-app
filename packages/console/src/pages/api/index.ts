@@ -240,9 +240,12 @@ const typeDefs = `
     connectionId: String
     # "ok", "failed", "skipped" or "none". failed: message says why. skipped:
     # the program saves to the item bank but there was no connection to write
-    # through (message "no-connection"). none: the program has no external
-    # effects (a preview): it compiled through the connection and nothing was
-    # written. A later write replaces any of these.
+    # through (message "no-connection"). none: no external write occurred,
+    # because the program has no external effects (a preview); its preview
+    # compiled through the connection and succeeded, and its result is viewed
+    # through that connection. none is not a failure: no message, reason,
+    # recovery or outcome, and not checkable. A later write replaces any of
+    # these.
     status: String!
     message: String
     at: String!
