@@ -11,8 +11,8 @@
 // GET /model, one stage at a time. The api's model route never calls the bridge
 // or Policy, and compiles `form: "model"`: diagnostics, without evaluating. It
 // fails closed: an unsupported, missing, malformed or unavailable model fails
-// the check, as does a blocking diagnostic. A model must be an object carrying
-// the digest and kind the answer reports; a malformed diagnostic makes the
+// the check, as does a blocking diagnostic. A model must have the kernel's
+// shape and be the answer's: its kind, digest and language (modelProblem); a malformed diagnostic makes the
 // whole answer malformed (task-api.ts), never an empty list.
 //
 // Every result carries `modelValidation: true`: code generation fails a
@@ -24,6 +24,7 @@
 // together.
 import { getApiModel, DataRequestError, type ModelInspection } from "../task-api.js";
 import { isBlocking } from "../compile-problems.js";
+import { normalizeLang } from "../connectable.js";
 
 export const CONNECTION_REQUIRED = "connection-required";
 
@@ -80,17 +81,30 @@ const fromDataRequestError = (taskId: string, e: DataRequestError) => {
 };
 
 // Why an available, diagnostic-free answer's model isn't a model, or null.
-// The api returns `{ ..., kind, digest, model }` with `model.digest` equal to
-// `digest` and `kind` "value" exactly when `model.kind` is (data.js
-// buildInspectModel).
+// The shape is the kernel's (l0000 crates/core/src/model.rs Model::from_json):
+// an object with a string `lang` and `digest`, `kind` exactly "value" or
+// "plan", a value model's `value` (null is a value) or a plan model's
+// `program`, and `intents`, when present, a list. It must also be the
+// answer's model: the api reports its kind, digest and language beside it
+// (data.js buildInspectModel), and the language is compared normalized
+// ("L0176" and "0176" are one language). The digest itself is not recomputed
+// here: that is the api's and the kernel's check.
+const MODEL_KINDS = ["value", "plan"] as const;
+const own = (object: object, key: string) => Object.prototype.hasOwnProperty.call(object, key);
 export function modelProblem(inspection: Pick<ModelInspection, "lang" | "kind" | "digest" | "model">): string | null {
   const model = inspection.model as Record<string, unknown> | null;
   if (!model || typeof model !== "object" || Array.isArray(model)) return "not an object";
-  if (typeof inspection.lang !== "string" || !inspection.lang) return "no language";
   if (inspection.kind !== "value" && inspection.kind !== "plan") return "no kind";
   if (typeof inspection.digest !== "string" || !inspection.digest) return "no digest";
-  if (model.digest !== inspection.digest) return "digest mismatch";
-  if ((model.kind === "value") !== (inspection.kind === "value")) return "kind mismatch";
+  if (typeof inspection.lang !== "string" || !inspection.lang) return "no language";
+  if (typeof model.kind !== "string" || !(MODEL_KINDS as readonly string[]).includes(model.kind)) return "unknown model kind";
+  if (model.kind !== inspection.kind) return "kind mismatch";
+  if (typeof model.digest !== "string" || model.digest !== inspection.digest) return "digest mismatch";
+  if (typeof model.lang !== "string" || !model.lang) return "model has no language";
+  if (normalizeLang(model.lang) !== normalizeLang(inspection.lang)) return "language mismatch";
+  if (model.kind === "value" && !own(model, "value")) return "value model without its value";
+  if (model.kind === "plan" && !own(model, "program")) return "plan model without its program";
+  if (own(model, "intents") && !Array.isArray(model.intents)) return "intents not a list";
   return null;
 }
 

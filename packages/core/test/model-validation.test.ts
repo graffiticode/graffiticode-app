@@ -2,7 +2,7 @@
 // every stage, and that it fails closed.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isConnectionRequiredRefusal, validateByModel, MODEL_VALIDATION_LIMITS } from "../src/lib/code-generation/model-validation.js";
+import { isConnectionRequiredRefusal, modelProblem, validateByModel, MODEL_VALIDATION_LIMITS } from "../src/lib/code-generation/model-validation.js";
 import { dataRequestErrorOf } from "../src/lib/task-api.js";
 import { repairable, repairStopFailure, verificationOrigin } from "../src/lib/code-generation/repair-gate.js";
 
@@ -12,7 +12,7 @@ const refused = (errors: unknown[] = [REFUSAL]) => ({ status: 200, body: { statu
 
 const TASK = "head+up";
 const inspection = (stage: number, over: Record<string, unknown> = {}) => ({
-  available: true, lang: "L0176", taskId: TASK, stage, stageCount: 2, kind: "value", revision: "r1", digest: `d${stage}`, model: { kind: "value", digest: `d${stage}`, value: stage }, errors: [], ...over,
+  available: true, lang: "L0176", taskId: TASK, stage, stageCount: 2, kind: "value", revision: "r1", digest: `d${stage}`, model: { lang: "0176", kind: "value", digest: `d${stage}`, value: stage }, errors: [], ...over,
 });
 const deps = (answer: (stage: number) => any) => {
   const asked: number[] = [];
@@ -84,19 +84,58 @@ test("a missing model fails", async () => {
   failsAsRequest(result, "model-missing");
 });
 
-// Review of #197 (1): an empty object or an array is not a model.
-test("a model without its structure or identity fails as malformed", async () => {
+// Review of #197 (rounds 1 and 2): a model has the kernel's shape
+// (Model::from_json) and is the answer's.
+const PLAN = { lang: "L0176", kind: "plan" as const, digest: "d1" };
+const VALUE = { lang: "L0176", kind: "value" as const, digest: "d1" };
+test("modelProblem accepts both kinds in the kernel's shape, a null value included", () => {
+  assert.equal(modelProblem({ ...PLAN, model: { lang: "0176", kind: "plan", digest: "d1", program: { root: 1 } } }), null);
+  assert.equal(modelProblem({ ...PLAN, model: { lang: "0176", kind: "plan", digest: "d1", program: {}, intents: [{ id: "save" }] } }), null);
+  assert.equal(modelProblem({ ...VALUE, model: { lang: "0176", kind: "value", digest: "d1", value: { items: [1] } } }), null);
+  // A value model whose value is null is a legitimate model.
+  assert.equal(modelProblem({ ...VALUE, model: { lang: "0176", kind: "value", digest: "d1", value: null } }), null);
+  // "L0176", "176" and "0176" are one language.
+  assert.equal(modelProblem({ ...VALUE, lang: "0176", model: { lang: "L176", kind: "value", digest: "d1", value: 0 } }), null);
+});
+
+test("modelProblem rejects malformed plans and values", () => {
+  const cases: Array<[string, any, string]> = [
+    // The reviewer's two cases: a reported plan whose model has no kind, or an unknown one.
+    ["a plan model with no kind", { ...PLAN, model: { digest: "d1" } }, "unknown model kind"],
+    ["a plan model of unknown kind", { ...PLAN, model: { digest: "d1", kind: "unknown" } }, "unknown model kind"],
+    ["a plan model without its program", { ...PLAN, model: { lang: "0176", kind: "plan", digest: "d1" } }, "plan model without its program"],
+    ["a plan model carrying a value instead", { ...PLAN, model: { lang: "0176", kind: "plan", digest: "d1", value: 1 } }, "plan model without its program"],
+    ["a value model without its value", { ...VALUE, model: { lang: "0176", kind: "value", digest: "d1" } }, "value model without its value"],
+    ["a value model carrying a program instead", { ...VALUE, model: { lang: "0176", kind: "value", digest: "d1", program: {} } }, "value model without its value"],
+    ["a value reported as a plan", { ...PLAN, model: { lang: "0176", kind: "value", digest: "d1", value: 1 } }, "kind mismatch"],
+    ["a plan reported as a value", { ...VALUE, model: { lang: "0176", kind: "plan", digest: "d1", program: {} } }, "kind mismatch"],
+    ["a kind in other case", { ...PLAN, model: { lang: "0176", kind: "Plan", digest: "d1", program: {} } }, "unknown model kind"],
+    ["another language", { ...PLAN, model: { lang: "0177", kind: "plan", digest: "d1", program: {} } }, "language mismatch"],
+    ["a model with no language", { ...PLAN, model: { kind: "plan", digest: "d1", program: {} } }, "model has no language"],
+    ["a model whose language isn't a string", { ...PLAN, model: { lang: 176, kind: "plan", digest: "d1", program: {} } }, "model has no language"],
+    ["another digest", { ...PLAN, model: { lang: "0176", kind: "plan", digest: "d2", program: {} } }, "digest mismatch"],
+    ["intents that aren't a list", { ...PLAN, model: { lang: "0176", kind: "plan", digest: "d1", program: {}, intents: {} } }, "intents not a list"],
+    ["an empty object", { ...PLAN, model: {} }, "unknown model kind"],
+    ["an array", { ...PLAN, model: [] }, "not an object"],
+    ["no reported kind", { ...PLAN, kind: null, model: { lang: "0176", kind: "plan", digest: "d1", program: {} } }, "no kind"],
+    ["no reported digest", { ...PLAN, digest: null, model: { lang: "0176", kind: "plan", digest: "d1", program: {} } }, "no digest"],
+    ["no reported language", { ...PLAN, lang: null, model: { lang: "0176", kind: "plan", digest: "d1", program: {} } }, "no language"],
+  ];
+  for (const [name, inspection, problem] of cases) assert.equal(modelProblem(inspection), problem, name);
+});
+
+test("a model without its structure or identity fails validation as malformed", async () => {
   const cases: Array<[string, Record<string, unknown>]> = [
     ["an empty object", { model: {} }],
     ["an array", { model: [] }],
-    ["an array of models", { model: [{ kind: "value", digest: "d1" }] }],
     ["a string", { model: "text" }],
     ["undefined", { model: undefined }],
-    ["a digest that isn't the answer's", { model: { kind: "value", digest: "other" } }],
-    ["a kind that isn't the answer's", { model: { kind: "plan", digest: "d1" } }],
-    ["no digest", { digest: null }],
-    ["no kind", { kind: null }],
-    ["no language", { lang: null }],
+    ["no kind", { model: { lang: "0176", digest: "d1", value: 1 } }],
+    ["an unknown kind", { model: { lang: "0176", kind: "unknown", digest: "d1", value: 1 } }],
+    ["no value", { model: { lang: "0176", kind: "value", digest: "d1" } }],
+    ["another language", { model: { lang: "0177", kind: "value", digest: "d1", value: 1 } }],
+    ["a digest that isn't the answer's", { model: { lang: "0176", kind: "value", digest: "other", value: 1 } }],
+    ["a kind that isn't the answer's", { model: { lang: "0176", kind: "plan", digest: "d1", program: {} } }],
   ];
   for (const [name, over] of cases) {
     const { result, asked } = await run(stage => inspection(stage, stage === 1 ? over : {}));
@@ -104,6 +143,9 @@ test("a model without its structure or identity fails as malformed", async () =>
     assert.equal(result.error.statusCode, 502, name);
     assert.deepEqual(asked, [0, 1], name);
   }
+  // A null value passes validation, and is recorded.
+  const { result } = await run(stage => inspection(stage, stage === 1 ? { model: { lang: "0176", kind: "value", digest: "d1", value: null } } : {}));
+  assert.equal(result.validation?.stages, 2);
 });
 
 test("a malformed answer fails: another task, another stage, or a stage count that changes", async () => {

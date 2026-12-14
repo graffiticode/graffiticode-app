@@ -100,7 +100,7 @@ const modelBy = (diagnostics: Record<string, unknown[]>) => h.setModel(({ id, st
     body: { status: "success", data: {
       available: true, lang: "L0176", taskId: id, stage, stageCount: id.split("+").length,
       kind: blocks ? null : "plan", revision: "rev-1", digest: blocks ? null : digest,
-      model: blocks ? null : { lang: "0176", kind: "plan", digest }, errors,
+      model: blocks ? null : { lang: "0176", kind: "plan", digest, program: { root: "save" } }, errors,
     } },
   };
 });

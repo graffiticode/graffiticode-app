@@ -77,7 +77,7 @@ test("no answer, a lost body, or an unreadable 200 throws as unavailable", async
 // Review of #197 (1): a malformed diagnostic or model makes the answer
 // malformed; it is never dropped, coerced, or read as no diagnostics.
 test("a malformed diagnostic, model or identity field throws model-malformed, never an empty list", async () => {
-  const good = { available: true, lang: "L0176", taskId: "t", stage: 0, stageCount: 1, kind: "plan", revision: "r1", digest: "d1", model: { kind: "plan", digest: "d1" }, errors: [] };
+  const good = { available: true, lang: "L0176", taskId: "t", stage: 0, stageCount: 1, kind: "plan", revision: "r1", digest: "d1", model: { lang: "0176", kind: "plan", digest: "d1", program: {} }, errors: [] };
   const bad: Array<Record<string, unknown>> = [
     { errors: null },
     { errors: "unknown word" },

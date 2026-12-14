@@ -113,7 +113,7 @@ const modelOf = (over: Record<string, unknown> = {}) => ({ id, stage }: { id: st
   status: 200,
   body: { status: "success", data: {
     available: true, lang: "L0176", taskId: id, stage, stageCount: id.split("+").length, kind: "plan", revision: "rev-1", digest: `digest-${stage}`,
-    model: { lang: "0176", kind: "plan", digest: `digest-${stage}` }, errors: [], ...over,
+    model: { lang: "0176", kind: "plan", digest: `digest-${stage}`, program: { root: "save" } }, errors: [], ...over,
   } },
 });
 const modelReads = () => h.calls.filter(c => c.method === "GET" && c.path.startsWith("/model"));
@@ -190,7 +190,11 @@ test("4. a save whose model keeps a blocking diagnostic through repair: the gene
 const MALFORMED: Array<[string, Record<string, unknown>]> = [
   ["an empty object for a model", { model: {} }],
   ["an array for a model", { model: [] }],
-  ["a model whose digest isn't the answer's", { model: { lang: "0176", kind: "plan", digest: "another" } }],
+  ["a model whose digest isn't the answer's", { model: { lang: "0176", kind: "plan", digest: "another", program: {} } }],
+  ["a plan model with no kind", { model: { digest: "digest-0" } }],
+  ["a plan model of unknown kind", { model: { digest: "digest-0", kind: "unknown" } }],
+  ["a plan model without its program", { model: { lang: "0176", kind: "plan", digest: "digest-0" } }],
+  ["a model of another language", { model: { lang: "0177", kind: "plan", digest: "digest-0", program: {} } }],
   ["diagnostics that aren't a list", { errors: { message: "mcq needs options" } }],
   ["a null diagnostic", { errors: [null] }],
   ["a diagnostic with no message", { errors: [{ from: 85, to: 88 }] }],
@@ -212,3 +216,15 @@ for (const [name, over] of MALFORMED) {
     assert.equal(compiles().length, 0);
   });
 }
+
+// Review of #197 (round 2): a value model whose value is null is a model.
+test("6. a save whose model is a value model with a null value: ready, recorded as model validation", async () => {
+  h.setLlm(() => fenced(SAVE));
+  h.setData(() => CONNECTION_REQUIRED);
+  h.setModel(modelOf({ kind: "value", digest: "digest-0", model: { lang: "0176", kind: "value", digest: "digest-0", value: null } }));
+  h.setCommand(V2_API);
+  const { itemId } = await generateL0176();
+  const item = await doc(`users/alice/items/${itemId}`);
+  assert.equal(item.generationStatus, "ready");
+  assert.equal(item.generationValidation?.kind, "model");
+});
