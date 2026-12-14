@@ -73,3 +73,37 @@ test("no answer, a lost body, or an unreadable 200 throws as unavailable", async
     await assert.rejects(getApiModel({ authToken: TOKEN, id: "t" }), (e: any) => e instanceof DataRequestError && e.extensions.category === "unavailable");
   }
 });
+
+// Review of #197 (1): a malformed diagnostic or model makes the answer
+// malformed; it is never dropped, coerced, or read as no diagnostics.
+test("a malformed diagnostic, model or identity field throws model-malformed, never an empty list", async () => {
+  const good = { available: true, lang: "L0176", taskId: "t", stage: 0, stageCount: 1, kind: "plan", revision: "r1", digest: "d1", model: { lang: "0176", kind: "plan", digest: "d1", program: {} }, errors: [] };
+  const bad: Array<Record<string, unknown>> = [
+    { errors: null },
+    { errors: "unknown word" },
+    { errors: { message: "unknown word" } },
+    { errors: [null] },
+    { errors: ["unknown word"] },
+    { errors: [{ from: 3, to: 7 }] },
+    { errors: [{ message: 7 }] },
+    { errors: [{ message: "x", severity: 2 }] },
+    { errors: [BLOCKING, [BLOCKING]] },
+    { model: [] },
+    { model: "text" },
+    { model: undefined },
+    { kind: "graph" },
+    { taskId: 7 },
+    { taskId: "" },
+    { lang: 176 },
+    { digest: 1 },
+    { revision: undefined },
+  ];
+  for (const over of bad) {
+    withFetch(async () => json(200, { status: "success", data: { ...good, ...over } }));
+    await assert.rejects(getApiModel({ authToken: TOKEN, id: "t" }), (e: any) => e instanceof DataRequestError
+      && e.status === 502 && e.extensions.reason === "model-malformed" && e.extensions.category === "unavailable", JSON.stringify(over));
+  }
+  // The same answer, well formed, is read as it came.
+  withFetch(async () => json(200, { status: "success", data: good }));
+  assert.deepEqual(await getApiModel({ authToken: TOKEN, id: "t" }), good);
+});

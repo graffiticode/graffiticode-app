@@ -14,7 +14,8 @@ import { db } from "../db.js";
 import * as fs from "fs";
 import * as path from "path";
 import { postApiCompile, getLanguageAsset, getLanguageLexicon, isLangOverridden, languageOfflineMessage, isLanguageOfflineError } from "./api.js";
-import { postTask, getDataForVerification, parseCode } from "./task-api.js";
+import { postTask, getDataForVerification, getApiModel, parseCode } from "./task-api.js";
+import { isConnectionRequiredRefusal, validateByModel } from "./code-generation/model-validation.js";
 import admin from "firebase-admin";
 import { coreConfig } from "../config.js";
 import { ragLog, generateRequestId } from "./logger.js";
@@ -74,6 +75,7 @@ import { recordSpend, assertFreePlanPromptLength } from "./free-plan-quota.js";
 import { estimateUsdCost } from "./model-pricing.js";
 import { recordTokenUsage, Stage } from "./token-usage-service.js";
 import { repairable, repairStopFailure, unansweredOf, verificationOrigin } from "./code-generation/repair-gate.js";
+import { hasBlocking } from "./compile-problems.js";
 
 // Sentinel itemId injected during code-generation verification. Side-effecting
 // dialects MUST treat a compile whose itemId (e.g. L0158's `lrn-id`) equals this
@@ -924,6 +926,14 @@ async function verifyCode(code, authToken, lang, rid = null, isPublic = false) {
         origin: "request",
       };
     }
+    // A chain that writes through a connection is refused this read, and runs
+    // nothing (the api's command bridge). For that structured refusal only,
+    // each stage is checked by its model instead: recorded as model
+    // validation, never as an execution (model-validation.ts).
+    if (isConnectionRequiredRefusal(answered)) {
+      if (rid) ragLog(rid, "verification.model", { reason: "connection-required", latency: Date.now() - startTime });
+      return await validateByModel({ authToken, taskId: id }, { getApiModel, log: (event, fields) => { if (rid) ragLog(rid, event, fields); } });
+    }
     const compileResponse = answered.status === 200 && answered.body && typeof answered.body === "object" ? answered.body.data : null;
     if (!compileResponse || typeof compileResponse !== "object") {
       const error = answered.body?.error && typeof answered.body.error === "object" ? answered.body.error : {};
@@ -952,10 +962,8 @@ async function verifyCode(code, authToken, lang, rid = null, isPublic = false) {
     // Check for specific error patterns in the response data
     if (/*compileResponse.status === "success" &&*/ compileResponse.data) {
       // Sometimes errors are embedded in the data object
-      if (
-        compileResponse.data.errors &&
-        compileResponse.data.errors.length > 0
-      ) {
+      // Only blocking ones: warnings and notes don't fail the check.
+      if (hasBlocking(compileResponse.data.errors)) {
         compileResponse.status = "error";
         compileResponse.errors = {
           message: "Compilation succeeded but found errors in code",
@@ -1015,8 +1023,10 @@ function verificationSucceeded(vr: any): boolean {
   if (unansweredOf(vr)) return false;
   if (vr.error) return false;
   if (vr.status === "error") return false;
+  // Only a blocking diagnostic fails it: a warning or a note doesn't, on
+  // either path (/data's or the model's).
   const e = vr.errors;
-  if (Array.isArray(e)) return e.length === 0;
+  if (Array.isArray(e)) return !hasBlocking(e);
   return !e;
 }
 
@@ -2477,6 +2487,22 @@ export async function generateCode({
     // program's ends the generation with that failure, structured: its code,
     // whether trying again can help, its message and recovery. The job records
     // it (generation-jobs.ts), and the item reports it as generationFailure.
+    // A program whose last check still has a blocking error after repair,
+    // whichever way it was checked (/data, or its model when the api won't
+    // run it without a connection), fails here: the item is never ready with
+    // errors, and no connection write is queued for it (generation-jobs.ts
+    // queues one only for a completed job). Warnings and notes never block.
+    if (!repairStopped && verificationResult && !verificationSucceeded(verificationResult)) {
+      repairStopped = repairStopFailure(verificationResult, verificationOrigin(verificationResult));
+      if (requestId) {
+        ragLog(requestId, "verification.unresolved", {
+          path: verificationResult.modelValidation === true ? "model" : "data",
+          reason: repairStopped.code,
+          attempts: fixAttempts,
+        });
+      }
+    }
+
     if (repairStopped) {
       return {
         errors: [{ message: repairStopped.message, code: repairStopped.code, from: -1, to: -1 }],

@@ -100,6 +100,9 @@ type BackendState = {
   // Runs before each GET /task is answered (setTaskGetGate). A response it
   // returns is sent instead of the task, as is (a raw body).
   taskGetGate?: TaskGetGate | null;
+  // A language's static assets served from this directory instead of its
+  // package or fixture (setStaticDir), for one test file.
+  staticDirs: Map<string, string>;
 };
 
 const commandVersionOf = (req: http.IncomingMessage) => {
@@ -179,7 +182,7 @@ function fakeBackend(calls: Calls, state: BackendState) {
     if (req.method === "GET" && asset) {
       // A language asset the test made unavailable (setAssetDown): a 503.
       if (state.assetsDown.has(`L${asset[1]}/${asset[2]}`)) { res.writeHead(503); return res.end("unavailable"); }
-      const file = path.join(STATIC(asset[1]), asset[2]);
+      const file = path.join(state.staticDirs.get(asset[1]) ?? STATIC(asset[1]), asset[2]);
       if (!existsSync(file)) { res.writeHead(404); return res.end("not found"); }
       res.writeHead(200);
       return res.end(readFileSync(file));
@@ -292,6 +295,10 @@ export type Harness = {
   setModel(fn: ModelResponder): void;
   // Makes a language asset (e.g. "L0175/lexicon.json") answer 503, or serve again.
   setAssetDown(asset: string, down: boolean): void;
+  // Serves a language's static assets (lexicon.json, template.gc, …) from
+  // `dir`, e.g. a fixture for a language whose package the console doesn't
+  // install. Kept across resets: it describes the language, not a test.
+  setStaticDir(lang: string, dir: string): void;
   // Makes the auth service's /oauth/verify answer 503, or answer again.
   setAuthVerifyDown(down: boolean): void;
   setCompile(fn: CompileResponder): void;
@@ -358,6 +365,7 @@ export async function start(): Promise<Harness> {
     data: defaultData,
     model: defaultModel,
     assetsDown: new Set<string>(),
+    staticDirs: new Map<string, string>(),
     authVerifyDown: false,
     actAs: defaultActAs,
     compile: defaultCompile,
@@ -504,6 +512,7 @@ export async function start(): Promise<Harness> {
     setModel(fn) { state.model = fn; },
     setAuthVerifyDown(down) { state.authVerifyDown = down; },
     setAssetDown(asset, down) { if (down) state.assetsDown.add(asset); else state.assetsDown.delete(asset); },
+    setStaticDir(lang, dir) { state.staticDirs.set(lang, dir); },
     setCompile(fn) { state.compile = fn; },
     setCommand(fn) { state.command = fn; },
     setActAs(fn) { state.actAs = fn; },

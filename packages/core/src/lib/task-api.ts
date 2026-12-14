@@ -307,26 +307,54 @@ export type ModelInspection = {
   errors: unknown[];
 };
 
+// A diagnostic as the api reports one: an object with a string message, and a
+// severity, when it has one, that is a string. Anything else in `errors` makes
+// the whole answer malformed: it is never dropped or read as no diagnostics.
+export const isDiagnostic = (d: unknown): boolean =>
+  Boolean(d) && typeof d === "object" && !Array.isArray(d)
+  && typeof (d as { message?: unknown }).message === "string"
+  && ((d as { severity?: unknown }).severity === undefined || typeof (d as { severity?: unknown }).severity === "string");
+
+const stringOrNull = (v: unknown) => v === null || typeof v === "string";
+
+// GET /model's answer, read strictly: every field the api sends, with its
+// type. A missing or mistyped field, an unknown kind, a model that isn't an
+// object (or null), or a diagnostic that isn't one makes it malformed (null),
+// never a coerced default.
 const modelInspectionOf = (data: any): ModelInspection | null => {
-  if (!data || typeof data !== "object" || typeof data.available !== "boolean") return null;
+  if (!data || typeof data !== "object" || Array.isArray(data) || typeof data.available !== "boolean") return null;
   if (!Number.isInteger(data.stage) || !Number.isInteger(data.stageCount)) return null;
+  if (typeof data.taskId !== "string" || !data.taskId) return null;
+  if (data.reason !== undefined && typeof data.reason !== "string") return null;
+  if (!stringOrNull(data.lang) || !stringOrNull(data.revision) || !stringOrNull(data.digest)) return null;
+  if (data.kind !== null && data.kind !== "value" && data.kind !== "plan") return null;
+  if (data.model !== null && (typeof data.model !== "object" || Array.isArray(data.model))) return null;
+  if (!Array.isArray(data.errors) || !data.errors.every(isDiagnostic)) return null;
   return {
     available: data.available,
     ...(typeof data.reason === "string" ? { reason: data.reason } : {}),
-    lang: typeof data.lang === "string" ? data.lang : null,
-    taskId: String(data.taskId ?? ""),
+    lang: data.lang,
+    taskId: data.taskId,
     stage: data.stage,
     stageCount: data.stageCount,
-    kind: data.kind === "value" || data.kind === "plan" ? data.kind : null,
-    revision: typeof data.revision === "string" ? data.revision : null,
-    digest: typeof data.digest === "string" ? data.digest : null,
-    model: data.model ?? null,
-    errors: Array.isArray(data.errors) ? data.errors.filter((e: unknown) => e != null) : [],
+    kind: data.kind,
+    revision: data.revision,
+    digest: data.digest,
+    model: data.model,
+    errors: data.errors,
   };
 };
 
-// The token travels in a header, never the URL. Logs carry fixed markers, the
-// status and a network error code only (as getDataForVerification's do).
+// A 200 whose inspection isn't one: the api's answer, not the program's, and
+// not a lost one either.
+const malformedModelAnswer = () => new DataRequestError({
+  message: "The data service's model answer was malformed.",
+  status: 502,
+  reason: "model-malformed",
+  category: "unavailable",
+  recovery: DATA_RETRY,
+});
+
 export async function getApiModel({ authToken, id, stage = 0 }: { authToken: string; id: string; stage?: number }): Promise<ModelInspection> {
   let res: Response;
   try {
@@ -347,8 +375,8 @@ export async function getApiModel({ authToken, id, stage = 0 }: { authToken: str
   if (res.status === 200 && body?.status === "success") {
     const inspection = modelInspectionOf(body.data);
     if (inspection) return inspection;
-    console.log("getApiModel()", "unreadable answer", res.status);
-    throw dataRequestErrorOf({ status: res.status, body: null, bodyLost: true });
+    console.log("getApiModel()", "malformed answer", res.status);
+    throw malformedModelAnswer();
   }
   throw dataRequestErrorOf({ status: res.status, body });
 }
