@@ -901,7 +901,23 @@ components:
       properties:
         task_id: { type: string }
         connection_id: { type: [string, "null"] }
-        status: { type: string, enum: [ok, failed, skipped] }
+        status:
+          type: string
+          enum: [ok, failed, skipped, none]
+          description: >-
+            The outcome of writing this version through the connection.
+            `ok`: the write completed. `failed`: the attempt didn't succeed;
+            `message` says why. A failed attempt may still have written part
+            or all of the version (a partial or uncertain save): `outcome`,
+            `reason`, `recovery` and `checkable` say whether it needs
+            inspecting.
+            `skipped`: the program saves, but there was no connection to write
+            through. `none`: no external write occurred, because the program has
+            no external effects (a preview, with no save); its preview compiled
+            through the connection and succeeded, and its result can be viewed
+            through that connection. `none` is not a failure: `message`,
+            `reason`, `recovery` and `outcome` are null and it is not
+            checkable. A later write replaces any of these.
         message: { type: [string, "null"] }
         at: { type: string, format: date-time }
         confirmed: { type: [boolean, "null"] }

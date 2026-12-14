@@ -204,3 +204,48 @@ test("a failed command, whatever its failure's recovery, is never offered a same
     assert.equal(canRetryWrite(problem, write, write.connectionId), false, `${action}: no Retry through the same connection`);
   }
 });
+
+// Public contract (owner decision 2026-12-14, graffiticode-app#198): `none`
+// means no external write occurred, while the preview compiled through the
+// connection and succeeded. GraphQL and OpenAPI say the same, it conforms to
+// the documented schema, which documents it, and it is not a failure.
+test("no effects: status none, the same through GraphQL and OpenAPI, documented and not a failure", async () => {
+  h.setCommand(notACommand);
+  h.setCompile(() => ({ status: 200, body: { status: "success", data: { items: [] } } }));
+  const item = await createItem(h, alice, { lang: "0176" });
+  const write = await bothSay(item.id);
+  assert.deepEqual(
+    { status: write.status, message: write.message, checkable: write.checkable, reason: write.reason, recovery: write.recovery, outcome: write.outcome },
+    { status: "none", message: null, checkable: false, reason: null, recovery: null, outcome: null },
+  );
+  const o = await openapiWrite(item.id);
+  assert.equal(o.status, "none");
+  assert.equal(o.connection_id, "conn-1");
+  // The preview compiled through the connection: one compile, with the write's key.
+  const compiled = h.calls.filter(c => c.method === "POST" && c.path === "/compile");
+  assert.equal(compiled.length, 1);
+  assert.equal((compiled[0].body as any).connectionId, "conn-1");
+  // No banner, no retry: nothing failed.
+  const { describeWriteProblem } = await import("@graffiticode-app/core/lib/write-errors");
+  assert.equal(describeWriteProblem((await stored(item.id)).lastWrite, "Graffiticode"), null);
+  // The documented contract names it, and says what it means.
+  assert.equal(spec.components.schemas.Item.properties.last_write.$ref, "#/components/schemas/LastWrite");
+  const statusSchema = spec.components.schemas.LastWrite.properties.status;
+  assert.ok(statusSchema.enum.includes("none"));
+  assert.match(statusSchema.description, /`none`: no external write occurred/);
+  assert.match(statusSchema.description, /preview compiled\s+through the connection and succeeded/);
+  // Review of #198 (round 2): failed is an unsuccessful attempt, which may
+  // have written part or all of the version; it never implies no write.
+  assert.match(statusSchema.description, /`failed`: the attempt didn't succeed/);
+  assert.match(statusSchema.description, /may still have written part\s+or all/);
+  assert.match(statusSchema.description, /needs inspecting/);
+  assert.doesNotMatch(statusSchema.description, /`failed`: it wasn't/);
+});
+
+test("a no-effects preview that failed to compile is failed, never none", async () => {
+  h.setCommand(notACommand);
+  h.setCompile(() => ({ status: 200, body: { status: "success", data: { errors: [{ message: "Error: compile failed", from: -1, to: -1 }] } } }));
+  const item = await createItem(h, alice, { lang: "0176" });
+  const write = await bothSay(item.id);
+  assert.equal(write.status, "failed");
+});

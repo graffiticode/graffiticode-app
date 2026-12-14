@@ -18,7 +18,10 @@ export type LastWrite = {
   connectionId: string | null;
   // skipped: the program saves to the item bank, but there was no current
   // connection to write through (message "no-connection").
-  status: "ok" | "failed" | "skipped";
+  // none: the api said the program has no external effects (`no-effects`: a
+  // preview, with no save); it was compiled through the connection for its
+  // preview and nothing was written. Not a successful write.
+  status: "ok" | "failed" | "skipped" | "none";
   message?: string;
   at: number;
   // The idempotency key this attempt used (capability W5): reconciliation
@@ -121,14 +124,17 @@ export async function performWrite({ auth, itemId, taskId, connectionId, idempot
   connectionId: string;
   idempotencyKey: string;
 }): Promise<LastWrite> {
-  const { message, reason, recovery, outcome } = await sendWriteOutcome({ token: auth.token, taskId, connectionId, idempotencyKey });
-  return recordLastWrite({ auth, itemId, taskId, connectionId, message, idempotencyKey, reason, recovery, outcome });
+  const { message, reason, recovery, outcome, effects } = await sendWriteOutcome({ token: auth.token, taskId, connectionId, idempotencyKey });
+  return recordLastWrite({ auth, itemId, taskId, connectionId, message, idempotencyKey, reason, recovery, outcome, ...(effects === "none" ? { status: "none" as const } : {}) });
 }
 
 // Refusals of POST /command that mean "this isn't a command": a chain with no
 // write (a preview), a language whose saves aren't commands, or an api without
 // a legacy handler for a key the legacy path holds. Each is compiled through
-// the connection instead, as before C6.
+// the connection instead, as before C6. Only `no-effects` says nothing is
+// written: that compile produces the preview, and a success is reported as
+// no effects (`effects: "none"`), never as a write. The others may still
+// write through the compile, and report its outcome as before.
 const NOT_A_COMMAND = new Set(["no-effects", "commands-not-enabled", "legacy-protocol"]);
 
 // How long a save waits for a command another request is running (a duplicate
@@ -192,7 +198,9 @@ export async function sendWrite(args: {
 // transport failure reports neither.
 // `outcome` is the command's recorded outcome when the api reported one: a
 // command's answer, or a bridged compile's `command.outcome`.
-export type WriteOutcome = { message: string | null; outcome?: CommandOutcome } & PublicFailure;
+// `effects: "none"`: the api said the program writes nothing (`no-effects`)
+// and its preview compile succeeded; `message` is null, and nothing was written.
+export type WriteOutcome = { message: string | null; outcome?: CommandOutcome; effects?: "none" } & PublicFailure;
 export async function sendWriteOutcome({ token, taskId, connectionId, idempotencyKey }: {
   token: string;
   taskId: string;
@@ -208,7 +216,8 @@ export async function sendWriteOutcome({ token, taskId, connectionId, idempotenc
     const reason = resp?.error?.reason;
     const legacy = resp?.status === "success" && resp.data?.protocol === "legacy";
     if (legacy || NOT_A_COMMAND.has(reason)) {
-      return await sendCompile({ token, taskId, connectionId, idempotencyKey });
+      const compiled = await sendCompile({ token, taskId, connectionId, idempotencyKey });
+      return !legacy && reason === "no-effects" && compiled.message === null ? { ...compiled, effects: "none" } : compiled;
     }
     if (resp?.status !== "success") {
       const message = reason ? `Error: permission denied (${reason})` : errorMessages([resp?.error ?? "command failed"]);
@@ -259,13 +268,13 @@ async function sendCompile({ token, taskId, connectionId, idempotencyKey }: {
 }
 
 // A failed write keeps its reason and recovery when the api reported them in
-// their shape (checked again here: nothing else is stored). A success or a
-// skip has neither.
+// their shape (checked again here: nothing else is stored). A success, a skip
+// or no effects has neither.
 export function buildLastWrite({ taskId, connectionId, message, status, idempotencyKey, reason, recovery, outcome, at = Date.now() }: {
   taskId: string;
   connectionId: string | null;
   message: string | null;
-  status?: "skipped";
+  status?: "skipped" | "none";
   idempotencyKey?: string | null;
   reason?: string;
   recovery?: Recovery;
@@ -289,7 +298,8 @@ export function buildLastWrite({ taskId, connectionId, message, status, idempote
   };
 }
 
-// What the item's lastWrite becomes after `next`. A failure never replaces a
+// What the item's lastWrite becomes after `next`. (No effects is not "ok": it
+// replaces a failure or a skip as any later outcome does.) A failure never replaces a
 // success for the same version through the same connection: the write
 // happened, and a duplicate that raced it (reported "uncertain" by the broker)
 // says nothing new. Nor does a skip replace a success for the same version.
@@ -309,7 +319,7 @@ export async function recordLastWrite({ auth, itemId, taskId, connectionId, mess
   taskId: string;
   connectionId: string | null;
   message: string | null;
-  status?: "skipped";
+  status?: "skipped" | "none";
   idempotencyKey?: string;
   reason?: string;
   recovery?: Recovery;

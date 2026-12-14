@@ -184,6 +184,30 @@ test("outbox, flag on: the connection write is version 2, read to completion wit
   assert.equal((await doc(`users/alice/items/${itemId}`)).lastWrite.status, "ok");
 });
 
+test("outbox, flag on: a 409 no-effects compiles the preview through the connection; the effect is done and records no effects, not a write", async () => {
+  nonblocking(true);
+  h.setCommand(({ method }) => (method === "POST" ? refused(409, "no-effects") : answer("completed")));
+  const { itemId, effectId } = await connectableItem();
+  const effect = await doc(`effects/${effectId}`);
+  assert.equal(posts().length, 1);
+  assert.equal(versionOf(posts()[0]), "2");
+  assert.equal(reads().length, 0);
+  assert.equal(compiles().length, 1);
+  assert.equal(compiles()[0].body.idempotencyKey, effect.payload.idempotencyKey);
+  assert.equal(effect.state, "done");
+  const lastWrite = (await doc(`users/alice/items/${itemId}`)).lastWrite;
+  assert.equal(lastWrite.status, "none");
+  assert.equal(lastWrite.message, undefined);
+});
+
+test("outbox, flag on: a 409 commands-not-enabled still falls back to a compile that may write: ok", async () => {
+  nonblocking(true);
+  h.setCommand(({ method }) => (method === "POST" ? refused(409, "commands-not-enabled") : answer("completed")));
+  const { itemId } = await connectableItem();
+  assert.equal(compiles().length, 1);
+  assert.equal((await doc(`users/alice/items/${itemId}`)).lastWrite.status, "ok");
+});
+
 test("outbox, flag on: 400 command-version-unsupported falls back once with the same token and key", async () => {
   nonblocking(true);
   h.setCommand(v1OnlyApi);

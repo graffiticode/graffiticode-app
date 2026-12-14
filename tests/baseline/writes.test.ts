@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { start, userToken, type Harness } from "./harness";
 import { createItem, errorOf, getItem, ok } from "./helpers";
+import { leftStoredResult, reloadsPreview, viewConnectionId } from "@graffiticode-app/core/lib/connectable";
 
 let h: Harness;
 before(async () => { h = await start(); });
@@ -252,8 +253,61 @@ test("a chain the api says isn't a command compiles through the connection with 
     const item = await createItem(h, alice, { lang: "0176" });
     assert.equal(commands().length, 1);
     assert.deepEqual(compiles(), [{ id: item.taskId, data: {}, connectionId: "conn-1", idempotencyKey: saveKey(item.id, item.taskId) }]);
-    assert.equal(item.lastWrite.status, "ok");
+    // no-effects: the program writes nothing, and says so (status none, not a
+    // write); commands-not-enabled: the compile may write, and is a write.
+    assert.equal(item.lastWrite.status, reason === "no-effects" ? "none" : "ok", reason);
+    assert.equal(item.lastWrite.message, null, reason);
   }
+});
+
+test("no effects is recorded only for a preview compile that succeeded: a failed one is a failure", async () => {
+  h.setCommand(() => refusedWith(409, "no-effects"));
+  h.setCompile(() => ({ status: 200, body: { status: "success", data: { errors: [{ message: "Error: compile failed", from: -1, to: -1 }] } } }));
+  const item = await createItem(h, alice, { lang: "0176" });
+  assert.equal(compiles().length, 1);
+  assert.equal(item.lastWrite.status, "failed");
+});
+
+// The item as the gallery reads it (its connectionId is resolved, not stored).
+const galleryItem = async (id: string) =>
+  ok(await h.gql(`query($id:String!){ item(id:$id){ id taskId connectionId lastWrite { taskId connectionId status } } }`, { id }, alice)).item;
+
+// Review of #198 (2): no effects compiled the preview through the
+// connection and stored its result, so the gallery views the version through
+// that connection, as it does a save; a failed write still previews normally.
+test("no effects: the version is viewed through its connection, reading the stored preview result", async () => {
+  h.setCommand(() => refusedWith(409, "no-effects"));
+  const item = await createItem(h, alice, { lang: "0176" });
+  const stored = await galleryItem(item.id);
+  assert.equal(stored.connectionId, "conn-1");
+  assert.equal(stored.lastWrite.status, "none");
+  assert.equal(viewConnectionId(stored, item.taskId), "conn-1");
+  // Not for another version, another connection, or a failed preview compile.
+  assert.equal(viewConnectionId(stored, "another-version"), null);
+  assert.equal(viewConnectionId({ ...stored, connectionId: "conn-2" }, item.taskId), null);
+  assert.equal(viewConnectionId({ ...stored, lastWrite: { ...stored.lastWrite, status: "failed" } }, item.taskId), null);
+});
+
+test("a successful retry with no effects reloads the preview and views it through the connection", async () => {
+  h.setCommand(() => refusedWith(409, "no-effects"));
+  h.setCompile(uncertain);
+  const item = await createItem(h, alice, { lang: "0176" });
+  assert.equal(item.lastWrite.status, "failed");
+  assert.equal(reloadsPreview(item.lastWrite, item.taskId), false);
+  h.setCompile(() => ({ status: 200, body: { status: "success", data: {} } }));
+  const retried = ok(await h.gql(`mutation($id:String!){ retryItemWrite(id:$id){ id taskId lastWrite { taskId connectionId status } } }`, { id: item.id }, alice)).retryItemWrite;
+  assert.equal(retried.lastWrite.status, "none");
+  // What gallery.tsx and ItemConnection.tsx test on a retry's result.
+  assert.equal(leftStoredResult(retried.lastWrite), true);
+  assert.equal(reloadsPreview(retried.lastWrite, retried.taskId), true);
+  assert.equal(viewConnectionId(await galleryItem(item.id), item.taskId), "conn-1");
+});
+
+test("a key the legacy path holds that compiles cleanly is a write: ok, not no effects", async () => {
+  h.setCommand(() => ({ status: 200, body: { status: "success", data: { protocol: "legacy", invocationId: "inv-1", outcome: "completed", result: "available" }, error: null } }));
+  const item = await createItem(h, alice, { lang: "0176" });
+  assert.equal(compiles().length, 1);
+  assert.equal(item.lastWrite.status, "ok");
 });
 
 test("a key the legacy path holds compiles with that key, and reports the compile's outcome", async () => {

@@ -238,9 +238,18 @@ const typeDefs = `
   type ItemWrite {
     taskId: String!
     connectionId: String
-    # "ok", "failed" or "skipped". failed: message says why. skipped: the
-    # program saves to the item bank but there was no connection to write
-    # through (message "no-connection"). A later write replaces either.
+    # "ok", "failed", "skipped" or "none". ok: the write completed. failed:
+    # the attempt didn't succeed, and message says why; it may still have
+    # written part or all of the version (a partial or uncertain save), so
+    # outcome, reason, recovery and checkable say whether it needs
+    # inspecting. skipped:
+    # the program saves to the item bank but there was no connection to write
+    # through (message "no-connection"). none: no external write occurred,
+    # because the program has no external effects (a preview); its preview
+    # compiled through the connection and succeeded, and its result is viewed
+    # through that connection. none is not a failure: no message, reason,
+    # recovery or outcome, and not checkable. A later write replaces any of
+    # these.
     status: String!
     message: String
     at: String!

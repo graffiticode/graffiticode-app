@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { loadCurrentConnections, reconcileItemWrite, republishItem, retryItemWrite } from '../utils/swr/fetchers';
-import { backendForLang, normalizeLang } from '@graffiticode-app/core/lib/connectable';
+import { backendForLang, leftStoredResult, normalizeLang } from '@graffiticode-app/core/lib/connectable';
 import { getCredentialBackend } from '../lib/credential-backends';
 import { canRetryWrite, describeWriteProblem } from '@graffiticode-app/core/lib/write-errors';
 import { usePublicConfig } from '../lib/public-config';
@@ -60,8 +60,10 @@ export default function ItemConnection({ user, itemId, lang, taskId, connectionI
     }
   });
 
+  // A successful retry reloads the preview: a save ('ok'), or a preview-only
+  // program's compile through the connection ('none'), which stored its result.
   const retry = () => act(() => retryItemWrite({ user, id: itemId }), item => {
-    if (item?.lastWrite?.status === 'ok') {
+    if (leftStoredResult(item?.lastWrite)) {
       window.dispatchEvent(new CustomEvent(ITEM_RUN_EVENT, { detail: { itemId } }));
     }
   });
@@ -121,6 +123,10 @@ export default function ItemConnection({ user, itemId, lang, taskId, connectionI
       ) : connectionId && taskId && (
         write?.status === 'ok' ? (
           <div className="text-xs text-green-700 mt-1">Saved to {service}.{write.confirmed ? ' Confirmed in the item bank.' : ''}</div>
+        ) : write?.status === 'none' ? (
+          // The api said this version writes nothing (no save): its preview
+          // compiled through the connection, and nothing was saved.
+          <div className="text-xs text-gray-500 mt-1">This version doesn&apos;t save to {service}: nothing was written.</div>
         ) : (
           <div className="text-xs text-gray-500 mt-1">Not written through this connection yet. Recompile writes it as new draft items.</div>
         )

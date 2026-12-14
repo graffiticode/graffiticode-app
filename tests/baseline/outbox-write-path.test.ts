@@ -13,7 +13,8 @@
 //
 //   1. No save: the generation completes, and its outbox write is refused
 //      no-effects and falls back to a compile through the connection. No 202,
-//      no status read (probe 1's shape had it reached L0176).
+//      no status read (probe 1's shape had it reached L0176). The effect is
+//      done, and lastWrite records no effects ("none"), not a write.
 //   2. A save, verified by its model (model-validation.ts): /data refuses
 //      connection-required, GET /model reads each stage, and the generation is
 //      ready, recorded as model validation. Nothing reaches /command or a
@@ -104,9 +105,10 @@ test("1. no save: the outbox write is refused no-effects and falls back to a com
   assert.equal(compiles().length, 1);
   assert.equal(compiles()[0].body.connectionId, "conn-1");
   assert.equal(compiles()[0].body.idempotencyKey, effect.payload.idempotencyKey);
-  // Reported as a successful write, though no command ran.
+  // The effect is done, and recorded as no effects: the preview compiled
+  // through the connection and nothing was written (graffiticode-app#198).
   assert.equal(effect.state, "done");
-  assert.equal(item.lastWrite.status, "ok");
+  assert.equal(item.lastWrite.status, "none");
 });
 
 const modelOf = (over: Record<string, unknown> = {}) => ({ id, stage }: { id: string; stage: number }) => ({
