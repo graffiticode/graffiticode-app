@@ -906,7 +906,11 @@ components:
           enum: [ok, failed, skipped, none]
           description: >-
             The outcome of writing this version through the connection.
-            `ok`: it was written. `failed`: it wasn't; `message` says why.
+            `ok`: the write completed. `failed`: the attempt didn't succeed;
+            `message` says why. A failed attempt may still have written part
+            or all of the version (a partial or uncertain save): `outcome`,
+            `reason`, `recovery` and `checkable` say whether it needs
+            inspecting.
             `skipped`: the program saves, but there was no connection to write
             through. `none`: no external write occurred, because the program has
             no external effects (a preview, with no save); its preview compiled

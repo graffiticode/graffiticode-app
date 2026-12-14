@@ -234,6 +234,12 @@ test("no effects: status none, the same through GraphQL and OpenAPI, documented 
   assert.ok(statusSchema.enum.includes("none"));
   assert.match(statusSchema.description, /`none`: no external write occurred/);
   assert.match(statusSchema.description, /preview compiled\s+through the connection and succeeded/);
+  // Review of #198 (round 2): failed is an unsuccessful attempt, which may
+  // have written part or all of the version; it never implies no write.
+  assert.match(statusSchema.description, /`failed`: the attempt didn't succeed/);
+  assert.match(statusSchema.description, /may still have written part\s+or all/);
+  assert.match(statusSchema.description, /needs inspecting/);
+  assert.doesNotMatch(statusSchema.description, /`failed`: it wasn't/);
 });
 
 test("a no-effects preview that failed to compile is failed, never none", async () => {
