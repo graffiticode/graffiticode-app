@@ -33,12 +33,17 @@ export default function LanguageSelector({ domain, language, setLanguage }: Lang
   const [query, setQuery] = useState('')
   // The installation's catalog, newest first (lib/catalog).
   const { selectLanguages } = useCatalog();
-  const domainLanguages = selectLanguages(domain);
+  const offeredLanguages = selectLanguages(domain);
+  // Deprecated languages are still offered (the Tools page lists them, and
+  // choosing one there makes it the selected language here), but the picker
+  // doesn't list them. A selected deprecated language still shows as the value.
+  const domainLanguages = offeredLanguages.filter(l => l.status !== 'Deprecated');
   // Normalize the query to ensure it has the leading "L" if it's just numbers
   const normalizedQuery = query && /^\d+$/.test(query) ? `L${query}` : query;
-  // Check if query is a valid custom language format (e.g., "L0177" or just "0177")
+  // Check if query is a valid custom language format (e.g., "L0177" or just "0177").
+  // Checked against every offered language, so a deprecated one isn't offered as a custom one.
   const isCustomLanguage = normalizedQuery && /^L\d+$/i.test(normalizedQuery) &&
-    !domainLanguages.some(lang => lang.name.toLowerCase() === normalizedQuery.toLowerCase());
+    !offeredLanguages.some(lang => lang.name.toLowerCase() === normalizedQuery.toLowerCase());
 
   // For custom languages, we want to still show all domain languages in the dropdown
   // When no query is entered, show all domain languages
