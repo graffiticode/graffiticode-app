@@ -212,6 +212,7 @@ export async function generateCodeForRequest({
     });
 
     let src = null;
+    let validation: any = null;
     // Build-time state layers added by composition. The head's posted taskId
     // gets these task ids appended with `+` to form the saved chain.
     let upstreamLangs: string[] = [];
@@ -529,6 +530,9 @@ export async function generateCodeForRequest({
           fixAttempts?: number;
         };
         src = successResult.code;
+        // Model validation, when the head's program was checked by its model
+        // rather than run (model-validation.ts): kept for the item's record.
+        validation = (result as any).verification?.validation ?? null;
         model = successResult.model;
         provider = successResult.provider;
         tier = successResult.tier;
@@ -851,7 +855,7 @@ export async function generateCodeForRequest({
     // Safe because the API returns the AST verbatim. Verified 2026-09-05 by
     // posting a stored AST and re-fetching it, 7/7 byte-identical across L0010,
     // L0166, L0175, L0176, L0177, L0179 and L0180, at 282 to 103,424 chars.
-    return { src: resolvedSrc, taskCode: code, taskId, language: headLang, description, changeSummary, model, provider, tier, usage, fixAttempts, errors: null, upstreamLangs, rid };
+    return { src: resolvedSrc, taskCode: code, taskId, language: headLang, description, changeSummary, model, provider, tier, usage, fixAttempts, errors: null, upstreamLangs, rid, ...(validation ? { validation } : {}) };
   } catch (error) {
     console.error("generateCodeForRequest()", "ERROR", error);
     ragLog(rid, "request.error", { error: error.message });

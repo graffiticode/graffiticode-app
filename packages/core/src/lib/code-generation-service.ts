@@ -14,7 +14,8 @@ import { db } from "../db.js";
 import * as fs from "fs";
 import * as path from "path";
 import { postApiCompile, getLanguageAsset, getLanguageLexicon, isLangOverridden, languageOfflineMessage, isLanguageOfflineError } from "./api.js";
-import { postTask, getDataForVerification, parseCode } from "./task-api.js";
+import { postTask, getDataForVerification, getApiModel, parseCode } from "./task-api.js";
+import { isConnectionRequiredRefusal, validateByModel } from "./code-generation/model-validation.js";
 import admin from "firebase-admin";
 import { coreConfig } from "../config.js";
 import { ragLog, generateRequestId } from "./logger.js";
@@ -923,6 +924,14 @@ async function verifyCode(code, authToken, lang, rid = null, isPublic = false) {
         responseLost: true,
         origin: "request",
       };
+    }
+    // A chain that writes through a connection is refused this read, and runs
+    // nothing (the api's command bridge). For that structured refusal only,
+    // each stage is checked by its model instead: recorded as model
+    // validation, never as an execution (model-validation.ts).
+    if (isConnectionRequiredRefusal(answered)) {
+      if (rid) ragLog(rid, "verification.model", { reason: "connection-required", latency: Date.now() - startTime });
+      return await validateByModel({ authToken, taskId: id }, { getApiModel, log: (event, fields) => { if (rid) ragLog(rid, event, fields); } });
     }
     const compileResponse = answered.status === 200 && answered.body && typeof answered.body === "object" ? answered.body.data : null;
     if (!compileResponse || typeof compileResponse !== "object") {
@@ -2477,6 +2486,16 @@ export async function generateCode({
     // program's ends the generation with that failure, structured: its code,
     // whether trying again can help, its message and recovery. The job records
     // it (generation-jobs.ts), and the item reports it as generationFailure.
+    // A program checked by its model is one the api won't run without a
+    // connection: one that writes through it. If repair leaves its model
+    // failing, the generation fails here, so a write is never queued for a
+    // program no check passed. (A program verified by /data keeps the
+    // existing handling.)
+    if (!repairStopped && verificationResult?.modelValidation === true && !verificationSucceeded(verificationResult)) {
+      repairStopped = repairStopFailure(verificationResult, verificationOrigin(verificationResult));
+      if (requestId) ragLog(requestId, "verification.model.unresolved", { reason: repairStopped.code, attempts: fixAttempts });
+    }
+
     if (repairStopped) {
       return {
         errors: [{ message: repairStopped.message, code: repairStopped.code, from: -1, to: -1 }],

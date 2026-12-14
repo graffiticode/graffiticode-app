@@ -501,7 +501,7 @@ async function principalFor(generationId: string, env: JobEnvelope): Promise<Pri
 
 // `respondentSession`: the session the program was folded with, for a respondent-bound item.
 // `evidence`: the canonical task the session was demonstrated from (respondent-session.ts).
-type Generated = { taskId: string; taskCode?: unknown; language?: string; upstreamLangs?: string[]; respondentSession?: string | null; evidence?: TaskHead | null };
+type Generated = { taskId: string; taskCode?: unknown; language?: string; upstreamLangs?: string[]; respondentSession?: string | null; evidence?: TaskHead | null; validation?: { kind: string; stages: number; limits: string } | null };
 
 export async function completeJob(generationId: string, owner: string, auth: Principal, result: Generated, connection: ConnectionIntent, now = Date.now()) {
   const source: VersionSource = "generation-job";
@@ -571,6 +571,13 @@ export async function completeJob(generationId: string, owner: string, auth: Pri
       // generation leaves no unmarked item the list can't show.
       if (isExternalOrigin(env.origin)) Object.assign(updates, externalUnmarkWrites(item, fenceOn));
       if (result.taskCode !== undefined && result.taskCode !== null) updates.code = result.taskCode;
+      // How this version was verified, when not by running it: model
+      // validation (model-validation.ts) proves no runtime result, and says so.
+      if (result.validation?.kind === "model") {
+        updates.generationValidation = { kind: "model", executed: false, stages: result.validation.stages, limits: result.validation.limits, taskId: result.taskId };
+      } else if (item.generationValidation) {
+        updates.generationValidation = admin.firestore.FieldValue.delete();
+      }
       Object.assign(updates, sessionFields);
     }
     if (lang !== item.lang) updates.lang = lang;
