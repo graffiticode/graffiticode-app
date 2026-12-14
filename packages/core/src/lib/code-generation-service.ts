@@ -75,6 +75,7 @@ import { recordSpend, assertFreePlanPromptLength } from "./free-plan-quota.js";
 import { estimateUsdCost } from "./model-pricing.js";
 import { recordTokenUsage, Stage } from "./token-usage-service.js";
 import { repairable, repairStopFailure, unansweredOf, verificationOrigin } from "./code-generation/repair-gate.js";
+import { hasBlocking } from "./compile-problems.js";
 
 // Sentinel itemId injected during code-generation verification. Side-effecting
 // dialects MUST treat a compile whose itemId (e.g. L0158's `lrn-id`) equals this
@@ -961,10 +962,8 @@ async function verifyCode(code, authToken, lang, rid = null, isPublic = false) {
     // Check for specific error patterns in the response data
     if (/*compileResponse.status === "success" &&*/ compileResponse.data) {
       // Sometimes errors are embedded in the data object
-      if (
-        compileResponse.data.errors &&
-        compileResponse.data.errors.length > 0
-      ) {
+      // Only blocking ones: warnings and notes don't fail the check.
+      if (hasBlocking(compileResponse.data.errors)) {
         compileResponse.status = "error";
         compileResponse.errors = {
           message: "Compilation succeeded but found errors in code",
@@ -1024,8 +1023,10 @@ function verificationSucceeded(vr: any): boolean {
   if (unansweredOf(vr)) return false;
   if (vr.error) return false;
   if (vr.status === "error") return false;
+  // Only a blocking diagnostic fails it: a warning or a note doesn't, on
+  // either path (/data's or the model's).
   const e = vr.errors;
-  if (Array.isArray(e)) return e.length === 0;
+  if (Array.isArray(e)) return !hasBlocking(e);
   return !e;
 }
 
@@ -2486,14 +2487,20 @@ export async function generateCode({
     // program's ends the generation with that failure, structured: its code,
     // whether trying again can help, its message and recovery. The job records
     // it (generation-jobs.ts), and the item reports it as generationFailure.
-    // A program checked by its model is one the api won't run without a
-    // connection: one that writes through it. If repair leaves its model
-    // failing, the generation fails here, so a write is never queued for a
-    // program no check passed. (A program verified by /data keeps the
-    // existing handling.)
-    if (!repairStopped && verificationResult?.modelValidation === true && !verificationSucceeded(verificationResult)) {
+    // A program whose last check still has a blocking error after repair,
+    // whichever way it was checked (/data, or its model when the api won't
+    // run it without a connection), fails here: the item is never ready with
+    // errors, and no connection write is queued for it (generation-jobs.ts
+    // queues one only for a completed job). Warnings and notes never block.
+    if (!repairStopped && verificationResult && !verificationSucceeded(verificationResult)) {
       repairStopped = repairStopFailure(verificationResult, verificationOrigin(verificationResult));
-      if (requestId) ragLog(requestId, "verification.model.unresolved", { reason: repairStopped.code, attempts: fixAttempts });
+      if (requestId) {
+        ragLog(requestId, "verification.unresolved", {
+          path: verificationResult.modelValidation === true ? "model" : "data",
+          reason: repairStopped.code,
+          attempts: fixAttempts,
+        });
+      }
     }
 
     if (repairStopped) {

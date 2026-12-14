@@ -12,7 +12,7 @@ const refused = (errors: unknown[] = [REFUSAL]) => ({ status: 200, body: { statu
 
 const TASK = "head+up";
 const inspection = (stage: number, over: Record<string, unknown> = {}) => ({
-  available: true, lang: "L0176", taskId: TASK, stage, stageCount: 2, kind: "value", revision: "r1", digest: `d${stage}`, model: { value: stage }, errors: [], ...over,
+  available: true, lang: "L0176", taskId: TASK, stage, stageCount: 2, kind: "value", revision: "r1", digest: `d${stage}`, model: { kind: "value", digest: `d${stage}`, value: stage }, errors: [], ...over,
 });
 const deps = (answer: (stage: number) => any) => {
   const asked: number[] = [];
@@ -80,9 +80,29 @@ test("an unsupported stage fails, and later stages aren't read", async () => {
 });
 
 test("a missing model fails", async () => {
-  for (const model of [null, undefined, "text"]) {
-    const { result } = await run(stage => inspection(stage, stage === 1 ? { model } : {}));
-    failsAsRequest(result, "model-missing");
+  const { result } = await run(stage => inspection(stage, stage === 1 ? { model: null } : {}));
+  failsAsRequest(result, "model-missing");
+});
+
+// Review of #197 (1): an empty object or an array is not a model.
+test("a model without its structure or identity fails as malformed", async () => {
+  const cases: Array<[string, Record<string, unknown>]> = [
+    ["an empty object", { model: {} }],
+    ["an array", { model: [] }],
+    ["an array of models", { model: [{ kind: "value", digest: "d1" }] }],
+    ["a string", { model: "text" }],
+    ["undefined", { model: undefined }],
+    ["a digest that isn't the answer's", { model: { kind: "value", digest: "other" } }],
+    ["a kind that isn't the answer's", { model: { kind: "plan", digest: "d1" } }],
+    ["no digest", { digest: null }],
+    ["no kind", { kind: null }],
+    ["no language", { lang: null }],
+  ];
+  for (const [name, over] of cases) {
+    const { result, asked } = await run(stage => inspection(stage, stage === 1 ? over : {}));
+    failsAsRequest(result, "model-malformed");
+    assert.equal(result.error.statusCode, 502, name);
+    assert.deepEqual(asked, [0, 1], name);
   }
 });
 

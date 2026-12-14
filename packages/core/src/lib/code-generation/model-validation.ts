@@ -11,7 +11,9 @@
 // GET /model, one stage at a time. The api's model route never calls the bridge
 // or Policy, and compiles `form: "model"`: diagnostics, without evaluating. It
 // fails closed: an unsupported, missing, malformed or unavailable model fails
-// the check, as does a blocking diagnostic.
+// the check, as does a blocking diagnostic. A model must be an object carrying
+// the digest and kind the answer reports; a malformed diagnostic makes the
+// whole answer malformed (task-api.ts), never an empty list.
 //
 // Every result carries `modelValidation: true`: code generation fails a
 // generation whose model still fails after repair, rather than queue a write.
@@ -77,6 +79,21 @@ const fromDataRequestError = (taskId: string, e: DataRequestError) => {
   });
 };
 
+// Why an available, diagnostic-free answer's model isn't a model, or null.
+// The api returns `{ ..., kind, digest, model }` with `model.digest` equal to
+// `digest` and `kind` "value" exactly when `model.kind` is (data.js
+// buildInspectModel).
+export function modelProblem(inspection: Pick<ModelInspection, "lang" | "kind" | "digest" | "model">): string | null {
+  const model = inspection.model as Record<string, unknown> | null;
+  if (!model || typeof model !== "object" || Array.isArray(model)) return "not an object";
+  if (typeof inspection.lang !== "string" || !inspection.lang) return "no language";
+  if (inspection.kind !== "value" && inspection.kind !== "plan") return "no kind";
+  if (typeof inspection.digest !== "string" || !inspection.digest) return "no digest";
+  if (model.digest !== inspection.digest) return "digest mismatch";
+  if ((model.kind === "value") !== (inspection.kind === "value")) return "kind mismatch";
+  return null;
+}
+
 export type ModelValidationDeps = { getApiModel: typeof getApiModel; log: (event: string, fields: Record<string, unknown>) => void };
 const DEFAULT_DEPS: ModelValidationDeps = { getApiModel, log: () => {} };
 
@@ -118,11 +135,19 @@ export async function validateByModel({ authToken, taskId }: { authToken: string
     const blocking = inspection.errors.filter(d => isBlocking(d as { severity?: unknown }));
     if (blocking.length > 0) {
       deps.log("verification.model.failed", { stage, reason: "blocking", count: blocking.length });
-      return { modelValidation: true as const, status: "error", error: { message: "The program's model has errors", details: blocking }, data: null, errors: blocking, taskId };
+      return { modelValidation: true as const, status: "error", error: { message: String((blocking[0] as { message?: unknown }).message ?? "The program's model has errors"), details: blocking }, data: null, errors: blocking, taskId };
     }
-    if (inspection.model === null || inspection.model === undefined || typeof inspection.model !== "object") {
+    if (inspection.model === null) {
       deps.log("verification.model.failed", { stage, reason: "missing" });
       return requestFailure(taskId, `The program couldn't be validated: stage s${stage} returned no model.`, { reason: "model-missing" });
+    }
+    // The model's structure and identity: an object that carries the digest
+    // the answer reports, a known kind that agrees with it, and the stage's
+    // language. An empty object, an array or an anonymous model is not a model.
+    const problem = modelProblem(inspection);
+    if (problem) {
+      deps.log("verification.model.failed", { stage, reason: "malformed", problem });
+      return requestFailure(taskId, `The program couldn't be validated: the model for stage s${stage} was malformed (${problem}).`, { statusCode: 502, reason: "model-malformed" });
     }
     warnings.push(...inspection.errors);
     models.push({ stage, lang: inspection.lang, kind: inspection.kind, revision: inspection.revision, digest: inspection.digest });

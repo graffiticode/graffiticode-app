@@ -22,8 +22,11 @@
 //   3. A save whose model is unavailable: verification fails closed, the
 //      generation fails, and nothing is written (probe 2's outcome).
 //   4. A save whose model keeps a blocking diagnostic through repair: the
-//      generation fails and nothing is written (a /data-verified program would
-//      end ready with its errors; one that writes must not).
+//      generation fails and nothing is written (so does a /data-verified one:
+//      verification-unresolved.test.ts).
+//   5. A save whose model answer is malformed (an empty object or an array
+//      for a model, a model that isn't the answer's, malformed diagnostics):
+//      the generation fails, and no write is queued.
 import { test, before, after, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
@@ -181,3 +184,31 @@ test("4. a save whose model keeps a blocking diagnostic through repair: the gene
   assert.equal(posts().length, 0);
   assert.equal(compiles().length, 0);
 });
+
+// Review of #197 (1): a model answer without a model's structure, or with
+// diagnostics that aren't diagnostics, fails the generation; nothing is queued.
+const MALFORMED: Array<[string, Record<string, unknown>]> = [
+  ["an empty object for a model", { model: {} }],
+  ["an array for a model", { model: [] }],
+  ["a model whose digest isn't the answer's", { model: { lang: "0176", kind: "plan", digest: "another" } }],
+  ["diagnostics that aren't a list", { errors: { message: "mcq needs options" } }],
+  ["a null diagnostic", { errors: [null] }],
+  ["a diagnostic with no message", { errors: [{ from: 85, to: 88 }] }],
+  ["a diagnostic that is a string", { errors: ["mcq needs options"] }],
+];
+for (const [name, over] of MALFORMED) {
+  test(`5. a save whose model answer has ${name}: the generation fails, with no write queued`, async () => {
+    h.setLlm(() => fenced(SAVE));
+    h.setData(() => CONNECTION_REQUIRED);
+    h.setModel(modelOf(over));
+    h.setCommand(() => ({ status: 500, body: { status: "error", error: { message: "no command expected" } } }));
+    const { itemId, effectId } = await generateL0176();
+    const item = await doc(`users/alice/items/${itemId}`);
+    assert.equal(item.generationStatus, "failed");
+    assert.equal(item.generationFailure?.code, "model-malformed");
+    assert.equal(item.generationValidation, undefined);
+    assert.equal(await doc(`effects/${effectId}`), undefined);
+    assert.equal(posts().length, 0);
+    assert.equal(compiles().length, 0);
+  });
+}
