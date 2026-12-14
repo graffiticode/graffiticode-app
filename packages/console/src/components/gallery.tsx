@@ -890,7 +890,8 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
     // A new version of a connectable item was written through the current
     // connection before updateItem returned. The preview may already have
     // loaded that version's (not yet stored) result, so reload it.
-    if (contentChanged && result?.lastWrite?.status === 'ok' && result.lastWrite.taskId === result.taskId) {
+    // No effects (status 'none') compiled the preview through it too.
+    if (contentChanged && (result?.lastWrite?.status === 'ok' || result?.lastWrite?.status === 'none') && result.lastWrite.taskId === result.taskId) {
       window.dispatchEvent(new CustomEvent(ITEM_RUN_EVENT, { detail: { itemId } }));
     }
     const merge = (list) => {
@@ -1257,7 +1258,7 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
       if (result) {
         setItems(prev => prev.map(item => (item.id === itemId ? { ...item, ...result } : item)));
         mutate(prev => prev?.map(item => (item.id === itemId ? { ...item, ...result } : item)), { revalidate: false });
-        if (result.lastWrite?.status === 'ok' && result.lastWrite.taskId === result.taskId) {
+        if ((result.lastWrite?.status === 'ok' || result.lastWrite?.status === 'none') && result.lastWrite.taskId === result.taskId) {
           setWriteBanner(null);
           window.dispatchEvent(new CustomEvent(ITEM_RUN_EVENT, { detail: { itemId } }));
         } else if (result.lastWrite?.taskId) {

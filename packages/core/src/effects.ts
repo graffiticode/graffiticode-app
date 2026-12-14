@@ -197,10 +197,13 @@ async function connectionWrite(id: string, owner: string, e: EffectDoc, ctx: Ctx
     }
   }
   // With its reason and recovery when the api reported them (error handling 3a).
-  const { message, reason, recovery, outcome } = await sendWriteOutcome({ token, taskId: p.taskId, connectionId: p.connectionId, idempotencyKey: p.idempotencyKey });
+  const { message, reason, recovery, outcome, effects } = await sendWriteOutcome({ token, taskId: p.taskId, connectionId: p.connectionId, idempotencyKey: p.idempotencyKey });
   if (message !== null) console.error("[effects] connection write failed for item", p.itemId, message);
+  // No effects (a preview the api says writes nothing): the effect is done,
+  // and the item records that nothing was written, not a write.
   await recordWriteOutcome(id, owner, e, buildLastWrite({
     taskId: p.taskId, connectionId: p.connectionId, message, idempotencyKey: p.idempotencyKey, reason, recovery, outcome,
+    ...(effects === "none" ? { status: "none" as const } : {}),
   }));
   return "done";
 }

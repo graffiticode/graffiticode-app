@@ -252,8 +252,26 @@ test("a chain the api says isn't a command compiles through the connection with 
     const item = await createItem(h, alice, { lang: "0176" });
     assert.equal(commands().length, 1);
     assert.deepEqual(compiles(), [{ id: item.taskId, data: {}, connectionId: "conn-1", idempotencyKey: saveKey(item.id, item.taskId) }]);
-    assert.equal(item.lastWrite.status, "ok");
+    // no-effects: the program writes nothing, and says so (status none, not a
+    // write); commands-not-enabled: the compile may write, and is a write.
+    assert.equal(item.lastWrite.status, reason === "no-effects" ? "none" : "ok", reason);
+    assert.equal(item.lastWrite.message, null, reason);
   }
+});
+
+test("no effects is recorded only for a preview compile that succeeded: a failed one is a failure", async () => {
+  h.setCommand(() => refusedWith(409, "no-effects"));
+  h.setCompile(() => ({ status: 200, body: { status: "success", data: { errors: [{ message: "Error: compile failed", from: -1, to: -1 }] } } }));
+  const item = await createItem(h, alice, { lang: "0176" });
+  assert.equal(compiles().length, 1);
+  assert.equal(item.lastWrite.status, "failed");
+});
+
+test("a key the legacy path holds that compiles cleanly is a write: ok, not no effects", async () => {
+  h.setCommand(() => ({ status: 200, body: { status: "success", data: { protocol: "legacy", invocationId: "inv-1", outcome: "completed", result: "available" }, error: null } }));
+  const item = await createItem(h, alice, { lang: "0176" });
+  assert.equal(compiles().length, 1);
+  assert.equal(item.lastWrite.status, "ok");
 });
 
 test("a key the legacy path holds compiles with that key, and reports the compile's outcome", async () => {

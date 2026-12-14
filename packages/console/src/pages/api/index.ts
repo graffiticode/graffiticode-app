@@ -238,9 +238,11 @@ const typeDefs = `
   type ItemWrite {
     taskId: String!
     connectionId: String
-    # "ok", "failed" or "skipped". failed: message says why. skipped: the
-    # program saves to the item bank but there was no connection to write
-    # through (message "no-connection"). A later write replaces either.
+    # "ok", "failed", "skipped" or "none". failed: message says why. skipped:
+    # the program saves to the item bank but there was no connection to write
+    # through (message "no-connection"). none: the program has no external
+    # effects (a preview): it compiled through the connection and nothing was
+    # written. A later write replaces any of these.
     status: String!
     message: String
     at: String!

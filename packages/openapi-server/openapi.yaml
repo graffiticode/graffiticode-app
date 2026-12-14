@@ -901,7 +901,10 @@ components:
       properties:
         task_id: { type: string }
         connection_id: { type: [string, "null"] }
-        status: { type: string, enum: [ok, failed, skipped] }
+        status:
+          type: string
+          enum: [ok, failed, skipped, none]
+          description: "`none`: this version has no external effects (a preview, with no save): nothing was written."
         message: { type: [string, "null"] }
         at: { type: string, format: date-time }
         confirmed: { type: [boolean, "null"] }
