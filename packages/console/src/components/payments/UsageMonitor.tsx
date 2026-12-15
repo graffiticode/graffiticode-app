@@ -145,7 +145,6 @@ export default function UsageMonitor() {
 
   // Customer overage cap remaining (paid tiers with a cap set).
   const capItems = usage.overageLimitItems;
-  const capRemaining = capItems === null ? null : Math.max(0, included + capItems - used);
   const atCap = capItems !== null && used >= included + capItems;
 
   // Overage budget, shown whenever there is a cap to count down from — including
@@ -154,6 +153,9 @@ export default function UsageMonitor() {
   const showOverageTrack = !usage.hardCap && capItems !== null && capItems > 0;
   const overageBudgetUsed = capItems === null ? 0 : Math.min(overageItems, capItems);
   const overageBudgetPct = capItems ? (overageBudgetUsed / capItems) * 100 : 0;
+  // Overage items left under the cap: the same count as the track's label, not
+  // the included items plus the cap.
+  const capRemaining = capItems === null ? null : capItems - overageBudgetUsed;
   const showTrackLabels = showOverageTrack;
 
   return (
@@ -370,7 +372,7 @@ export default function UsageMonitor() {
                 {capItems !== null && (
                   <> Current cap: <span className="font-medium">{money(usage.overageLimitUsd ?? 0)}</span>
                     {' '}(~{capItems.toLocaleString()} items
-                    {capRemaining !== null && `, ${capRemaining.toLocaleString()} of budget remaining`}).</>
+                    {capRemaining !== null && `, ${capRemaining.toLocaleString()} remaining`}).</>
                 )}
                 {capItems === null && <> No cap set — overage is unlimited.</>}
               </p>
