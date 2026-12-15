@@ -74,7 +74,7 @@ export function renderPricingPage(config: PricingInput): string {
   h2 { font-size: 1.125rem; margin: 2.25rem 0 .5rem; }
   p { margin: .5rem 0; color: #3f3f46; }
   .scroll { overflow-x: auto; margin-top: 1.5rem; }
-  table { border-collapse: collapse; width: 100%; min-width: 30rem; }
+  table { border-collapse: collapse; width: 100%; }
   th, td { text-align: left; padding: .75rem .75rem .75rem 0; border-bottom: 1px solid #e4e4e7; vertical-align: top; }
   thead th { font-size: .8125rem; font-weight: 600; color: #52525b; }
   tbody th { font-weight: 600; }
