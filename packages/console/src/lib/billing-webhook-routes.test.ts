@@ -11,6 +11,7 @@ import { loadRoute, response } from './fixtures/load-route';
 import * as lockModule from './billing-customer-lock';
 import * as pmModule from './billing-payment-methods';
 import * as queueModule from './billing-reconcile-queue';
+import * as periodModule from './subscription-period';
 
 function world() {
   const s = new FakeStripe();
@@ -41,6 +42,7 @@ function world() {
     '@graffiticode-app/core/lib/funnel-events': { emitPlanChanged: () => {}, emitEvent: () => {}, actor: () => ({}) },
     micro: { buffer: async () => Buffer.alloc(0) },
     '../../../lib/stripe-webhook-verify': { verifyStripeEvent: () => deliver },
+    '../../../lib/subscription-period': periodModule,
   }, env);
   const drain = loadRoute('src/pages/api/internal/billing-reconcile.ts', {
     ...shared,

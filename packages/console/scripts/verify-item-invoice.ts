@@ -3,8 +3,9 @@
  *
  * Creates a customer on a Stripe test clock, subscribes to a paid tier (flat
  * base + tiered metered overage), reports N items of metered usage, advances the
- * clock one billing cycle, and prints the renewal invoice — which should read
- * base + (items over included) x rate.
+ * clock one billing cycle, and checks the renewal invoice total against
+ * base + (items over included) x rate. Exits 1 on a mismatch or when no renewal
+ * invoice appears; a successful exit means the actual total matched.
  *
  * Test mode only. Requires the STRIPE_*_PRICE_ID / _METER_PRICE_ID env vars
  * (run scripts/setup-item-pricing.ts first).
@@ -14,6 +15,7 @@
  *   npx tsx scripts/verify-item-invoice.ts [--plan pro] [--items 600]
  *
  * Example: Silver (pro), 600 items -> invoice $100 base + 100 x $0.20 = $120.
+ * Bronze (demo): --items 25 -> $10.00; --items 30 -> $10 + 5 x $0.40 = $12.00.
  */
 import Stripe from 'stripe';
 import { STRIPE_API_VERSION, stripeBasePriceId, stripeMeterPriceId, getPlan, includedItemsFor, overageRateFor, type PlanId } from '@graffiticode-app/core/lib/plans-config';
@@ -83,23 +85,35 @@ async function main() {
     await sleep(2000);
   }
 
-  // 6) Print the newest invoice (the renewal): base for the new period + metered arrears.
+  // 6) Find the RENEWAL invoice (billing_reason subscription_cycle): base for the
+  //    new period + metered arrears. Not merely the newest — the creation invoice
+  //    can still be the newest while the clock is settling.
+  const expectedCents = getPlan(plan).basePriceMonthly * 100 + Math.round(expectedOverage * rate * 100);
   let invoice: Stripe.Invoice | undefined;
   for (let i = 0; i < 30; i++) {
-    const invoices = await stripe.invoices.list({ customer: customer.id, limit: 5 });
-    invoice = invoices.data.sort((a, b) => (b.created) - (a.created))[0];
-    if (invoices.data.length >= 2) break; // creation invoice + renewal invoice
+    const invoices = await stripe.invoices.list({ customer: customer.id, limit: 10 });
+    invoice = invoices.data.find((inv) => inv.billing_reason === 'subscription_cycle');
+    if (invoice) break;
     await sleep(2000);
   }
 
-  console.log(`\n=== newest invoice ===`);
-  if (!invoice) { console.log('no invoice found'); return; }
-  console.log(`id=${invoice.id} status=${invoice.status} total=${dollars(invoice.total)} (${invoice.billing_reason})`);
-  for (const line of invoice.lines.data) {
-    console.log(`  - ${line.description ?? line.price?.id ?? ''}: ${dollars(line.amount)}`);
+  console.log(`\n=== renewal invoice ===`);
+  console.log(`(Test clock ${clock.id} + customer ${customer.id} remain in your test account — delete when done.)`);
+  if (!invoice) {
+    console.error(`FAIL: no renewal (subscription_cycle) invoice appeared. Expected ${dollars(expectedCents)}.`);
+    process.exit(1);
   }
-  console.log(`\nExpected ≈ ${dollars(getPlan(plan).basePriceMonthly * 100 + Math.round(expectedOverage * rate * 100))} (base + overage).`);
-  console.log(`(Test clock ${clock.id} + customer ${customer.id} remain in your test account — delete when done.)\n`);
+  console.log(`id=${invoice.id} status=${invoice.status} (${invoice.billing_reason})`);
+  for (const line of invoice.lines.data) {
+    console.log(`  - ${line.description ?? ''}: ${dollars(line.amount)}`);
+  }
+  console.log(`\nactual total:   ${dollars(invoice.total)}`);
+  console.log(`expected total: ${dollars(expectedCents)}  (base ${dollars(getPlan(plan).basePriceMonthly * 100)} + ${expectedOverage} x $${rate})`);
+  if (invoice.total !== expectedCents) {
+    console.error(`FAIL: renewal invoice total ${dollars(invoice.total)} != expected ${dollars(expectedCents)}`);
+    process.exit(1);
+  }
+  console.log('PASS');
 }
 
 main().catch(err => { console.error(err); process.exit(1); });

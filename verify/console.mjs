@@ -19,4 +19,27 @@ export default async ({ candidateUrl, headers, fetch, log }) => {
     throw new Error(`candidate's generation protocol ${effectiveProtocol} is below the floor ${minProtocol}`);
   }
   log(`  generation protocol: effective ${effectiveProtocol}, floor ${minProtocol}`);
+
+  await checkBronzePrice({ candidateUrl, headers, fetch, log });
 };
+
+// The public pricing page must advertise Bronze at its current price before
+// the revision takes traffic. Signed out: no auth beyond the deploy's own
+// candidate-access headers. The row is located by the hooks pricing-page.ts
+// emits (data-plan="demo", data-field="monthly").
+const BRONZE_MONTHLY = "$10";
+
+async function checkBronzePrice({ candidateUrl, headers, fetch, log }) {
+  const res = await fetch(`${candidateUrl}/pricing`, { headers, redirect: "manual" });
+  if (res.status !== 200) throw new Error(`/pricing: expected 200, got ${res.status}`);
+  const html = await res.text();
+  const row = html.match(/<tr[^>]*data-plan="demo"[^>]*>([\s\S]*?)<\/tr>/);
+  if (!row) throw new Error("/pricing: no Bronze row (data-plan=\"demo\") found");
+  const monthly = row[1].match(/<td data-field="monthly">([^<]*)<\/td>/);
+  const found = monthly ? monthly[1].trim() : null;
+  if (found !== BRONZE_MONTHLY) {
+    const text = row[1].replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+    throw new Error(`/pricing: Bronze monthly fee is ${found ?? "missing"}, expected ${BRONZE_MONTHLY} (row: ${text})`);
+  }
+  log(`  /pricing: Bronze ${found}/month`);
+}
