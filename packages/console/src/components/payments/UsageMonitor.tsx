@@ -65,7 +65,7 @@ export default function UsageMonitor() {
     }
   };
 
-  // Enroll in pay-as-you-go: Checkout collects the card AND creates the $0-base
+  // Checkout collects the card and creates the monthly
   // metered subscription in one step. The cap rides along so it is applied by
   // the subscription webhook — an abandoned Checkout leaves nothing behind.
   const enroll = async (limitUsd: number) => {
@@ -306,13 +306,13 @@ export default function UsageMonitor() {
           {usage.payAsYouGoAvailable ? (
             <div className="bg-gray-50 border border-gray-200 rounded-none p-4">
               <p className="text-sm text-gray-600 mb-3">
-                {planName} includes {included.toLocaleString()} items per month.
-                {' '}Add a payment method to keep creating at{' '}
+                {planName} includes {included.toLocaleString()} items for{' '}
+                {money(planDetails.demo.price.monthly)} per month.
+                {' '}Additional items cost{' '}
                 <span className="font-medium">
                   {usage.overageRatePerItem ? money(usage.overageRatePerItem) : '—'} per item
                 </span>
-                , billed on your next invoice. Choose a monthly cap first — we stop new items
-                once you reach it, so you can never be charged more than you picked.
+                , billed on your next invoice. Choose a monthly cap for additional items.
               </p>
               <div className="flex items-center gap-2">
                 <div className="relative">
@@ -333,7 +333,7 @@ export default function UsageMonitor() {
                   onClick={() => enroll(Number(enrollCapInput))}
                   className="inline-flex justify-center rounded-none bg-gray-700 px-3 py-2 text-sm font-semibold text-white shadow-sm hover:bg-gray-800 disabled:opacity-50"
                 >
-                  {enrolling ? 'Redirecting…' : 'Add payment method'}
+                  {enrolling ? 'Redirecting…' : `Choose ${planName}`}
                 </button>
               </div>
               {Number(enrollCapInput) > 0 && usage.overageRatePerItem ? (

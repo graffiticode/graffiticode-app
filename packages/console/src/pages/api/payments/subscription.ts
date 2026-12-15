@@ -230,6 +230,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     return res.status(200).json({
       plan: planName,
       interval,
+      basePriceUsd: baseItem?.price.unit_amount == null ? null : baseItem.price.unit_amount / 100,
       scheduledPlan,
       scheduledInterval,
       status: displayStatus,

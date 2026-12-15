@@ -167,6 +167,10 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     const basePriceId = stripeBasePriceId(planId as PlanId, interval as BillingInterval);
     const meterPriceId = stripeMeterPriceId(planId as PlanId);
 
+    if (!subscription && planId === DEFAULT_PLAN && !meterPriceId) {
+      return res.status(500).json({ error: 'Monthly Bronze overage pricing is not configured.' });
+    }
+
     if (!basePriceId || !basePriceId.startsWith('price_')) {
       return res.status(400).json({
         error: 'Invalid plan configuration'

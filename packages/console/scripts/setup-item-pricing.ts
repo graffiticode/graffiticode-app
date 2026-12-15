@@ -5,10 +5,8 @@
  *     annual) flat base price, and a metered overage price (referencing the
  *     meter) at the tier's per-item rate
  *
- * Bronze is included and is the odd one out: its base price is $0/month and it
- * has no annual price. The $0 price still has to exist — it is the line item
- * priceIdToPlan matches to resolve the plan on subscription webhooks, and
- * without it the webhook refuses to sync a pay-as-you-go enrollment.
+ * Bronze is monthly only. The paid base uses a new lookup key so this script
+ * can provision it alongside the legacy $0 price without moving subscriptions.
  *
  * Idempotent: prices are created with stable `lookup_key`s and reused if present;
  * the meter is matched by event_name. Prints the env vars to set afterwards.
@@ -126,6 +124,9 @@ async function ensurePrice(lookupKey: string, params: Stripe.PriceCreateParams):
     const want = params.unit_amount;
     const got = existing.data[0].unit_amount;
     if (typeof want === 'number' && got !== want) {
+      if (lookupKey === 'gc_bronze_monthly') {
+        throw new Error(`Configured Bronze Stripe price is ${got} cents, expected ${want}.`);
+      }
       console.warn(
         `  price[${lookupKey}]: !! STALE — Stripe has $${(got ?? 0) / 100}, plans-config wants $${want / 100}. ` +
         'Reusing the existing price (it carries live subscribers). Mint a replacement and migrate deliberately.',
@@ -224,7 +225,8 @@ async function main() {
     console.log(`\n--- ${plan.displayName} (${plan.id}) ---`);
     const productId = await ensureProduct(plan);
 
-    const monthly = await ensurePrice(`gc_${plan.id}_monthly`, {
+    const monthlyLookupKey = plan.id === 'demo' ? 'gc_bronze_monthly' : `gc_${plan.id}_monthly`;
+    const monthly = await ensurePrice(monthlyLookupKey, {
       product: productId,
       currency: 'usd',
       unit_amount: plan.basePriceMonthly * 100,
@@ -232,7 +234,7 @@ async function main() {
     });
     envLines.push(`${plan.stripe.baseMonthlyPriceIdEnv}=${monthly}`);
 
-    // Bronze is monthly-only; don't mint an annual $0 price nobody can select.
+    // Bronze is monthly only.
     if (plan.stripe.baseAnnualPriceIdEnv) {
       const annual = await ensurePrice(`gc_${plan.id}_annual`, {
         product: productId,

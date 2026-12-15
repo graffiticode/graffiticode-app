@@ -6,10 +6,8 @@
 // retrievals are free. Paid tiers meter overage via Stripe and may set an
 // optional customer spend cap (see overage limit).
 //
-// Bronze is a TWO-STATE tier — see payAsYouGoEnabled()/isHardCappedFor(). With
-// no card on file it is hard-capped at its included items (the historical "Free"
-// behavior); once the customer enrolls in pay-as-you-go (a $0-base subscription
-// carrying the metered price) it meters overage like any paid tier.
+// Unsubscribed accounts retain the default tier's hard cap. A subscribed Bronze
+// account pays a base fee and meters additional items up to its spend cap.
 //
 // Internal plan ids are kept stable for backward compat with existing Firestore
 // subscription docs and Stripe mappings:
@@ -64,7 +62,7 @@ export const PLANS: Record<PlanId, PlanConfig> = {
   demo: {
     id: 'demo',
     displayName: 'Bronze',
-    basePriceMonthly: 0,
+    basePriceMonthly: 10,
     basePriceAnnual: 0,
     includedItems: 25,
     // Deliberately dearer per item than Silver ($0.20): pay-as-you-go is the
@@ -76,10 +74,7 @@ export const PLANS: Record<PlanId, PlanConfig> = {
     defaultCapUsd: 10,
     tier: 0,
     stripe: {
-      // $0/month recurring price. It exists solely so a Bronze subscription has
-      // a base line item that priceIdToPlan can match — without it the webhook
-      // cannot resolve the plan and refuses to sync.
-      baseMonthlyPriceIdEnv: 'STRIPE_FREE_MONTHLY_PRICE_ID',
+      baseMonthlyPriceIdEnv: 'STRIPE_BRONZE_MONTHLY_PRICE_ID',
       // MUST be graduated: tier 1 = 0..includedItems at $0, tier 2 = $0.40.
       meterPriceIdEnv: 'STRIPE_FREE_METER_PRICE_ID',
       meterEventName: 'item_created',
@@ -336,7 +331,7 @@ export interface SubscriptionState extends PreservedAllocation, IncludedItemsGra
 /**
  * Whether an account has enrolled in pay-as-you-go on a hard-capped tier.
  *
- * Enrollment means a live Stripe subscription carrying the tier's $0 base price
+ * Enrollment means a live Stripe subscription carrying the tier's base price
  * and its metered price — which the customer can only obtain by completing
  * Checkout, i.e. by putting a card on file. That is the whole point: we ask for
  * payment details at the wall, never at signup, so the presence of the
@@ -381,7 +376,9 @@ export function isDowngrade(from: PlanId, to: PlanId): boolean {
 export function stripeBasePriceId(id: PlanId, interval: BillingInterval): string | undefined {
   const plan = plans()[id];
   const env = interval === 'annual' ? plan.stripe.baseAnnualPriceIdEnv : plan.stripe.baseMonthlyPriceIdEnv;
-  return env ? process.env[env] : undefined;
+  const priceId = env ? process.env[env] : undefined;
+  if (id === 'demo' && priceId === process.env.STRIPE_FREE_MONTHLY_PRICE_ID) return undefined;
+  return priceId;
 }
 
 /** Resolve the Stripe metered (overage) price id (from env) for a plan. */
@@ -401,6 +398,8 @@ export function stripeMeterEventName(id: PlanId): string | undefined {
  */
 export function priceIdToPlan(priceId: string | undefined | null): PlanId | undefined {
   if (!priceId) return undefined;
+  // Recognize the previous $0 price for old Stripe subscriptions and webhooks.
+  if (priceId === process.env.STRIPE_FREE_MONTHLY_PRICE_ID) return 'demo';
   for (const plan of Object.values(plans())) {
     if (plan.stripe.baseMonthlyPriceIdEnv && process.env[plan.stripe.baseMonthlyPriceIdEnv] === priceId) return plan.id;
     if (plan.stripe.baseAnnualPriceIdEnv && process.env[plan.stripe.baseAnnualPriceIdEnv] === priceId) return plan.id;
@@ -422,7 +421,7 @@ export function overageDollarsToItems(id: string | undefined | null, usd: number
 /**
  * Spend cap an account starts with. Paid tiers: overage up to the monthly base
  * fee, so a bill can't more than double without the customer choosing it.
- * Bronze has no base fee, so it names its own (`defaultCapUsd`). Null when there
+ * Bronze names its own cap (`defaultCapUsd`). Null when there
  * is no overage to cap (contact-sales).
  */
 export function defaultOverageCapUsd(id: string | undefined | null): number | null {

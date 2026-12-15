@@ -3,7 +3,7 @@
     "demo": {
       "id": "demo",
       "displayName": "Bronze",
-      "basePriceMonthly": 0,
+      "basePriceMonthly": 10,
       "basePriceAnnual": 0,
       "includedItems": 25,
       "overageRatePerItem": 0.4,
@@ -11,7 +11,7 @@
       "defaultCapUsd": 10,
       "tier": 0,
       "stripe": {
-        "baseMonthlyPriceIdEnv": "STRIPE_FREE_MONTHLY_PRICE_ID",
+        "baseMonthlyPriceIdEnv": "STRIPE_BRONZE_MONTHLY_PRICE_ID",
         "meterPriceIdEnv": "STRIPE_FREE_METER_PRICE_ID",
         "meterEventName": "item_created"
       }
@@ -81,7 +81,7 @@
     "unknown": {
       "id": "demo",
       "displayName": "Bronze",
-      "basePriceMonthly": 0,
+      "basePriceMonthly": 10,
       "basePriceAnnual": 0,
       "includedItems": 25,
       "overageRatePerItem": 0.4,
@@ -89,7 +89,7 @@
       "defaultCapUsd": 10,
       "tier": 0,
       "stripe": {
-        "baseMonthlyPriceIdEnv": "STRIPE_FREE_MONTHLY_PRICE_ID",
+        "baseMonthlyPriceIdEnv": "STRIPE_BRONZE_MONTHLY_PRICE_ID",
         "meterPriceIdEnv": "STRIPE_FREE_METER_PRICE_ID",
         "meterEventName": "item_created"
       }

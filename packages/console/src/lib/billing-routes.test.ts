@@ -16,7 +16,7 @@ import { readFileSync } from 'node:fs';
 
 const KEY_A = 'attempt-aaaaaaaaaaaaaaaa';
 
-function world(opts: { now?: () => number; behaviour?: 'ok' | 'auth'; basePrice?: (plan: string, interval: string) => string; lock?: lockModule.CustomerLock } = {}) {
+function world(opts: { now?: () => number; behaviour?: 'ok' | 'auth'; basePrice?: (plan: string, interval: string) => string; bronzeMeter?: string; lock?: lockModule.CustomerLock } = {}) {
   const s = new FakeStripe();
   const cus = s.addCustomer();
   const pm = s.addCard(cus, 'fp_A', opts.behaviour ?? 'ok');
@@ -38,8 +38,10 @@ function world(opts: { now?: () => number; behaviour?: 'ok' | 'auth'; basePrice?
   const plans = {
     STRIPE_API_VERSION: 'test',
     stripeBasePriceId: opts.basePrice ?? ((plan: string, interval: string) => `price_${plan}_${interval}`),
-    stripeMeterPriceId: () => null,
-    getPlan: () => ({ hardCap: false, overageRatePerItem: null }),
+    stripeMeterPriceId: (plan: string) => plan === 'demo' ? opts.bronzeMeter : null,
+    getPlan: (plan: string) => plan === 'demo'
+      ? { hardCap: true, basePriceMonthly: 10, overageRatePerItem: 0.40 }
+      : { hardCap: false, overageRatePerItem: null },
     defaultOverageCapUsd: () => 10,
     priceIdToPlan: (id?: string) => /^price_(pro|platinum)_/.exec(id ?? '')?.[1] ?? null,
     includedItemsFor: () => 500,
@@ -74,7 +76,7 @@ function world(opts: { now?: () => number; behaviour?: 'ok' | 'auth'; basePrice?
   };
   return {
     s, cus, pm, lock, users,
-    checkout: () => call(checkoutRoute, { planId: 'pro', interval: 'monthly' }),
+    checkout: (planId = 'pro') => call(checkoutRoute, { planId, interval: 'monthly' }),
     finalize: (subscriptionId: string) => call(quickRoute, { finalizeSubscriptionId: subscriptionId }),
     saved: (body: any = {}) => call(quickRoute, { planId: 'pro', interval: 'monthly', paymentMethodId: pm, attemptKey: KEY_A, confirmed: true, ...body }),
     setDefault: (methodId: string) => call(setDefaultRoute, { methodId }),
@@ -82,6 +84,31 @@ function world(opts: { now?: () => number; behaviour?: 'ok' | 'auth'; basePrice?
 }
 
 const active = (s: FakeStripe, cus: string) => s.subsOf(cus, 'active');
+
+test('Bronze Checkout uses the monthly base and overage prices from signup', async () => {
+  const w = world({ bronzeMeter: 'price_bronze_meter' });
+  const create = w.s.checkout.sessions.create;
+  w.s.checkout.sessions.create = async (params, options) => {
+    assert.deepEqual(params.line_items, [
+      { price: 'price_demo_monthly', quantity: 1 },
+      { price: 'price_bronze_meter' },
+    ]);
+    assert.equal(params.subscription_data.billing_cycle_anchor_config, undefined);
+    assert.equal(params.subscription_data.metadata.overageLimitUsd, '10');
+    return create(params, options);
+  };
+  assert.equal((await w.checkout('demo')).code, 200);
+  assert.equal(w.s.sessions.size, 1);
+});
+
+test('both Bronze purchase paths require configured overage pricing', async () => {
+  const w = world();
+  assert.equal((await w.checkout('demo')).code, 500);
+  assert.equal((await w.saved({ planId: 'demo' })).code, 500);
+  assert.equal(w.s.sessions.size, 0);
+  assert.equal(active(w.s, w.cus).length, 0);
+});
+
 function gate() {
   let release!: () => void;
   let entered!: () => void;

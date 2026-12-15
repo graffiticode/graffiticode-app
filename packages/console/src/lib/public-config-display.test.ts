@@ -34,8 +34,21 @@ function display(terms: any) {
   return { plans: m.plans, planDetails: m.planDetails, labels, caps: Object.fromEntries(ids.map(i => [i, m.defaultOverageCapUsd(i)])) };
 }
 
-test('without a profile, the pricing display is unchanged', () => {
-  assert.deepEqual(display(served().billing.plans), JSON.parse(readFileSync(SNAPSHOT, 'utf8')));
+test('the zero-base plan display matches the legacy snapshot', () => {
+  const terms = served().billing.plans;
+  terms.demo.basePriceMonthly = 0;
+  assert.deepEqual(display(terms), JSON.parse(readFileSync(SNAPSHOT, 'utf8')));
+});
+
+test('built-in Bronze is a selectable $10 monthly plan', () => {
+  const model = planDisplay(served().billing.plans);
+  const bronze = model.plans.find(plan => plan.id === 'demo')!;
+  assert.equal(bronze.monthlyPrice, 10);
+  assert.equal(bronze.monthlyUnits, 25);
+  assert.equal(bronze.additionalItem, 0.40);
+  assert.equal(bronze.isFree, false);
+  assert.equal(bronze.cta, 'Choose Bronze');
+  assert.equal(bronze.listPrice, undefined);
 });
 
 test('the pricing display follows the configured terms', () => {
@@ -47,7 +60,7 @@ test('the pricing display follows the configured terms', () => {
   assert.equal(pro.monthlyPrice, 30);
   assert.equal(pro.monthlyUnits, 300);
   assert.equal(pro.cta, 'Choose Standard');
-  assert.match(m.plans.find(p => p.id === 'demo')!.note, /move to Standard/);
+  assert.match(m.plans.find(p => p.id === 'demo')!.note, /Consider Standard/);
   assert.equal(m.planDetails.pro.name, 'Standard');
   assert.equal(m.defaultOverageCapUsd('pro'), 30);
 });
