@@ -28,6 +28,7 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { handleIntrospect } from "./oauth/introspection.js";
 import { oauthStoreStatus } from "./oauth/firestore-store.js";
 import { coreReadiness } from "@graffiticode-app/core/readiness";
+import { setAccessVerifier, verifyAccessViaConsole } from "@graffiticode-app/core/lib/account-access";
 import { coreBackendEnabled } from "./core-backend.js";
 import { assertServiceCatalogsWriteFree, handleServiceMcp, serviceSurfaces } from "./service-tools.js";
 import { copy, document, installationHosts, installationSecurityHeaders, loadInstallation, profile } from "./installation.js";
@@ -1628,6 +1629,9 @@ const httpServer = createServer((req, res) => {
 // and whenever the OAuth store is the installation's own (OAUTH_STORE).
 const ownOAuthStore = (process.env.OAUTH_STORE ?? "legacy").trim() !== "legacy" && (process.env.OAUTH_STORE ?? "").trim() !== "";
 const installationReceipt = loadInstallation(process.env, { requireStorage: coreBackendEnabled() || ownOAuthStore });
+// Free plan: an account with no stored access decision is verified by the
+// console (which holds Stripe), never assumed paid (core/lib/account-access.ts).
+setAccessVerifier(verifyAccessViaConsole());
 if (installationReceipt) console.log(`[installation] ${JSON.stringify(installationReceipt)}`);
 
 // The OAuth store: an invalid OAUTH_STORE configuration stops the start.

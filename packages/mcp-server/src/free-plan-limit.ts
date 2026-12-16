@@ -57,7 +57,10 @@ export function parseFreePlanError(payload: unknown, fallbackMessage?: string): 
   if (!payload || typeof payload !== "object") return null;
   const p = payload as Record<string, unknown>;
   const code = typeof p.code === "string" ? p.code : typeof p.error === "string" ? p.error : null;
-  if (!code || !code.startsWith("free_plan_")) return null;
+  // plan_free: a signed-in account with no paid subscription (read-only Free
+  // plan); access_unverified: the plan couldn't be checked just now. Both are
+  // Graffiticode's own refusals and take the same legible path.
+  if (!code || !(code.startsWith("free_plan_") || code === "plan_free" || code === "access_unverified")) return null;
   const message = typeof p.message === "string" && p.message.trim() ? p.message.trim() : fallbackMessage?.trim();
   if (!message) return null;
   const retry = Number(p.retry_after_seconds);
@@ -65,7 +68,8 @@ export function parseFreePlanError(payload: unknown, fallbackMessage?: string): 
     code,
     message,
     Number.isFinite(retry) && retry > 0 ? Math.ceil(retry) : undefined,
-    typeof p.signup_url === "string" && /^https:\/\//.test(p.signup_url) ? p.signup_url : undefined,
+    typeof p.signup_url === "string" && /^https:\/\//.test(p.signup_url) ? p.signup_url
+      : typeof p.billingUrl === "string" && /^https:\/\//.test(p.billingUrl) ? p.billingUrl : undefined,
   );
   // Its type and text are unchanged; its public fields, checked, go with it.
   const structured = publicErrorOf(payload);
@@ -89,6 +93,25 @@ export function parseFreePlanErrorBody(body: string): FreePlanLimitError | null 
  * and tells the model what to do — the one lever proven to steer it here.
  */
 export function buildFreePlanLimitText(err: FreePlanLimitError): string {
+  const name = installationBrand().name;
+  if (err.code === "plan_free") {
+    const billing = err.signupUrl ?? "https://console.graffiticode.org/billing";
+    return [
+      `**This ${name} account is on the Free plan** (plan_free). ${err.detail}`,
+      ``,
+      `This is the user's ${name} plan, not a limit of this chat app. Free accounts can view, rename, mark and publish their items; ` +
+        `[subscribing](${billing}) lets them create, copy, share and edit items.`,
+      ``,
+      `Do not retry. Tell the user what happened and show them the link.`,
+    ].join("\n");
+  }
+  if (err.code === "access_unverified") {
+    return [
+      `${name} couldn't check this account's plan just now (access_unverified).`,
+      ``,
+      `Do not retry automatically. Tell the user to try again in a moment.`,
+    ].join("\n");
+  }
   if (!err.isLimit) {
     return (
       `${installationBrand().name} rejected this request: ${err.detail}\n\n` +
@@ -96,7 +119,6 @@ export function buildFreePlanLimitText(err: FreePlanLimitError): string {
     );
   }
   const signup = err.signupUrl ?? defaultSignupUrl();
-  const name = installationBrand().name;
   const lines = [
     `**${name} free-plan limit reached** (${err.code}). ${err.detail}`,
     ``,
