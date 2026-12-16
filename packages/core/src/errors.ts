@@ -43,7 +43,7 @@ export function requireFullAccount(auth: { freePlan?: boolean } | null | undefin
 // author them. Raised by assertCanAuthor (access.ts) and passed through
 // unchanged by every catch on the way out, so each transport reports
 // `plan_free` (GraphQL extensions, OpenAPI 403, MCP refusal).
-export type AuthorOp = "create" | "copy" | "generate" | "edit" | "restore" | "share" | "recompile" | "post_task" | "connection_write";
+export type AuthorOp = "create" | "copy" | "generate" | "edit" | "restore" | "share" | "recompile" | "post_task" | "connection_write" | "claim";
 const AUTHOR_OP_TEXT: Record<AuthorOp, string> = {
   create: "create items",
   copy: "copy items",
@@ -54,8 +54,30 @@ const AUTHOR_OP_TEXT: Record<AuthorOp, string> = {
   recompile: "recompile items",
   post_task: "edit items",
   connection_write: "write items through a connection",
+  claim: "save items from an anonymous session",
 };
 export const BILLING_URL = "https://console.graffiticode.org/billing";
+
+/**
+ * A claim whose newly billable items don't fit the account's remaining
+ * allowance (its included items, plus its overage cap when metered). The whole
+ * claim is refused and nothing is copied, so the session stays claimable.
+ */
+export class ClaimAllowanceError extends Error {
+  readonly code: "plan_item_limit" | "overage_cap";
+  readonly billingUrl = BILLING_URL;
+  readonly extensions: Record<string, unknown>;
+  constructor(wall: "plan_item_limit" | "overage_cap", needed: number, remaining: number) {
+    const left = remaining === 1 ? "1 item" : `${remaining} items`;
+    const asked = needed === 1 ? "1 item" : `${needed} items`;
+    super(wall === "overage_cap"
+      ? `Saving these would take ${asked}, but your spend cap leaves room for ${left} this period. Nothing was saved. Raise or remove your cap at ${BILLING_URL}, then open the link again.`
+      : `Saving these would take ${asked}, but your plan has ${left} left this period. Nothing was saved. Upgrade or add pay-as-you-go at ${BILLING_URL}, then open the link again.`);
+    this.name = "ClaimAllowanceError";
+    this.code = wall;
+    this.extensions = { ...errorExtensions({ code: wall, category: "permission" }), needed, remaining, billingUrl: BILLING_URL };
+  }
+}
 export class ReadOnlyAccountError extends Error {
   readonly code = "plan_free";
   readonly status = 403;
