@@ -143,9 +143,15 @@ test("the v2 floor is one-way; only staging can remove it, and only before any v
 test("the console candidate check passes an R1 image and refuses an older one", async () => {
   const logs: string[] = [];
   const respond = (status: number, body: unknown) => async () => new Response(JSON.stringify(body), { status });
-  await verify({ candidateUrl: "https://c", headers: {}, log: (m: string) => logs.push(m),
-    fetch: respond(200, { ok: true, generationProtocol: 1, minProtocol: 2, effectiveProtocol: 2 }) });
+  // A good candidate: a complete health report, and a pricing page with Bronze at $10.
+  const pricing = '<table><tr data-plan="demo"><th>Bronze</th><td data-field="monthly">$10</td></tr></table>';
+  const good = async (url: string) => url.endsWith("/pricing")
+    ? new Response(pricing, { status: 200 })
+    : new Response(JSON.stringify({ ok: true, generationProtocol: 1, minProtocol: 2, effectiveProtocol: 2, missingPaidPriceEnvs: [], freePlanEnforcement: "off" }), { status: 200 });
+  await verify({ candidateUrl: "https://c", headers: {}, log: (m: string) => logs.push(m), fetch: good });
   assert.match(logs[0], /effective 2, floor 2/);
+  await assert.rejects(verify({ candidateUrl: "https://c", headers: {}, log: () => {},
+    fetch: respond(200, { ok: true, minProtocol: 2, effectiveProtocol: 2 }) }), /no missingPaidPriceEnvs report/);
   await assert.rejects(verify({ candidateUrl: "https://c", headers: {}, log: () => {}, fetch: respond(404, {}) }), /expected 200, got 404/);
   await assert.rejects(verify({ candidateUrl: "https://c", headers: {}, log: () => {}, fetch: respond(200, { ok: true }) }), /no protocol report/);
   await assert.rejects(verify({ candidateUrl: "https://c", headers: {}, log: () => {},
