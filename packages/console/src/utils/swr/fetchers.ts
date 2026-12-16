@@ -516,6 +516,7 @@ export const loadItems = async ({ user, lang, mark, client: clientId }) => {
         created
         updated
         sharedWith
+        sharedFrom
         client
         upstreamLangs
         connectionId

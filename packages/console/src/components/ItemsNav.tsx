@@ -480,7 +480,7 @@ const ItemsNav = forwardRef(function ItemsNav({ items, selectedItemId, onSelectI
                     <span className="truncate">{item.name}</span>
                     {/* Show icon if item was shared with the user */}
                     {item.sharedFrom && (
-                      <UserIcon className="h-3 w-3 ml-1 text-gray-400 flex-shrink-0" title={`From ${item.sharedFrom}`} />
+                      <UserIcon className="h-3 w-3 ml-1 text-gray-400 flex-shrink-0" title={`Shared by ${item.sharedFrom}`} />
                     )}
                   </button>
                   { item.id === showId &&

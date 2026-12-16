@@ -162,6 +162,8 @@ const typeDefs = `
     created: String!
     updated: String
     sharedWith: [String]
+    # The uid of the account that shared this copy, for a shared copy.
+    sharedFrom: String
     client: String
     upstreamLangs: [String!]
     task: Task
