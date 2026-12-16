@@ -10,7 +10,11 @@ import { mintClaimToken } from "./lib/claim-token.js";
 import { db } from "./db.js";
 import { assertCanAuthor } from "./access.js";
 import { freePlanEnforced } from "./lib/account-access.js";
-import { accountFirstCompletion, billingRefs, type BillingEvent } from "./billing.js";
+import { accountFirstCompletion, billingRefs, periodStartFor, type BillingEvent } from "./billing.js";
+import { currentEnv } from "./lib/token-usage-service.js";
+import { isLanguageSponsored } from "./lib/languages.js";
+import { DEFAULT_PLAN, effectiveIncludedItems, isHardCappedFor } from "./lib/plans-config.js";
+import { ClaimAllowanceError, ForbiddenError } from "./errors.js";
 import { processEffectsFor, recordEffect } from "./effects.js";
 import { emitEvent } from "./lib/funnel-events.js";
 import {
@@ -264,6 +268,107 @@ function claimMarkerRef(sourceItemId: string) {
   return db().collection(CLAIM_MARKERS).doc(sourceItemId);
 }
 
+// The accounted claim (enforcement on): one transaction that reads each source
+// item's claim marker, the account's subscription and its period counter, then
+// either writes every unclaimed copy with its marker, usage row, counter and
+// meter intent, or refuses with nothing written. Because the capacity check and
+// the writes share the transaction, concurrent claims can't spend the same
+// allowance: the later one re-reads the counter and fits or is refused.
+//
+// Links are single-owner here: an item another account already claimed is
+// skipped, and a session claimed entirely by someone else is refused.
+// Sponsored items are copied and recorded at units: 0. They use none of the
+// allowance and aren't metered, and their sponsor (charged when the trial item
+// was made) isn't charged again.
+async function accountedClaim<P extends { sourceId: string; lang: string; timestamp: number; targetRef: any; newId: string; claimedItem: Record<string, any>; unmarked: boolean }>({
+  auth, claimId, sessionNamespace, prepared, liveDocs, now,
+}: {
+  auth: AuthArg;
+  claimId: string;
+  sessionNamespace: string;
+  prepared: P[];
+  liveDocs: { id: string }[];
+  now: number;
+}): Promise<{ written: P[]; earlier: any[]; events: BillingEvent[] }> {
+  // Item, marker, usage row and meter intent per copy, plus the counter: keep
+  // well inside Firestore's 500 writes per transaction.
+  if (prepared.length > MAX_ACCOUNTED_CLAIM) {
+    throw new Error(`This session has ${prepared.length} items, more than the ${MAX_ACCOUNTED_CLAIM} one claim can save. Contact support to save them.`);
+  }
+  const baseRefs = billingRefs({ uid: auth.uid });
+  const allMarkerRefs = liveDocs.map((d) => claimMarkerRef(d.id));
+  return db().runTransaction(async (tx) => {
+    const markerSnaps = allMarkerRefs.length > 0 ? await tx.getAll(...allMarkerRefs) : [];
+    const markers = new Map<string, any>();
+    for (const m of markerSnaps) if (m.exists) markers.set(m.id, m.data());
+    const fenceOn = prepared.some((p) => p.unmarked) ? await readMarksFence(tx) : true;
+    const userSnap = await tx.get(baseRefs.user);
+    const usageSnap = await tx.get(baseRefs.usage);
+
+    const earlier = [...markers.values()].filter((m) => m?.uid === auth.uid && typeof m.itemId === "string");
+    const toWrite = prepared.filter((p) => !markers.has(p.sourceId));
+    if (toWrite.length === 0 && earlier.length === 0 && markers.size > 0) {
+      throw new ForbiddenError("These items were already saved to another account.");
+    }
+
+    // Capacity: the billable copies must fit what's left this period.
+    const env = currentEnv();
+    const isBillable = (lang: string) => env !== "local" && !isLanguageSponsored(lang);
+    const needed = toWrite.filter((p) => isBillable(p.lang)).length;
+    const userData = userSnap.exists ? userSnap.data() || {} : {};
+    const subscription = userData.subscription || {};
+    if (needed > 0) {
+      const at = new Date(now);
+      const plan = subscription.plan || DEFAULT_PLAN;
+      const counter = usageSnap.exists ? usageSnap.data() || {} : {};
+      const lastReset = counter.lastReset ? new Date(counter.lastReset) : null;
+      const used = lastReset && lastReset >= periodStartFor(subscription, at) ? Number(counter.currentMonthTotal) || 0 : 0;
+      const included = effectiveIncludedItems(plan, subscription, at);
+      const hardCapped = isHardCappedFor(plan, subscription);
+      const cap = typeof subscription.overageLimitItems === "number" ? subscription.overageLimitItems : null;
+      const total = hardCapped ? included : cap === null ? Infinity : included + cap;
+      if (used + needed > total) {
+        throw new ClaimAllowanceError(hardCapped ? "plan_item_limit" : "overage_cap", needed, Math.max(0, total - used));
+      }
+    }
+
+    // Writes. The counter is threaded through the copies and written once.
+    let usage: { exists: boolean; data(): any } = usageSnap;
+    let counterDoc: any = null;
+    const capture = {
+      set(ref: any, data: any, opts?: any) {
+        if (ref.path === baseRefs.usage.path) {
+          counterDoc = data;
+          usage = { exists: true, data: () => data };
+          return capture;
+        }
+        opts ? tx.set(ref, data, opts) : tx.set(ref, data);
+        return capture;
+      },
+    };
+    const events: BillingEvent[] = [];
+    for (const p of toWrite) {
+      const item: Record<string, any> = { ...p.claimedItem, billed: true, billedTaskId: null, billedAt: p.timestamp, billedBy: "claim" };
+      tx.set(p.targetRef, p.unmarked ? { ...item, ...newUnmarkedFields(fenceOn, item.mark) } : item);
+      tx.set(claimMarkerRef(p.sourceId), { uid: auth.uid, itemId: p.newId, lang: p.lang, claimId, sessionNamespace, at: p.timestamp });
+      const refs = { ...billingRefs({ uid: auth.uid, lang: p.lang }), sponsorUid: null, sponsorUser: null, sponsorUsage: null };
+      const accounted = accountFirstCompletion(capture as any, {
+        auth, itemId: p.newId, taskId: "claim", lang: p.lang, client: "console", source: "claim",
+        now: new Date(p.timestamp), refs, reads: { user: userSnap, usage },
+      });
+      for (const e of accounted.effects) {
+        recordEffect(tx, e.id, { kind: e.kind, sourceId: claimId, uid: auth.uid, itemId: p.newId, payload: e.payload, now: p.timestamp });
+      }
+      events.push(...accounted.events);
+    }
+    if (counterDoc) tx.set(baseRefs.usage, counterDoc);
+    return { written: toWrite, earlier, events };
+  });
+}
+
+// Four writes per copy plus the counter, under Firestore's 500.
+export const MAX_ACCOUNTED_CLAIM = 120;
+
 export async function claimFreePlanSession({
   auth,
   trialAuth,
@@ -289,9 +394,11 @@ export async function claimFreePlanSession({
   // the session's items stay claimable. Off, this reads and refuses nothing.
   await assertCanAuthor(auth, "claim");
 
-  // With enforcement on, each newly saved item counts once against the
-  // claimer's allowance (the price sheet's "a temporary item that becomes
-  // permanent"). Off, claims stay uncounted as before.
+  // With enforcement on, a claim is accounted: each newly saved item counts
+  // once against the claimer's allowance (the price sheet's "a temporary item
+  // that becomes permanent"), the whole claim must fit what's left, and each
+  // source item can be claimed once, by one account. Off, claims work as they
+  // always have: sign-in only, uncounted, and repeatable.
   const counting = freePlanEnforced() && !auth.freePlan;
 
   const snapshot = await db()
@@ -299,21 +406,19 @@ export async function claimFreePlanSession({
     .where("freePlan", "==", true)
     .where("sessionNamespace", "==", sessionNamespace)
     .get();
-
-  // Each source item is claimed at most once. The marker lives in its own
-  // collection, keyed by the source id, so the trial's items are only read. A
-  // retry, an overlapping request or a second claim of the same session copies
-  // only what hasn't been claimed; the claimer's earlier copies are returned
-  // again so the claim page can still open them.
   const liveDocs = snapshot.docs.filter((doc) => {
     const data = doc.data();
     return !(typeof data.expiresAt === "number" && data.expiresAt <= now);
   });
+
+  // Accounted claims skip items already claimed (read again, authoritatively,
+  // inside the transaction below), so a retry does no classification or fetch.
   const claimed = new Map<string, any>();
-  if (liveDocs.length > 0) {
+  if (counting && liveDocs.length > 0) {
     const markers = await db().getAll(...liveDocs.map((doc) => claimMarkerRef(doc.id)));
     for (const m of markers) if (m.exists) claimed.set(m.id, m.data());
   }
+  const pending = liveDocs.filter((doc) => !claimed.has(doc.id));
 
   // With RESPONDENT_SESSIONS on, every item is classified from its canonical task before
   // anything is copied (claimPlan): a survey response keeps its demonstrated session, or is
@@ -321,29 +426,20 @@ export async function claimFreePlanSession({
   // copied. With it off, every item is copied as before, never carrying a session.
   const plans = new Map<string, ClaimPlan>();
   if (respondentSessionsEnabled()) {
-    for (const doc of liveDocs) {
-      if (claimed.has(doc.id)) continue;
+    for (const doc of pending) {
       plans.set(doc.id, await claimPlan(doc.id, doc.data(), trialAuth));
     }
   }
   const sessions: ClaimSessionReport[] = [];
 
-  let transferred = 0;
-  const items: { id: string; lang: string; created: number }[] = [];
-  const claimedPairs: { from: string; to: string }[] = [];
-  // An earlier claim of this item by the same account: return that copy.
-  const returnEarlier = (marker: any) => {
-    if (marker?.uid === auth.uid && typeof marker.itemId === "string") {
-      items.push({ id: marker.itemId, lang: String(marker.lang || ""), created: Number(marker.at) || 0 });
-    }
+  // Build each copy (no writes yet).
+  type Prepared = {
+    sourceId: string; plan: ClaimPlan | undefined; lang: string; timestamp: number;
+    targetRef: ReturnType<ReturnType<typeof db>["doc"]>; newId: string;
+    claimedItem: Record<string, any>; unmarked: boolean;
   };
-  for (const doc of liveDocs) {
+  const prepare = async (doc: (typeof liveDocs)[number]): Promise<Prepared> => {
     const data = doc.data();
-    if (claimed.has(doc.id)) {
-      returnEarlier(claimed.get(doc.id));
-      continue;
-    }
-
     // The lazy repost in getItem/getItems needs an accurate AST. The taskId on
     // the doc is authoritative (api.graffiticode.org owns the canonical task),
     // so prefer fetching code fresh through trial auth over trusting the
@@ -413,56 +509,42 @@ export async function claimFreePlanSession({
     // A survey response keeps its demonstrated session: the copy is the same respondent's
     // response under a new holder (holding it doesn't make the holder its author).
     if (plan?.kind === "survey" && plan.session !== null) claimedItem[RESPONDENT_SESSION_FIELD] = plan.session;
+    return { sourceId: doc.id, plan, lang: String(data.lang || ""), timestamp, targetRef, newId, claimedItem, unmarked };
+  };
+  const prepared: Prepared[] = [];
+  for (const doc of pending) prepared.push(await prepare(doc));
 
-    const lang = String(data.lang || "");
-    if (counting) {
-      // Counted here, once; recordBillableItem skips billed items and claim
-      // copies, so the lazy repost under this account doesn't count it again.
-      claimedItem.billed = true;
-      claimedItem.billedTaskId = null;
-      claimedItem.billedAt = timestamp;
-      claimedItem.billedBy = "claim";
-    }
-    // The creator's accounting only: a sponsored language's sponsor was charged
-    // when the trial item was made, and is not charged again for saving it.
-    const refs = counting ? { ...billingRefs({ uid: auth.uid, lang }), sponsorUid: null, sponsorUser: null, sponsorUsage: null } : null;
-    const markerRef = claimMarkerRef(doc.id);
-    // The copy, its claim marker and (when counting) the usage row, the counter
-    // and the meter intent commit together: an item is claimed and counted once,
-    // or not at all. An overlapping claim of the same item finds the marker and
-    // writes nothing.
-    const result = await db().runTransaction(async (tx) => {
-      const marker = await tx.get(markerRef);
-      if (marker.exists) return { earlier: marker.data(), events: [] as BillingEvent[] };
-      const fenceOn = unmarked ? await readMarksFence(tx) : true;
-      const reads = refs ? { user: await tx.get(refs.user), usage: await tx.get(refs.usage) } : null;
-      tx.set(targetRef, unmarked ? { ...claimedItem, ...newUnmarkedFields(fenceOn, claimedItem.mark) } : claimedItem);
-      tx.set(markerRef, { uid: auth.uid, itemId: newId, lang, claimId, sessionNamespace, at: timestamp });
-      if (!refs || !reads) return { earlier: null, events: [] as BillingEvent[] };
-      const accounted = accountFirstCompletion(tx, {
-        auth, itemId: newId, taskId: "claim", lang, client: "console", source: "claim",
-        now: new Date(timestamp), refs, reads,
-      });
-      for (const e of accounted.effects) {
-        recordEffect(tx, e.id, { kind: e.kind, sourceId: claimId, uid: auth.uid, itemId: newId, payload: e.payload, now: timestamp });
-      }
-      return { earlier: null, events: accounted.events };
-    });
-    if (result.earlier) {
-      // Lost the race to an overlapping claim: nothing was written here.
-      returnEarlier(result.earlier);
-      continue;
-    }
-    for (const e of result.events) emitEvent(e.ev, e.fields);
+  let transferred = 0;
+  const items: { id: string; lang: string; created: number }[] = [];
+  const claimedPairs: { from: string; to: string }[] = [];
+  const done = (p: Prepared) => {
     transferred += 1;
-    claimedPairs.push({ from: doc.id, to: newId });
-    if (plan?.kind === "survey") sessions.push({ id: newId, sourceId: doc.id, disposition: plan.disposition });
-    items.push({ id: newId, lang: String(data.lang || ""), created: timestamp });
-  }
+    claimedPairs.push({ from: p.sourceId, to: p.newId });
+    if (p.plan?.kind === "survey") sessions.push({ id: p.newId, sourceId: p.sourceId, disposition: p.plan.disposition });
+    items.push({ id: p.newId, lang: p.lang, created: p.timestamp });
+  };
 
-  // Send the meter events this claim recorded. Best effort: the effects
-  // sweeper delivers anything left, and each id is fixed per copy.
-  if (counting && transferred > 0) await processEffectsFor(claimId);
+  if (!counting) {
+    // Unaccounted, as before: each copy in its own transaction, which reads the
+    // marks fence (marks.ts). No marker, so the link works again, for anyone.
+    for (const p of prepared) {
+      await db().runTransaction(async (tx) => {
+        const fenceOn = p.unmarked ? await readMarksFence(tx) : true;
+        tx.set(p.targetRef, p.unmarked ? { ...p.claimedItem, ...newUnmarkedFields(fenceOn, p.claimedItem.mark) } : p.claimedItem);
+      });
+      done(p);
+    }
+  } else {
+    const accounted = await accountedClaim({ auth, claimId, sessionNamespace, prepared, liveDocs, now });
+    for (const p of accounted.written) done(p);
+    // This account's earlier copies of the session's items, returned again so
+    // the claim page can open them.
+    for (const m of accounted.earlier) items.push({ id: m.itemId, lang: String(m.lang || ""), created: Number(m.at) || 0 });
+    for (const e of accounted.events) emitEvent(e.ev, e.fields);
+    // Send the meter events this claim recorded. Best effort: the effects
+    // sweeper delivers anything left, and each id is fixed per copy.
+    if (accounted.written.length > 0) await processEffectsFor(claimId);
+  }
 
   items.sort((a, b) => b.created - a.created);
   logClaimEvent({ outcome: "ok", transferred, session: sessionNamespace, claimId, items: claimedPairs });
