@@ -12,21 +12,29 @@ changed (`starter` is retained but discontinued).
 
 | Display | Internal id | Base $/mo (advance) | Included items/mo | Overage (arrears) |
 |---|---|---:|---:|---:|
-| Bronze | `demo` | $0 | 25 | $0.40 / item — **requires enrollment**, see below |
+| Bronze | `demo` | $10 (monthly only) | 25 | $0.40 / item |
 | Silver | `pro` | $100 | 500 | $0.20 / item |
 | Gold | `teams` | $1,000 | 10,000 | $0.10 / item |
 | Platinum | `platinum` | $10,000 | 200,000 | $0.05 / item |
 
-Bronze was called "Free" until pay-as-you-go landed; the internal id stays `demo` (it is written into
-every `users/{uid}.subscription.plan` doc and the `PlanId` union). Its overage rate is deliberately the
-*highest* — pay-as-you-go is the bridge past the wall, not a cheaper substitute for a subscription.
+Bronze was called "Free", then had a $0 pay-as-you-go base, and since 2026-12-15 costs **$10/mo**. The
+internal id stays `demo` (it is written into every `users/{uid}.subscription.plan` doc and the `PlanId`
+union). Its overage rate is deliberately the *highest* — move up a tier when volume makes it cheaper.
 
-## Bronze is two states
+## Bronze subscribed vs. unsubscribed
 
 | State | Signal | Behavior |
 |---|---|---|
-| Unenrolled | no `subscription.stripeSubscriptionId` | hard cap at `includedItems` |
-| Pay-as-you-go | active `demo` subscription | 25 free, then $0.40/item up to the customer's cap |
+| Unsubscribed | no `subscription.stripeSubscriptionId` | hard cap at `includedItems` (25) — **for now**; requiring a subscription to create or claim is planned follow-up work |
+| Subscribed | active `demo` subscription | $10/mo, 25 included, then $0.40/item up to the customer's cap |
+
+The $10 base price has its own lookup key, **`gc_bronze_monthly`**, and env var
+**`STRIPE_BRONZE_MONTHLY_PRICE_ID`**. The legacy $0 price (`gc_demo_monthly`,
+`STRIPE_FREE_MONTHLY_PRICE_ID`) is **still mapped to `demo`** by `priceIdToPlan` so any old $0
+subscription and its webhooks keep resolving; keep that env var set. `stripeBasePriceId('demo')` never
+returns the legacy price, so nothing new is sold on it.
+
+The rest of this section describes the legacy $0 enrollment, kept for any subscription still on it.
 
 **We capture payment details at exactly two moments, never earlier:** when the customer hits the 25-item
 wall, and when they set a spend cap (`POST /api/payments/overage-limit` answers **402
@@ -45,7 +53,15 @@ Read the state with `payAsYouGoEnabled(subscription)` / `isHardCappedFor(plan, s
 (`plans-config.ts`), never bare `isHardCapped(plan)` — that one can't see the enrollment and answers
 "capped" for every Bronze account. That is the safe direction, which is why it still exists.
 
-### First-period anchoring (do not remove)
+### First-period anchoring — legacy $0 price only (do not remove)
+
+Applies **only** to a `customer.subscription.created` whose base item is the configured
+`STRIPE_FREE_MONTHLY_PRICE_ID` — that price id is the sole test (`subscriptionPeriod()` in
+`src/lib/subscription-period.ts`). A paid $10 Bronze subscription is not anchored at Checkout, so the
+webhook stores **Stripe's own period, read from the base item**. Anchoring it would stretch the gate's first
+window to almost two months and count free pre-signup items as overage the invoice never bills. The spend
+cap is set for every new Bronze subscription (Checkout's `overageLimitUsd`, else $10), independent of
+anchoring.
 
 Stripe stamps `current_period_start` at the moment of enrollment. The gate counts usage from
 `currentPeriodStart`, so storing that verbatim would hide every item the customer already created this
@@ -55,7 +71,7 @@ every month they re-enrolled. So:
 - Checkout sets `subscription_data.billing_cycle_anchor_config = { day_of_month: 1 }`, making Stripe's own
   periods calendar-aligned from period 2 onward;
 - the `customer.subscription.created` handler writes the **calendar-month start** as
-  `subscription.currentPeriodStart` for the **first** period only.
+  `subscription.currentPeriodStart` for the **first** period only — and only on the legacy $0 price.
 
 From the first renewal the stored and Stripe periods agree and the special case stops applying.
 
@@ -235,7 +251,8 @@ customer has no *other* active/trialing sub (guards against out-of-order cancel-
 
 ## Env vars
 
-Base + metered price ids per paid tier, resolved by `plans-config.ts`:
+Base + metered price ids per paid tier, resolved by `plans-config.ts` (Bronze: `STRIPE_BRONZE_MONTHLY_PRICE_ID`,
+set in `deploy.json`, plus the legacy `STRIPE_FREE_MONTHLY_PRICE_ID` and `STRIPE_FREE_METER_PRICE_ID`):
 `STRIPE_PRO_MONTHLY_PRICE_ID`, `STRIPE_PRO_ANNUAL_PRICE_ID`, `STRIPE_PRO_METER_PRICE_ID`, and the
 `STRIPE_TEAMS_*` / `STRIPE_PLATINUM_*` equivalents; plus `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`,
 `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` (build-time). In prod these are env vars on the `console` Cloud Run
@@ -257,8 +274,11 @@ npx tsx scripts/reconcile-item-metering.ts --cycle last|current [--uid <uid>] [-
 STRIPE_SECRET_KEY=sk_... npx tsx scripts/setup-item-pricing.ts [--dry-run]
 
 # End-to-end invoice proof via a Stripe test clock (creates a sub, reports usage, advances a cycle).
+# Compares the RENEWAL invoice's actual total with the expected one and exits 1 on a mismatch.
 set -a; . ./.env.local; set +a
 npx tsx scripts/verify-item-invoice.ts --plan pro --items 600      # expect $120
+npx tsx scripts/verify-item-invoice.ts --plan demo --items 25      # expect $10
+npx tsx scripts/verify-item-invoice.ts --plan demo --items 30      # expect $12
 
 # Cutover: zero every account's usage counter + resync subscription.units to item allowances.
 # Runs against prod Firestore — unset FIRESTORE_EMULATOR_HOST.

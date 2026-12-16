@@ -8,6 +8,8 @@ interface SubscriptionData {
   status: 'active' | 'canceled' | 'past_due' | 'trialing' | 'none';
   plan: 'demo' | 'starter' | 'pro' | 'teams';
   interval: 'monthly' | 'annual' | null;
+  hasActiveSubscription?: boolean;
+  basePriceUsd?: number | null;
   currentPeriodEnd?: string;
   cancelAtPeriodEnd?: boolean;
   trialEnd?: string;
@@ -92,9 +94,11 @@ export default function SubscriptionCard() {
   }
 
   const plan = planDetails[subscription.plan] || planDetails.demo;
-  const currentPrice = subscription.interval && plan.price && typeof plan.price === 'object'
-    ? plan.price[subscription.interval]
-    : plan.price && typeof plan.price === 'number' ? plan.price : 0;
+  const unsubscribed = !subscription.hasActiveSubscription;
+  const currentPrice = unsubscribed
+    ? 0
+    : subscription.basePriceUsd ?? plan.price[subscription.interval ?? 'monthly'];
+  const legacyFreePlan = subscription.plan === 'demo' && currentPrice === 0;
 
   // Units are always monthly (reset monthly even for annual plans)
   const displayUnits = plan.monthlyUnits;
@@ -113,13 +117,13 @@ export default function SubscriptionCard() {
 
   // Bronze is two states, and the pill is the only place they're visible at a
   // glance: no card on file is genuinely free, a card on file meters overage.
-  const isPayAsYouGo = subscription.plan === 'demo' &&
+  const isPayAsYouGo = legacyFreePlan && subscription.plan === 'demo' &&
     (subscription.status === 'active' || subscription.status === 'trialing');
 
   const getStatusLabel = () => {
     if (isPayAsYouGo) return 'Pay as you go';
-    if (subscription.status === 'none') return 'Free';
-    if (subscription.plan === 'demo') return 'Free';
+    if (unsubscribed) return 'Free';
+    if (legacyFreePlan && subscription.plan === 'demo') return 'Free';
     if (subscription.status === 'active' || subscription.status === 'trialing') return 'Active';
     if (subscription.status === 'past_due') return 'Past Due';
     if (subscription.status === 'canceled') return 'Canceled';
@@ -143,12 +147,12 @@ export default function SubscriptionCard() {
           <div>
             <dt className="text-sm font-medium text-gray-500">Plan</dt>
             <dd className="mt-1 text-2xl font-semibold text-gray-900">
-              {plan.name}
+              {unsubscribed ? 'Free' : plan.name}
             </dd>
             <dd className="mt-1 text-sm text-gray-600">
               {displayUnits.toLocaleString()} items per month
             </dd>
-            {subscription.plan === 'demo' && (
+            {legacyFreePlan && subscription.plan === 'demo' && (
               <dd className="mt-1 text-xs text-gray-500">
                 {isPayAsYouGo ? 'Then billed per item.' : 'No credit card required.'}
               </dd>
@@ -193,7 +197,7 @@ export default function SubscriptionCard() {
               <dd className="mt-1 text-sm text-gray-600">
                 {subscription.cancelAtPeriodEnd
                   ? 'Subscription ends'
-                  : subscription.plan === 'demo'
+                  : subscription.plan === 'demo' && (legacyFreePlan || unsubscribed)
                   ? 'Usage resets'
                   : subscription.status === 'trialing'
                   ? 'First payment due'

@@ -8,6 +8,7 @@ import { emitPlanChanged, emitEvent, actor } from '@graffiticode-app/core/lib/fu
 import { verifyStripeEvent } from '../../../lib/stripe-webhook-verify';
 import { withInstallation } from "../../../lib/with-installation";
 import { reconcileModeFromEnv } from '../../../lib/billing-payment-methods';
+import { subscriptionPeriod, bronzeCreatedCap } from '../../../lib/subscription-period';
 import { firestoreCustomerLock } from '../../../lib/billing-customer-lock';
 import { RECONCILE_ON, eventCustomerId, firestoreReconcileQueue, runReconcileWork } from '../../../lib/billing-reconcile-queue';
 
@@ -150,7 +151,6 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         // Get plan details. A subscription may carry two prices (flat base +
         // metered overage); match the base price to resolve the plan.
         const items = subscription.items.data as any[];
-        const firstItem = items[0];
 
         // NEVER fall back to DEFAULT_PLAN for an unmappable price.
         //
@@ -184,40 +184,21 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         }
         const planInfo = { name: planName, units: includedItemsFor(planName) };
 
-        // API-version resilience: current_period_start/end moved from the
-        // Subscription to its items in 2025-03-31.basil. Read the top-level
-        // field (<=2024 payloads) or fall back to the first item (>=basil,
-        // incl. the account-default 2026 endpoint). Guard undefined so a
-        // missing value never yields an "Invalid Date".
-        const sub = subscription as any;
-        const periodStart = sub.current_period_start ?? firstItem?.current_period_start;
-        const periodEnd = sub.current_period_end ?? firstItem?.current_period_end;
+        // The base item resolves the plan and supplies the period. Only a new
+        // subscription on the legacy $0 Bronze price (STRIPE_FREE_MONTHLY_PRICE_ID)
+        // anchors its first period to the calendar month; see subscription-period.ts.
+        const period = subscriptionPeriod({
+          eventType: event.type,
+          subscription,
+          planOf: (id) => priceIdToPlan(id),
+          legacyFreePriceId: process.env.STRIPE_FREE_MONTHLY_PRICE_ID,
+        });
 
-        // Pay-as-you-go enrollment on a hard-capped tier (Bronze): the customer
-        // just put a card behind a $0-base plan by completing Checkout.
-        const isEnrollment = event.type === 'customer.subscription.created' &&
+        // A new Bronze subscription (the $10 plan, or a legacy $0 enrollment)
+        // starts at the cap the customer chose in Checkout, else the plan's
+        // default. Independent of the period anchoring above.
+        const isBronzeCreated = event.type === 'customer.subscription.created' &&
           getPlan(planInfo.name).hardCap;
-
-        // FIRST-PERIOD ANCHORING — do not "simplify" this away.
-        //
-        // Stripe stamps current_period_start = the moment of enrollment. The
-        // gate (checkItemCreateAllowed) counts usage from currentPeriodStart, so
-        // storing Stripe's value verbatim would make every item the customer
-        // already created this month invisible — a user who enrolls at item 25
-        // on the 20th would be handed 25 fresh included items, free, and again
-        // every month they re-enrolled. Anchor the FIRST period to the calendar
-        // month they actually spent those items in. billing_cycle_anchor_config
-        // (day_of_month: 1, set at Checkout) makes Stripe's own periods
-        // calendar-aligned from period 2 on, so the two agree from then.
-        const enrollmentNow = new Date();
-        const calendarMonthStart = new Date(Date.UTC(
-          enrollmentNow.getUTCFullYear(),
-          enrollmentNow.getUTCMonth(),
-          1,
-        ));
-        const storedPeriodStart = isEnrollment
-          ? calendarMonthStart.toISOString()
-          : (periodStart ? new Date(periodStart * 1000).toISOString() : null);
 
         // Build update object
         const updateData: Record<string, any> = {
@@ -225,27 +206,26 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
           'subscription.plan': planInfo.name,
           'subscription.units': planInfo.units,
           'subscription.stripeSubscriptionId': subscription.id,
-          'subscription.currentPeriodStart': storedPeriodStart,
-          'subscription.currentPeriodEnd': periodEnd ? new Date(periodEnd * 1000).toISOString() : null,
+          'subscription.currentPeriodStart': period.currentPeriodStart,
+          'subscription.currentPeriodEnd': period.currentPeriodEnd,
           'subscription.cancelAtPeriodEnd': subscription.cancel_at_period_end,
           'subscription.updatedAt': new Date().toISOString(),        };
 
-        // The spend cap chosen during enrollment. It rides on the subscription's
+        // The spend cap chosen at Checkout. It rides on the subscription's
         // metadata (not the session's) precisely so an abandoned Checkout writes
         // nothing — see create-checkout-session.ts.
-        // Checkout always sends one; the plan default covers anything that doesn't.
-        const capUsdRaw = subscription.metadata?.overageLimitUsd;
-        if (isEnrollment) {
-          const requested = Number(capUsdRaw);
-          const capUsd = capUsdRaw && requested > 0 ? requested : defaultOverageCapUsd(planInfo.name);
-          const capItems = capUsd != null ? overageDollarsToItems(planInfo.name, capUsd) : null;
-          if (capItems != null) {
-            updateData['subscription.overageLimitItems'] = capItems;
-            updateData['subscription.overageLimitUsd'] = capUsd;
+        if (isBronzeCreated) {
+          const cap = bronzeCreatedCap(subscription.metadata?.overageLimitUsd, planInfo.name, {
+            defaultOverageCapUsd,
+            overageDollarsToItems,
+          });
+          if (cap) {
+            updateData['subscription.overageLimitItems'] = cap.overageLimitItems;
+            updateData['subscription.overageLimitUsd'] = cap.overageLimitUsd;
           } else {
             console.error(
-              `[stripe-webhook] subscription ${subscription.id}: could not convert enrollment cap ` +
-              `"${capUsdRaw}" to items for plan ${planInfo.name}; leaving the cap unset (uncapped).`,
+              `[stripe-webhook] subscription ${subscription.id}: could not convert the Checkout cap ` +
+              `to items for plan ${planInfo.name}; leaving the cap unset (uncapped).`,
             );
           }
         }
@@ -253,7 +233,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         // A new paid subscription starts capped at its base fee, unless the
         // account already has a cap (or an explicit "no cap"). quick-subscribe
         // writes the same default; this is the path that covers Checkout.
-        if (event.type === 'customer.subscription.created' && !isEnrollment) {
+        if (event.type === 'customer.subscription.created' && !isBronzeCreated) {
           const cap = defaultOverageCapFor(planInfo.name, userData?.subscription);
           if (cap) {
             updateData['subscription.overageLimitUsd'] = cap.overageLimitUsd;
@@ -271,7 +251,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         // The plan write is the one place every Stripe path converges, so this
         // is where the funnel event belongs — not on each webhook type.
         const previousPlan = userData?.subscription?.plan ?? DEFAULT_PLAN;
-        if (isEnrollment && previousPlan === planInfo.name) {
+        if (isBronzeCreated && previousPlan === planInfo.name) {
           // Enrolling in pay-as-you-go is not a plan change — the tier is the
           // same on both sides. Reporting it as one would show up in the funnel
           // as a demo→demo "upgrade" worth $0 and inflate the plan-change count.

@@ -258,8 +258,9 @@ export default function PricingPlans({ onSubscriptionChange }: PricingPlansProps
   };
 
   const handleSubscribe = async (planId: string) => {
-    if (planId === 'demo' && !sub.hasActiveSubscription) return;
-    if (planId === 'demo' && sub.hasActiveSubscription) {
+    const plan = plans.find((candidate) => candidate.id === planId);
+    if (plan?.isFree && !sub.hasActiveSubscription) return;
+    if (plan?.isFree && sub.hasActiveSubscription) {
       // On Bronze already: the only "subscription" is the pay-as-you-go
       // enrollment, so cancelling drops them back to the included-items cap
       // rather than changing tier. Confirm it, since the button next to it
@@ -276,8 +277,7 @@ export default function PricingPlans({ onSubscriptionChange }: PricingPlansProps
     setProcessing(true);
 
     const isChangingInterval = sub.hasActiveSubscription && planId === sub.currentUserPlan && billingInterval !== sub.currentBillingInterval;
-    const wouldBeUpgrade = sub.currentUserPlan === 'demo' ||
-      isUpgrade(sub.currentUserPlan, planId as PlanId) ||
+    const wouldBeUpgrade = isUpgrade(sub.currentUserPlan, planId as PlanId) ||
       (isChangingInterval && sub.currentBillingInterval === 'monthly' && billingInterval === 'annual');
 
     try {

@@ -99,21 +99,21 @@ export function planDisplay(terms: Record<PlanId, PublicPlan>): PlanDisplay {
   //   - Bronze's included 25 need no card at all. A card (with a spend cap,
   //     $10 by default) buys ADDITIONAL items, nothing else;
   //   - you move up a tier exactly when it lowers your per-item cost.
+  const bronzeIsFree = terms.demo.basePriceMonthly === 0;
   const plans: Plan[] = [
     {
       id: 'demo',
       name: terms.demo.displayName,
-      // Keep the word "free" in the note even though the plan is now named Bronze
-      // — it's the zero-price signal that makes the tier convert. Only the plan
-      // NAME moved; what you pay to start did not.
       monthlyPrice: terms.demo.basePriceMonthly,
       annualPrice: terms.demo.basePriceAnnual,
-      listPrice: 10,
+      ...(bronzeIsFree ? { listPrice: 10 } : {}),
       monthlyUnits: terms.demo.includedItems,
       additionalItem: terms.demo.overageRatePerItem,
-      note: `The on-ramp — the first ${fmt(terms.demo.includedItems)} items each month are free, with no credit card. A card is required only to create additional items, along with a monthly spend cap; move to ${terms.pro.displayName} when volume makes the flat rate cheaper.`,
-      cta: 'Current Plan',
-      isFree: true,
+      note: bronzeIsFree
+        ? `The on-ramp — the first ${fmt(terms.demo.includedItems)} items each month are free, with no credit card. A card is required only to create additional items, along with a monthly spend cap; move to ${terms.pro.displayName} when volume makes the flat rate cheaper.`
+        : `Your monthly fee includes ${fmt(terms.demo.includedItems)} items. Additional items cost ${rate('demo')} each. Consider ${terms.pro.displayName} if you need more items.`,
+      cta: bronzeIsFree ? 'Current Plan' : `Choose ${terms.demo.displayName}`,
+      isFree: bronzeIsFree,
     },
     {
       id: 'pro',

@@ -25,6 +25,11 @@ const nextConfig = {
       destination: `/api/brand-image/${name}`,
     }));
     return { beforeFiles, afterFiles: [{
+      // Public pricing, readable signed out and by crawlers. Served by an API
+      // route for the same reason as /r/ below (src/pages/api/pricing.ts).
+      source: "/pricing",
+      destination: "/api/pricing",
+    }, {
       source: "/docs",
       destination: "https://docs.graffiticode.com",
     }, {

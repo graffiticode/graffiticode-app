@@ -37,17 +37,14 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       return res.status(400).json({ error: 'Missing required parameters' });
     }
 
-    // Bronze pay-as-you-go enrollment: the base fee is $0 and only a monthly
-    // price exists, so an "annual" request here is a client bug, not a choice.
+    // Bronze is monthly only and starts with an overage spend cap.
     const planConfig = getPlan(planId);
     const isPayAsYouGoEnrollment = planConfig.hardCap && planConfig.overageRatePerItem != null;
     const effectiveInterval: BillingInterval = isPayAsYouGoEnrollment
       ? 'monthly'
       : (interval as BillingInterval);
 
-    // Enrollment is never uncapped: the customer is putting a card behind a
-    // $0-base plan, and "unlimited by default" there is how a trial user gets a
-    // four-figure surprise. No cap sent means the plan default ($10 on Bronze).
+    // No cap sent means the plan's default overage cap.
     let enrollmentCapUsd: number | null = null;
     if (isPayAsYouGoEnrollment) {
       const usd = overageLimitUsd == null || overageLimitUsd === ''
@@ -153,6 +150,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       { price: priceId, quantity: 1 },
     ];
     const meterPriceId = stripeMeterPriceId(planId as PlanId);
+    if (isPayAsYouGoEnrollment && !meterPriceId) {
+      return res.status(500).json({ error: 'Monthly Bronze overage pricing is not configured.' });
+    }
     if (meterPriceId) {
       lineItems.push({ price: meterPriceId });
     }
@@ -168,9 +168,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       // Allow modifying quantities, promo codes, etc
       allow_promotion_codes: true,
       billing_address_collection: 'auto',
-      // Save payment method for future use (subscription mode). On a Bronze
-      // enrollment the amount due today is $0, so this flag is the only thing
-      // making Stripe collect a card at all — the entire point of the flow.
+      // Save the payment method for future invoices.
       payment_method_collection: 'always',
       metadata: {
         userId,
@@ -189,8 +187,8 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       },
     };
 
-    if (isPayAsYouGoEnrollment) {
-      // Keep Bronze on calendar months. Usage is counted per billing period, so
+    if (isPayAsYouGoEnrollment && planConfig.basePriceMonthly === 0) {
+      // Keep free enrollments on calendar months. Usage is counted per billing period, so
       // an anchor that drifted with the enrollment date would silently move
       // everyone's reset day off the 1st and make usage reports incomparable.
       sessionConfig.subscription_data!.billing_cycle_anchor_config = { day_of_month: 1 };

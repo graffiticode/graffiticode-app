@@ -37,6 +37,28 @@ test("without a profile, billing and free-plan settings are unchanged", () => {
   assert.deepEqual(now, JSON.parse(readFileSync(SNAPSHOT, "utf8")));
 });
 
+test("Bronze checkout uses its paid price and still recognizes legacy subscription events", () => {
+  const previousPaid = process.env.STRIPE_BRONZE_MONTHLY_PRICE_ID;
+  const previousFree = process.env.STRIPE_FREE_MONTHLY_PRICE_ID;
+  try {
+    process.env.STRIPE_FREE_MONTHLY_PRICE_ID = "price_bronze_legacy";
+    delete process.env.STRIPE_BRONZE_MONTHLY_PRICE_ID;
+    assert.equal(plansConfig.stripeBasePriceId("demo", "monthly"), undefined);
+    process.env.STRIPE_BRONZE_MONTHLY_PRICE_ID = "price_bronze_legacy";
+    assert.equal(plansConfig.stripeBasePriceId("demo", "monthly"), undefined);
+    process.env.STRIPE_BRONZE_MONTHLY_PRICE_ID = "price_bronze_paid";
+    assert.equal(plansConfig.stripeBasePriceId("demo", "monthly"), "price_bronze_paid");
+    assert.equal(plansConfig.stripeBasePriceId("demo", "annual"), undefined);
+    assert.equal(plansConfig.priceIdToPlan("price_bronze_legacy"), "demo");
+    assert.equal(plansConfig.priceIdToPlan("price_bronze_paid"), "demo");
+  } finally {
+    if (previousPaid === undefined) delete process.env.STRIPE_BRONZE_MONTHLY_PRICE_ID;
+    else process.env.STRIPE_BRONZE_MONTHLY_PRICE_ID = previousPaid;
+    if (previousFree === undefined) delete process.env.STRIPE_FREE_MONTHLY_PRICE_ID;
+    else process.env.STRIPE_FREE_MONTHLY_PRICE_ID = previousFree;
+  }
+});
+
 test("with the Graffiticode profile, billing and free-plan settings are identical", { skip: !PROFILE && "integration gate: set GRAFFITICODE_PROFILE_DIR to the Graffiticode profile" }, () => {
   assert.ok(existsSync(`${PROFILE}/profile.json`), `no profile at ${PROFILE}`);
   loadInstallation({ PROFILE_DIR: PROFILE! });
