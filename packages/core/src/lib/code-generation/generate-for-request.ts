@@ -28,6 +28,8 @@
 // code-generation-service, and this module imports language-router; routing the
 // export through either of those recreates that cycle. Import the deep path.
 import { unparse } from "@graffiticode/parser";
+import { assertCanAuthor } from "../../access.js";
+import { isAccessRefusal } from "../../errors.js";
 import { getLanguageAsset, getLanguageLexicon, isLangOverridden } from "../api.js";
 import { generateCode as codeGenerationService, getRelevantExamples, extractSearchQuery } from "../code-generation-service.js";
 import {
@@ -179,6 +181,8 @@ export async function generateCodeForRequest({
     // is gated separately (assertItemCreateAllowed); this bounds iteration on an
     // item that already exists.
     await assertRevisionsRemaining(auth, itemId);
+    // A Free account can't generate or revise (the trial is outside this rule).
+    await assertCanAuthor(auth, "generate");
 
     prompt = prompt.trim();
     // What every log line in this function must use in place of `language`.
@@ -857,6 +861,8 @@ export async function generateCodeForRequest({
     // L0166, L0175, L0176, L0177, L0179 and L0180, at 282 to 103,424 chars.
     return { src: resolvedSrc, taskCode: code, taskId, language: headLang, description, changeSummary, model, provider, tier, usage, fixAttempts, errors: null, upstreamLangs, rid, ...(validation ? { validation } : {}) };
   } catch (error) {
+    // A Free account's refusal reaches the caller as itself, with its code.
+    if (isAccessRefusal(error)) throw error;
     console.error("generateCodeForRequest()", "ERROR", error);
     ragLog(rid, "request.error", { error: error.message });
     // Outermost catch: sits outside the scope where model/provider/tier are

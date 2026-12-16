@@ -1,5 +1,6 @@
 // Moved from pages/api/resolvers.ts (Phase 1: untangle inside the console).
 import { randomUUID } from "crypto";
+import { assertCanAuthor } from "./access.js";
 import { compileThroughConnection, getCommand, postCommandAnswer, recompileTask } from "./lib/task-api.js";
 import { coreConfig } from "./config.js";
 import { createPublication, deletePublication, PublicationError } from "./lib/publications.js";
@@ -430,6 +431,7 @@ export async function reconcileItemWrite({ auth, id }: { auth: AuthArg; id: stri
 // is replaced, and the caller reloads the preview.
 export async function recompileItem({ auth, id }: { auth: AuthArg; id: string }) {
   requireFullAccount(auth, "connections");
+  await assertCanAuthor(auth, "recompile");
   const itemDoc = await db().doc(`users/${auth.uid}/items/${id}`).get();
   if (!itemDoc.exists) {
     throw new Error("Item not found");

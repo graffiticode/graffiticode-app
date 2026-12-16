@@ -35,7 +35,7 @@ import { db } from "./db.js";
 import { NotFoundError, requireFullAccount } from "./errors.js";
 import { findLanguageById } from "./lib/languages.js";
 import { parseCode, postTask } from "./lib/task-api.js";
-import { assertItemCreateAllowed, isItemVisibleToFreePlan } from "./access.js";
+import { assertCanAuthor, assertItemCreateAllowed, isItemVisibleToFreePlan } from "./access.js";
 import { recordBillableItem } from "./billing.js";
 import { newItemDoc } from "./items.js";
 import { isRenderableCopy, readMarksFence, newUnmarkedFields, markedCopyMark } from "./marks.js";
@@ -124,7 +124,7 @@ export async function copyRespondentItem({ auth, itemId, name, expectedTaskId }:
     if (expectedTaskId === null) throw unsupported(typeof source.taskId === "string" && source.taskId ? "the copy didn't say which version to copy" : "it has no program");
     if (source.taskId !== expectedTaskId) throw unsupported("the item changed since it was shown");
   }
-  await assertItemCreateAllowed(auth, source.lang);
+  await assertItemCreateAllowed(auth, source.lang, "copy");
   const ref = db().collection(`users/${auth.uid}/items`).doc();
   const { lang, code } = await reconstructFreshCopy({ auth, taskId: source.taskId, label: source.lang, newItemId: ref.id });
   let posted;
@@ -148,6 +148,7 @@ const systemUids = () => [process.env.FREE_PLAN_UID, process.env.EVAL_UID].filte
 // committed together.
 export async function shareRespondentItem({ auth, itemId, targetUserId }: { auth: AuthArg; itemId: string; targetUserId: string }) {
   requireFullAccount(auth, "sharing");
+  await assertCanAuthor(auth, "share");
   const source = await readSource(auth, itemId);
   if (typeof targetUserId !== "string" || !targetUserId || systemUids().includes(targetUserId)) {
     throw new NotFoundError("Target user not found");

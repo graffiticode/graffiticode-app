@@ -3,7 +3,8 @@ import { isFreePlanItemExpired } from "./lib/workspace-adoption.js";
 import { checkItemCreateAllowed } from "./lib/usage-service.js";
 import { emitEvent, actor } from "./lib/funnel-events.js";
 import { assertWithinDailyPace, buildMonthlyQuotaError, buildRevisionLimitError, buildScopeError, maybeAlertBudget } from "./lib/free-plan-quota.js";
-import { NotFoundError } from "./errors.js";
+import { NotFoundError, ReadOnlyAccountError, type AuthorOp } from "./errors.js";
+import { freePlanEnforced, readAccess } from "./lib/account-access.js";
 import { freePlanLanguageIds, isLanguageInFreePlanScope, isLanguageOffered, isLanguageSponsored } from "./lib/languages.js";
 import { trialItemRevisionLimit } from "./lib/plans-config.js";
 import { db } from "./db.js";
@@ -40,6 +41,21 @@ export function isExpiredForFreePlan(data: any, auth: AuthArg, now = Date.now())
 }
 
 /**
+ * Refuse authoring on a Free account (no paid subscription). Separate from the
+ * creation quota: quotas apply only to new items, this applies to every
+ * authoring operation. The anonymous trial keeps its own limits and is not
+ * checked here. With FREE_PLAN_ENFORCEMENT off, nothing is read or refused.
+ */
+export async function assertCanAuthor(auth: AuthArg, op: AuthorOp, { userData }: { userData?: any } = {}): Promise<void> {
+  if (!auth || auth.freePlan) return;
+  if (!freePlanEnforced()) return;
+  const access = await readAccess(auth.uid, { userData });
+  if (access.tier === "paid") return;
+  emitEvent("wall_hit", { ...actor(auth), wall: "free_plan" });
+  throw new ReadOnlyAccountError(op, access.reason);
+}
+
+/**
  * Gate item creation against the caller's item budget, throwing when it's spent.
  *
  * One path for everyone. The anonymous trial resolves to a real account with a
@@ -49,7 +65,7 @@ export function isExpiredForFreePlan(data: any, auth: AuthArg, now = Date.now())
  * day can't burn the month, and they fail CLOSED: there's no tenant to bill and
  * no user to notify if the check itself breaks.
  */
-export async function assertItemCreateAllowed(auth: AuthArg, lang?: string): Promise<void> {
+export async function assertItemCreateAllowed(auth: AuthArg, lang?: string, op: AuthorOp = "create"): Promise<void> {
   // A language the installation doesn't offer can't start a new item. Existing
   // items in it keep working, and an offered language may still compose the
   // upstream languages it's permitted to (composesWith).
@@ -59,6 +75,7 @@ export async function assertItemCreateAllowed(auth: AuthArg, lang?: string): Pro
   if (auth.freePlan && !isLanguageInFreePlanScope(lang)) {
     throw buildScopeError(lang, freePlanLanguageIds());
   }
+  await assertCanAuthor(auth, op);
   // A sponsored item never counts against the allowance (units: 0), so a wall
   // reached by billable items must not refuse it. Uncapped by decision — a cap
   // would be evaluated against the `sponsorId` rows. The trial keeps its gate:

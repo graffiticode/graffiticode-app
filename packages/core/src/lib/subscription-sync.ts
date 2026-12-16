@@ -1,0 +1,199 @@
+/**
+ * The console's resolver: read the customer's subscriptions from Stripe, choose
+ * the canonical one, and store it with the access decision (account-access.ts).
+ *
+ * Every writer of `users/{uid}.subscription` goes through here (webhook,
+ * cancel, resume, quick-subscribe, Checkout, billing-reconcile, the item-create
+ * repair), so the cache always carries `basePriceId` and `access`, and a
+ * cancellation has one representation: Stripe's status plus
+ * `cancelAtPeriodEnd` and `cancelAt`.
+ *
+ * It reads Stripe's current state instead of applying an event's payload, so
+ * duplicate and reordered webhook deliveries converge on the same answer; a
+ * write based on an older Stripe read than the one stored is dropped
+ * (`stripeReadAt`).
+ */
+import Stripe from "stripe";
+import admin, { getFirestore } from "../utils/db/index.js";
+import { DEFAULT_PLAN, STRIPE_API_VERSION, includedItemsFor, priceIdToPlan } from "./plans-config.js";
+import { subscriptionPeriodEnd, subscriptionPeriodStart } from "./stripe-helpers.js";
+import { chooseCanonical, computeAccess, entitles, type StoredAccess, type SubLike } from "./account-access.js";
+
+/** The Stripe calls this needs (a test passes a fake). */
+export interface SyncStripe {
+  subscriptions: {
+    list(params: any): Promise<{ data: any[]; has_more?: boolean }>;
+    cancel(id: string, params?: any): Promise<any>;
+  };
+}
+
+let defaultStripe: Stripe | null | undefined;
+export function stripeFromEnv(): Stripe | null {
+  if (defaultStripe !== undefined) return defaultStripe;
+  defaultStripe = process.env.STRIPE_SECRET_KEY
+    ? new Stripe(process.env.STRIPE_SECRET_KEY, { apiVersion: STRIPE_API_VERSION })
+    : null;
+  return defaultStripe;
+}
+
+/** The subscription's flat (non-metered) price: the one that names the plan. */
+export function basePriceIdOf(sub: any): string | null {
+  const items = (sub?.items?.data ?? []) as any[];
+  const base = items.find((it) => it?.price?.recurring?.usage_type !== "metered") ?? items[0];
+  return base?.price?.id ?? null;
+}
+
+export function subLikeOf(sub: any): SubLike {
+  return {
+    id: sub.id,
+    status: sub.status,
+    created: sub.created ?? null,
+    basePriceId: basePriceIdOf(sub),
+    cancelAtPeriodEnd: Boolean(sub.cancel_at_period_end),
+    cancelAt: sub.cancel_at ?? null,
+    currentPeriodEnd: subscriptionPeriodEnd(sub) ?? null,
+  };
+}
+
+const iso = (sec: number | null | undefined) => (sec ? new Date(sec * 1000).toISOString() : null);
+
+export interface SyncResult {
+  access: StoredAccess;
+  subscriptionId: string | null;
+  written: boolean;
+}
+
+/**
+ * Resolve one account from Stripe and store the result. Throws when Stripe
+ * can't be read (callers that must not fail keep the stored decision).
+ */
+export async function syncAccountFromStripe(uid: string, { stripe = stripeFromEnv(), now = () => new Date() }: { stripe?: SyncStripe | null; now?: () => Date } = {}): Promise<SyncResult> {
+  const db = getFirestore();
+  const ref = db.collection("users").doc(uid);
+  const first = (await ref.get()).data() ?? {};
+  const customerId: string | null = first.stripeCustomerId ?? null;
+
+  let raw: any[] = [];
+  if (customerId) {
+    if (!stripe) throw new Error("Stripe is not configured here");
+    const listed = await stripe.subscriptions.list({ customer: customerId, status: "all", limit: 100, expand: ["data.items.data.price"] });
+    raw = listed.data;
+  }
+  const readAt = now();
+  const byId = new Map(raw.map((s) => [s.id, s]));
+  const subs = raw.map(subLikeOf);
+
+  const result = await db.runTransaction(async (tx) => {
+    const data = (await tx.get(ref)).data() ?? {};
+    const prev = data.subscription ?? {};
+    if (prev.stripeReadAt && Date.parse(prev.stripeReadAt) > readAt.getTime()) {
+      // A sync that read Stripe later has already written.
+      return { access: prev.access as StoredAccess, subscriptionId: prev.stripeSubscriptionId ?? null, written: false, supersede: [] as string[] };
+    }
+    const { canonical, supersede } = chooseCanonical(subs, prev.stripeSubscriptionId ?? null);
+    const access = computeAccess({ uid, comped: data.billing?.comped === true, sub: canonical, previous: prev.access ?? null, now: readAt });
+    const u: Record<string, any> = {
+      "subscription.access": access,
+      "subscription.stripeReadAt": readAt.toISOString(),
+    };
+    if (canonical) {
+      const s = byId.get(canonical.id);
+      const plan = priceIdToPlan(canonical.basePriceId);
+      // An unmappable price never rewrites the plan (that would downgrade a
+      // payer on a misconfigured env); access already says Free, loudly.
+      if (plan) {
+        u["subscription.plan"] = plan;
+        u["subscription.units"] = includedItemsFor(plan);
+      }
+      u["subscription.status"] = canonical.status;
+      u["subscription.stripeSubscriptionId"] = canonical.id;
+      u["subscription.basePriceId"] = canonical.basePriceId;
+      u["subscription.currentPeriodStart"] = iso(subscriptionPeriodStart(s));
+      u["subscription.currentPeriodEnd"] = iso(subscriptionPeriodEnd(s));
+      u["subscription.cancelAtPeriodEnd"] = Boolean(canonical.cancelAtPeriodEnd);
+      u["subscription.cancelAt"] = iso(canonical.cancelAt);
+      if (prev.stripeSubscriptionId && prev.stripeSubscriptionId !== canonical.id) {
+        u["subscription.supersededSubscriptionId"] = prev.stripeSubscriptionId;
+      }
+    } else if (prev.stripeSubscriptionId || prev.status) {
+      u["subscription.status"] = "canceled";
+      u["subscription.plan"] = DEFAULT_PLAN;
+      u["subscription.units"] = includedItemsFor(DEFAULT_PLAN);
+      u["subscription.stripeSubscriptionId"] = null;
+      u["subscription.basePriceId"] = null;
+      u["subscription.cancelAtPeriodEnd"] = false;
+      u["subscription.cancelAt"] = null;
+      if (prev.status !== "canceled") u["subscription.canceledAt"] = readAt.toISOString();
+    }
+    if (supersede.length) {
+      // Recorded in the same write as the takeover, so a crash after this
+      // commit still leaves the cancellation to do (runPendingCancellations).
+      u["billing.pendingCancellations"] = admin.firestore.FieldValue.arrayUnion(...supersede);
+    }
+    tx.update(ref, u);
+    return { access, subscriptionId: canonical?.id ?? null, written: true, supersede };
+  });
+
+  if (stripe && customerId) await runPendingCancellations(uid, { stripe });
+  return { access: result.access, subscriptionId: result.subscriptionId, written: result.written };
+}
+
+/**
+ * Cancel the subscriptions a takeover left behind (legacy $0 Bronze). Each id
+ * leaves the list only once Stripe confirms it is cancelled (an already
+ * cancelled or missing one counts); a failure stays for the next pass
+ * (billing-reconcile runs this for every account that has any).
+ */
+export async function runPendingCancellations(uid: string, { stripe = stripeFromEnv() }: { stripe?: SyncStripe | null } = {}): Promise<{ cancelled: string[]; failed: string[] }> {
+  const ref = getFirestore().collection("users").doc(uid);
+  const pending: string[] = (await ref.get()).data()?.billing?.pendingCancellations ?? [];
+  const cancelled: string[] = [];
+  const failed: string[] = [];
+  if (!stripe) return { cancelled, failed: pending };
+  for (const id of pending) {
+    try {
+      await stripe.subscriptions.cancel(id, { prorate: false });
+      cancelled.push(id);
+    } catch (err: any) {
+      const gone = err?.code === "resource_missing" || /already been canceled|canceled subscription/i.test(err?.message ?? "");
+      if (gone) cancelled.push(id);
+      else {
+        failed.push(id);
+        console.error(`[subscription-sync] could not cancel superseded subscription ${id}: ${err?.message ?? err}`);
+      }
+    }
+  }
+  if (cancelled.length) {
+    await ref.update({ "billing.pendingCancellations": admin.firestore.FieldValue.arrayRemove(...cancelled) });
+  }
+  return { cancelled, failed };
+}
+
+/**
+ * A new Stripe customer starts Free: written where the console creates the
+ * customer, before any payment. Paid is written only from a verified
+ * subscription. No-op when a decision is already stored.
+ */
+export async function initFreeAccess(uid: string, now = new Date()): Promise<void> {
+  const ref = getFirestore().collection("users").doc(uid);
+  await getFirestore().runTransaction(async (tx) => {
+    const data = (await tx.get(ref)).data();
+    if (data?.subscription?.access) return;
+    const access: StoredAccess = { tier: "free", reason: "no_subscription", until: null, verifiedAt: now.toISOString(), subscriptionId: null };
+    tx.set(ref, { subscription: { access } }, { merge: true });
+  });
+}
+
+/** Whether a stored decision should be checked against Stripe again. */
+export function needsRevalidation(subscription: any, now = Date.now()): boolean {
+  const access = subscription?.access as StoredAccess | undefined;
+  if (!access || !("basePriceId" in (subscription ?? {}))) return true;
+  if (access.until && Date.parse(access.until) <= now) return true;
+  const age = access.verifiedAt ? now - Date.parse(access.verifiedAt) : Infinity;
+  // Not active (past_due, a legacy $0 or cancelled account that may have just
+  // bought): look again, at most every ten minutes.
+  if (subscription.status && subscription.status !== "active" && age > 10 * 60 * 1000) return true;
+  return age > 24 * 60 * 60 * 1000;
+}
+
+export { entitles };

@@ -344,7 +344,57 @@ export function payAsYouGoEnabled(subscription: SubscriptionState | undefined | 
   if (!subscription) return false;
   if (!getPlan(subscription.plan).hardCap) return false;
   if (!subscription.stripeSubscriptionId) return false;
-  return subscription.status === 'active' || subscription.status === 'trialing';
+  return isPaidStatus(subscription.status);
+}
+
+/**
+ * Subscription statuses that keep an account paid: writable and, on Bronze,
+ * still pay-as-you-go. A failed payment (past_due, unpaid) keeps the plan until
+ * Stripe ends the subscription. One list, for access and enrollment alike.
+ */
+export const PAID_STATUSES: ReadonlySet<string> = new Set(['active', 'trialing', 'past_due', 'unpaid']);
+
+/** A stored status, with the legacy 'canceling' read as the active subscription it is. */
+export function normalizeStatus(status: string | null | undefined): string | null {
+  if (!status) return null;
+  return status === 'canceling' ? 'active' : status;
+}
+
+export function isPaidStatus(status: string | null | undefined): boolean {
+  const s = normalizeStatus(status);
+  return s !== null && PAID_STATUSES.has(s);
+}
+
+/**
+ * The configured base price ids of paid plans. The legacy $0 Bronze price is
+ * never among them, and an unset env adds nothing, so a price only counts as
+ * paid by matching a configured paid price exactly.
+ */
+export function paidBasePriceIds(): Set<string> {
+  const legacy = process.env.STRIPE_FREE_MONTHLY_PRICE_ID;
+  const ids = new Set<string>();
+  for (const plan of Object.values(plans())) {
+    for (const env of [plan.stripe.baseMonthlyPriceIdEnv, plan.stripe.baseAnnualPriceIdEnv]) {
+      const id = env ? process.env[env] : undefined;
+      if (id && id !== legacy) ids.add(id);
+    }
+  }
+  return ids;
+}
+
+export function isPaidBasePrice(priceId: string | null | undefined): boolean {
+  return Boolean(priceId) && paidBasePriceIds().has(priceId as string);
+}
+
+/** The paid-plan price envs this service needs set (verify/console.mjs checks them). */
+export function missingPaidPriceEnvs(): string[] {
+  const missing: string[] = [];
+  for (const plan of Object.values(plans())) {
+    if (plan.contactSales) continue;
+    const env = plan.stripe.baseMonthlyPriceIdEnv;
+    if (env && !process.env[env]) missing.push(env);
+  }
+  return missing;
 }
 
 /**

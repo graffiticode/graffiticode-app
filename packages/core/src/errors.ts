@@ -39,6 +39,49 @@ export function requireFullAccount(auth: { freePlan?: boolean } | null | undefin
   throw new ForbiddenError(message);
 }
 
+// The account is on Free: it can view, rename, mark and publish items, not
+// author them. Raised by assertCanAuthor (access.ts) and passed through
+// unchanged by every catch on the way out, so each transport reports
+// `plan_free` (GraphQL extensions, OpenAPI 403, MCP refusal).
+export type AuthorOp = "create" | "copy" | "generate" | "edit" | "restore" | "share" | "recompile" | "post_task" | "connection_write";
+const AUTHOR_OP_TEXT: Record<AuthorOp, string> = {
+  create: "create items",
+  copy: "copy items",
+  generate: "generate or revise items",
+  edit: "edit items",
+  restore: "restore item versions",
+  share: "share items",
+  recompile: "recompile items",
+  post_task: "edit items",
+  connection_write: "write items through a connection",
+};
+export const BILLING_URL = "https://console.graffiticode.org/billing";
+export class ReadOnlyAccountError extends Error {
+  readonly code = "plan_free";
+  readonly status = 403;
+  readonly op: AuthorOp;
+  readonly reason: string;
+  readonly billingUrl = BILLING_URL;
+  readonly extensions: Record<string, unknown>;
+  constructor(op: AuthorOp, accessReason: string) {
+    super(`Your account is on the Free plan, which can view, rename, mark and publish items. Subscribe at ${BILLING_URL} to ${AUTHOR_OP_TEXT[op]}.`);
+    this.name = "ReadOnlyAccountError";
+    this.op = op;
+    this.reason = accessReason;
+    this.extensions = {
+      ...errorExtensions({ code: "plan_free", reason: accessReason.replace(/_/g, "-"), category: "permission" }),
+      op,
+      billingUrl: BILLING_URL,
+    };
+  }
+}
+
+/** True for the errors a catch must rethrow as they are. */
+export function isAccessRefusal(err: unknown): boolean {
+  const code = (err as any)?.code;
+  return code === "plan_free" || code === "access_unverified";
+}
+
 // The item can't take this change right now. `reason` is stable and safe to
 // show: "generation_in_progress" while a generation job owns the item.
 export class ConflictError extends Error {

@@ -16,7 +16,7 @@ import { createPublication, deletePublication, PublicationError } from "./lib/pu
 import { isConnectableLang } from "./lib/connectable.js";
 import { resolveCurrentConnection } from "./lib/current-connection.js";
 import { db } from "./db.js";
-import { assertItemCreateAllowed, isExpiredForFreePlan, isItemVisibleToFreePlan } from "./access.js";
+import { assertCanAuthor, assertItemCreateAllowed, isExpiredForFreePlan, isItemVisibleToFreePlan } from "./access.js";
 import { recordBillableItem } from "./billing.js";
 import { freePlanClaimTokenFor, freePlanItemFields, freePlanTokens } from "./claims.js";
 import type { AuthArg } from "./types.js";
@@ -24,7 +24,7 @@ import { buildVersionDoc, currentVersionDoc, defaultVersionSource, normalizeVers
 import { appendHelpEntry } from "./generation-jobs.js";
 import type { VersionSource } from "./versions.js";
 import { itemConnectionFields, writeThroughCurrentConnection } from "./writes.js";
-import { ConflictError, InvalidInputError, NotFoundError, UnavailableError, requireFullAccount } from "./errors.js";
+import { ConflictError, InvalidInputError, NotFoundError, UnavailableError, isAccessRefusal, requireFullAccount } from "./errors.js";
 import { copyRespondentItem, shareRespondentItem } from "./respondent-copy.js";
 import { randomUUID } from "crypto";
 import { assertNoActiveGeneration, effectiveProtocol } from "./generation-protocol.js";
@@ -151,7 +151,8 @@ export async function createItem({
     // its plan allowance is the trial's monthly budget. Move that account
     // between tiers and the cap follows with no code change. It carries an
     // overageLimitItems of 0, which turns the paid-tier branch into a hard cap.
-    await assertItemCreateAllowed(auth, lang);
+    // A supplied task or source item is the Copy menu (or an import of one).
+    await assertItemCreateAllowed(auth, lang, sourceItemId || taskId ? "copy" : "create");
     // A respondent-bound item's program must carry its own new id as its session, which a
     // program written before the item existed can't: a supplied task (the Copy menu) is a
     // copy, and copies aren't supported yet (respondent-session.ts). Decided by the task's own
@@ -315,6 +316,8 @@ export async function createItem({
   } catch (error) {
     // The fence's refusal is a typed CONFLICT the caller acts on: passed through as is.
     if (error instanceof UnmarkDisabledError) throw error;
+    // So is a Free account's refusal (plan_free / access_unverified).
+    if (isAccessRefusal(error)) throw error;
     console.error("createItem()", "ERROR", error);
     // Message and type are unchanged — callers and MCP error rendering both read
     // `.message`. `cause` is attached so a caller can still tell a quota refusal
@@ -493,6 +496,11 @@ export async function updateItem({
     if (conditional && itemData.lastClientSave?.id === clientSaveId) {
       return await saveReceiptResponse(auth, id, itemData.lastClientSave, itemData);
     }
+    // A Free account may rename, mark and publish (isPublic: the saved version)
+    // but not change content.
+    const changesContent = (taskId !== undefined && taskId !== itemData.taskId) ||
+      (help !== undefined && help !== itemData.help);
+    if (changesContent) await assertCanAuthor(auth, "edit");
     // A content change may not write around a running v2 generation (checked
     // again in the write's transaction below). A conditional save checks only there,
     // after its receipt.
@@ -859,6 +867,7 @@ export async function updateItem({
     console.error("updateItem()", "ERROR", error);
     // Conflicts keep their type so each transport can report them as such.
     if (error instanceof ConflictError) throw error;
+    if (isAccessRefusal(error)) throw error;
     throw new Error(`Failed to update item: ${error.message}`);
   }
 }
@@ -913,6 +922,7 @@ export async function restoreItemVersion({ auth, itemId, version, client, origin
     throw new Error("restoreItemVersion: a restore makes no external writes; the caller must pass { externalWrites: false }");
   }
   if (typeof version !== "string" || !version) throw unknownVersion(itemId, String(version));
+  await assertCanAuthor(auth, "restore");
   const itemRef = db().doc(`users/${auth.uid}/items/${itemId}`);
   const itemDoc = await itemRef.get();
   const itemData = itemDoc.exists ? itemDoc.data() : null;
@@ -1459,6 +1469,7 @@ export async function getItem({ auth, id, includeSpec = false, connectionFields 
 
 export async function shareItem({ auth, itemId, targetUserId }) {
   requireFullAccount(auth, "sharing");
+  await assertCanAuthor(auth, "share");
   try {
     // Validate that the source item exists and belongs to the current user
     const itemRef = db().doc(`users/${auth.uid}/items/${itemId}`);
