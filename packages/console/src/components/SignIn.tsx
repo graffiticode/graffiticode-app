@@ -213,10 +213,10 @@ export default function SignInComponent({ label = "Sign in", className }: SignIn
                 {showFreeBadge && (
                   <Link
                     href="/billing?tab=plan"
-                    title="Your account is on Free: view, rename, mark and publish items. Subscribe to create and edit."
+                    title="Your account is on Tin: view, rename, mark and publish items. Subscribe to create and edit."
                     className="rounded-full border border-gray-300 bg-gray-50 px-2 py-0.5 text-[11px] font-medium text-gray-700 hover:bg-gray-100"
                   >
-                    Free
+                    Tin
                   </Link>
                 )}
               </div>

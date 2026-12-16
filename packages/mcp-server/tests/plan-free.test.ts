@@ -14,7 +14,7 @@ for (const op of ["create", "edit", "generate"] as const) {
     assert.ok(mapped instanceof FreePlanLimitError);
     assert.equal((mapped as FreePlanLimitError).code, "plan_free");
     const text = buildFreePlanLimitText(mapped as FreePlanLimitError);
-    assert.match(text, /Free plan\*\* \(plan_free\)/);
+    assert.match(text, /Tin plan\*\* \(plan_free\)/);
     assert.match(text, /console\.graffiticode\.org\/billing/);
     assert.match(text, /Do not retry/);
   });
@@ -33,5 +33,5 @@ test("access_unverified says to try again later, not that the account is Free", 
   assert.ok(mapped instanceof FreePlanLimitError);
   const text = buildFreePlanLimitText(mapped as FreePlanLimitError);
   assert.match(text, /couldn't check this account's plan/);
-  assert.doesNotMatch(text, /Free plan/);
+  assert.doesNotMatch(text, /Tin plan/);
 });

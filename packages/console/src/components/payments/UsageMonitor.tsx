@@ -129,9 +129,9 @@ export default function UsageMonitor() {
     return (
       <div className="bg-white overflow-hidden shadow rounded-none">
         <div className="px-4 py-5 sm:p-6">
-          <h3 className="text-lg leading-6 font-medium text-gray-900">You&apos;re on Free</h3>
+          <h3 className="text-lg leading-6 font-medium text-gray-900">You&apos;re on Tin</h3>
           <p className="mt-2 text-sm text-gray-600">
-            Free accounts can view their items and items shared with them, and rename, mark and publish them.
+            Tin accounts can view their items and items shared with them, and rename, mark and publish them.
             Subscribe to create, copy, share and edit items.
           </p>
           <Link

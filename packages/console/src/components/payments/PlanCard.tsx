@@ -69,12 +69,12 @@ export default function PlanCard({
   const freeCardLabel = isCurrentPlan
     ? 'Current Plan'
     : cancelAtPeriodEnd
-    ? `Switching to Free${renewalDate ? ` on ${new Date(renewalDate).toLocaleDateString()}` : ''}`
+    ? `Switching to Tin${renewalDate ? ` on ${new Date(renewalDate).toLocaleDateString()}` : ''}`
     : processing && selectedPlan === plan.id
     ? 'Processing...'
     : isPendingCancel
-    ? 'Confirm Switch to Free'
-    : 'Switch to Free';
+    ? 'Confirm Switch to Tin'
+    : 'Switch to Tin';
   const buttonLabel = isFree ? freeCardLabel : getButtonLabel({
     planId,
     planName: plan.name,
@@ -173,7 +173,7 @@ export default function PlanCard({
         <button
           onClick={() => {
             if (isFree) {
-              // Switch to Free = cancel at the end of the period.
+              // Switch to Tin = cancel at the end of the period.
               if (!isCurrentPlan && !cancelAtPeriodEnd) onCancelClick(plan.id);
               return;
             }
@@ -222,8 +222,8 @@ export default function PlanCard({
       {isPendingCancel && (
         <p className="mt-2 text-xs text-red-600 text-center font-medium">
           {isFree
-            ? 'Click again to confirm. Your plan ends at the end of the billing period, then your account moves to Free.'
-            : 'Click again to confirm. Cancels at end of billing period, then your account moves to Free.'}
+            ? 'Click again to confirm. Your plan ends at the end of the billing period, then your account moves to Tin.'
+            : 'Click again to confirm. Cancels at end of billing period, then your account moves to Tin.'}
         </p>
       )}
 

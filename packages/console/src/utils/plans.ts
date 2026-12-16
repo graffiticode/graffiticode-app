@@ -107,7 +107,7 @@ export function planDisplay(terms: Record<PlanId, PublicPlan>): PlanDisplay {
       // No subscription: read-only. Paid accounts switch here at the end of
       // their period (the same action as Cancel).
       id: FREE_CARD_ID,
-      name: 'Free',
+      name: 'Tin',
       monthlyPrice: 0,
       annualPrice: 0,
       monthlyUnits: 0,

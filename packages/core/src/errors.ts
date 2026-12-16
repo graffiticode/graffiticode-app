@@ -39,7 +39,7 @@ export function requireFullAccount(auth: { freePlan?: boolean } | null | undefin
   throw new ForbiddenError(message);
 }
 
-// The account is on Free: it can view, rename, mark and publish items, not
+// The account is on Tin: it can view, rename, mark and publish items, not
 // author them. Raised by assertCanAuthor (access.ts) and passed through
 // unchanged by every catch on the way out, so each transport reports
 // `plan_free` (GraphQL extensions, OpenAPI 403, MCP refusal).
@@ -64,7 +64,7 @@ export class ReadOnlyAccountError extends Error {
   readonly billingUrl = BILLING_URL;
   readonly extensions: Record<string, unknown>;
   constructor(op: AuthorOp, accessReason: string) {
-    super(`Your account is on the Free plan, which can view, rename, mark and publish items. Subscribe at ${BILLING_URL} to ${AUTHOR_OP_TEXT[op]}.`);
+    super(`Your account is on the Tin plan, which can view, rename, mark and publish items. Subscribe at ${BILLING_URL} to ${AUTHOR_OP_TEXT[op]}.`);
     this.name = "ReadOnlyAccountError";
     this.op = op;
     this.reason = accessReason;

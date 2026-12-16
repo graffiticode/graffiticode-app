@@ -116,7 +116,7 @@ export default function SubscriptionCard() {
     ? 'text-yellow-600 bg-yellow-100'
     : 'text-green-600 bg-green-100';
   const statusLabel = isFree
-    ? 'Free'
+    ? 'Tin'
     : paymentFailed
     ? 'Payment failed'
     : subscription.cancelAtPeriodEnd
@@ -142,9 +142,9 @@ export default function SubscriptionCard() {
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <div>
               <dt className="text-sm font-medium text-gray-500">Plan</dt>
-              <dd className="mt-1 text-2xl font-semibold text-gray-900">Free</dd>
+              <dd className="mt-1 text-2xl font-semibold text-gray-900">Tin</dd>
               <dd className="mt-1 text-sm text-gray-600">
-                {freeSince ? `Free since ${fmtDate(freeSince)}.` : 'No subscription.'}
+                {freeSince ? `On Tin since ${fmtDate(freeSince)}.` : 'No subscription.'}
               </dd>
             </div>
             <div className="sm:col-span-2">
@@ -187,7 +187,7 @@ export default function SubscriptionCard() {
                 {!periodEnd
                   ? 'No renewal date set'
                   : subscription.cancelAtPeriodEnd
-                  ? 'Then your account moves to Free'
+                  ? 'Then your account moves to Tin'
                   : subscription.status === 'trialing'
                   ? 'First payment due'
                   : 'Next payment due'}
@@ -199,7 +199,7 @@ export default function SubscriptionCard() {
         {!isFree && subscription.cancelAtPeriodEnd && (
           <div className="mt-6 p-4 bg-yellow-50 rounded-none">
             <p className="text-sm text-yellow-800">
-              Your plan ends{periodEnd ? ` on ${fmtDate(periodEnd)}` : ' at the end of the current billing period'}, then your account moves to Free.
+              Your plan ends{periodEnd ? ` on ${fmtDate(periodEnd)}` : ' at the end of the current billing period'}, then your account moves to Tin.
             </p>
             <button
               onClick={handleResumeSubscription}

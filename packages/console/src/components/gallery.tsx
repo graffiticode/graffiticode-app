@@ -1328,7 +1328,7 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
       {isFree && (
         <div className="bg-gray-50 border-b border-gray-200 px-4 py-2 flex items-center justify-between flex-none text-sm text-gray-700">
           <span>
-            You&apos;re on Free. You can view, rename, mark and publish your items.
+            You&apos;re on Tin. You can view, rename, mark and publish your items.
             Subscribe to create, copy, share and edit items.
           </span>
           <Link href="/billing?tab=plan" className="ml-4 flex-none font-medium underline hover:text-gray-900">

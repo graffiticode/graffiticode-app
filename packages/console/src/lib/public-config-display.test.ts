@@ -25,10 +25,11 @@ const served = () => JSON.parse(JSON.stringify(buildPublicConfig({} as any)));
 // Free plan: a $0 Bronze display no longer exists (a legacy $0 subscriber is
 // on Free). The cards are Free, then the paid plans; Platinum is no longer a
 // card but still resolves for existing subscribers.
-test('the cards are Free, Bronze, Silver and Gold; Platinum still resolves', () => {
+test('the cards are Tin, Bronze, Silver and Gold; Platinum still resolves', () => {
   const m = planDisplay(served().billing.plans);
   assert.deepEqual(m.plans.map(p => p.id), ['free', 'demo', 'pro', 'teams']);
   const free = m.plans[0];
+  assert.equal(free.name, 'Tin');
   assert.equal(free.monthlyPrice, 0);
   assert.equal(free.isFree, true);
   assert.match(free.note, /rename, mark and publish/);

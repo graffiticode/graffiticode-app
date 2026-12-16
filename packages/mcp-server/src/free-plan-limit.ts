@@ -97,9 +97,9 @@ export function buildFreePlanLimitText(err: FreePlanLimitError): string {
   if (err.code === "plan_free") {
     const billing = err.signupUrl ?? "https://console.graffiticode.org/billing";
     return [
-      `**This ${name} account is on the Free plan** (plan_free). ${err.detail}`,
+      `**This ${name} account is on the Tin plan** (plan_free). ${err.detail}`,
       ``,
-      `This is the user's ${name} plan, not a limit of this chat app. Free accounts can view, rename, mark and publish their items; ` +
+      `This is the user's ${name} plan, not a limit of this chat app. Tin accounts can view, rename, mark and publish their items; ` +
         `[subscribing](${billing}) lets them create, copy, share and edit items.`,
       ``,
       `Do not retry. Tell the user what happened and show them the link.`,

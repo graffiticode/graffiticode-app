@@ -91,7 +91,7 @@ export function renderPricingPage(config: PricingInput): string {
 <thead><tr><th scope="col">Plan</th><th scope="col">Monthly fee</th><th scope="col">Items included each month</th><th scope="col">Each additional item</th></tr></thead>
 <tbody>
 <tr id="plan-free" data-plan="free">
-  <th scope="row">Free</th>
+  <th scope="row">Tin</th>
   <td data-field="monthly">$0</td>
   <td data-field="included">—</td>
   <td data-field="additional">Not offered<br><span class="note">Without a subscription: view, rename, mark and publish your items and items shared with you. Creating, copying, sharing and editing items needs a paid plan.</span></td>
