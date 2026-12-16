@@ -17,6 +17,7 @@ import {
 import { subscriptionPeriodEnd } from '@graffiticode-app/core/lib/stripe-helpers';
 import { emitPlanChanged, hashUid } from '@graffiticode-app/core/lib/funnel-events';
 import { getFirestore } from '@graffiticode-app/core/utils/db/index';
+import { syncAccountFromStripe } from '@graffiticode-app/core/lib/subscription-sync';
 import * as admin from 'firebase-admin';
 import { requireUser } from '../../../lib/api-auth';
 import { withInstallation } from "../../../lib/with-installation";
@@ -234,6 +235,18 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       existingSub = existingSubscriptions.data[0];
       const { base } = splitItems(existingSub);
 
+      // A legacy $0 Bronze subscriber is on Free. Moving them to paid Bronze
+      // is a purchase, not a lateral price change (which would apply the $10
+      // price without charging now): send them to Checkout for a new
+      // subscription, which takes over and cancels the $0 one.
+      const legacyFree = process.env.STRIPE_FREE_MONTHLY_PRICE_ID;
+      if (legacyFree && base?.price?.id === legacyFree && planId === 'demo') {
+        return res.status(409).json({
+          error: 'Subscribing to Bronze starts a new subscription. Continue to checkout.',
+          requiresCheckout: true,
+        });
+      }
+
       // Determine the current plan and interval from the base line item.
       //
       // NEVER guess the existing plan. priceIdToPlan resolves against the
@@ -363,6 +376,8 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     }
 
     // Update user's subscription info in database
+    // The purchase as made here; the resolver (below) then writes the
+    // canonical subscription, basePriceId and access from Stripe.
     const updateData: any = {
       'subscription.status': subscription.status,
       'subscription.stripeSubscriptionId': subscription.id,
@@ -411,6 +426,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     }
 
     await db.collection('users').doc(userId).update(updateData);
+    await syncAccountFromStripe(userId, { stripe });
 
     // The in-app plan write. Stripe's customer.subscription.updated webhook will
     // land on the same value moments later; emitPlanChanged's from !== to guard

@@ -39,11 +39,16 @@ export default function Billing() {
   // Restore the last tab after mount (not during render) so the server and
   // client agree on the first paint.
   useEffect(() => {
+    // ?tab=plan (the Free plan's "See plans" links) opens the plan cards.
+    if (router.query.tab === 'plan') {
+      setSelectedIndex(0);
+      return;
+    }
     const saved = Number(localStorage.getItem(TAB_STORAGE_KEY));
     if (Number.isInteger(saved) && saved >= 0 && saved < tabs.length) {
       setSelectedIndex(saved);
     }
-  }, []);
+  }, [router.query.tab]);
 
   const selectTab = (index: number) => {
     setSelectedIndex(index);

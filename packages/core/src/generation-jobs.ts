@@ -19,6 +19,7 @@
 // writes, Stripe meter events, sponsor alerts, the workspace's first outcome.
 // R1c processes the intents.
 import { generationReasonOf } from "./lib/generation-reasons.js";
+import { assertCanAuthor } from "./access.js";
 import { randomUUID } from "crypto";
 import admin from "firebase-admin";
 import { db } from "./db.js";
@@ -809,6 +810,7 @@ export async function redispatchJob(generationId: string, now = Date.now()): Pro
 export async function retryGeneration({ auth, itemId, idempotency, now = Date.now() }: {
   auth: Principal; itemId: string; idempotency?: IdempotencyClaim | null; now?: number;
 }) {
+  await assertCanAuthor(auth as any, "generate");
   const item = (await db().doc(`users/${auth.uid}/items/${itemId}`).get()).data();
   if (!item) throw new NotFoundError(`Item not found: ${itemId}`);
   const pointer = item.generation as GenerationPointer | undefined;

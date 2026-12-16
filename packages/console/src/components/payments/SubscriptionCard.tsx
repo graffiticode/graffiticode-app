@@ -5,7 +5,7 @@ import { paymentsGet, paymentsPost } from '../../utils/payments-client';
 import { usePlanDisplay } from '@/utils/plans';
 
 interface SubscriptionData {
-  status: 'active' | 'canceled' | 'past_due' | 'trialing' | 'none';
+  status: 'active' | 'canceled' | 'past_due' | 'unpaid' | 'trialing' | 'none';
   plan: 'demo' | 'starter' | 'pro' | 'teams';
   interval: 'monthly' | 'annual' | null;
   hasActiveSubscription?: boolean;
@@ -18,7 +18,10 @@ interface SubscriptionData {
     start: string;
     end: string;
   };
+  access?: { tier: 'paid' | 'free'; reason: string; until: string | null; since?: string | null } | null;
 }
+
+const fmtDate = (iso: string) => new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 
 export default function SubscriptionCard() {
   const { planDetails } = usePlanDisplay();
@@ -94,41 +97,33 @@ export default function SubscriptionCard() {
   }
 
   const plan = planDetails[subscription.plan] || planDetails.demo;
-  const unsubscribed = !subscription.hasActiveSubscription;
-  const currentPrice = unsubscribed
+  // Free: no paid subscription (none, cancelled, or a legacy $0 Bronze one).
+  // Decided by the stored access decision, not by `plan`.
+  const isFree = subscription.access
+    ? subscription.access.tier === 'free'
+    : !subscription.hasActiveSubscription;
+  const paymentFailed = !isFree && (subscription.status === 'past_due' || subscription.status === 'unpaid');
+  const currentPrice = isFree
     ? 0
     : subscription.basePriceUsd ?? plan.price[subscription.interval ?? 'monthly'];
-  const legacyFreePlan = subscription.plan === 'demo' && currentPrice === 0;
+  const periodEnd = subscription.nextBillingDate || subscription.currentPeriodEnd || null;
+  const freeSince = isFree && subscription.access?.reason === 'canceled' ? subscription.access?.since ?? null : null;
 
-  // Units are always monthly (reset monthly even for annual plans)
-  const displayUnits = plan.monthlyUnits;
-
-  const StatusIcon = (subscription.status === 'active' || subscription.status === 'trialing')
-    ? CheckCircleIcon
-    : subscription.status === 'past_due'
-    ? ClockIcon
-    : XCircleIcon;
-
-  const statusColor = (subscription.status === 'active' || subscription.status === 'trialing')
-    ? 'text-green-600 bg-green-100'
-    : subscription.status === 'past_due'
+  const StatusIcon = isFree ? XCircleIcon : paymentFailed ? ClockIcon : CheckCircleIcon;
+  const statusColor = isFree
+    ? 'text-gray-600 bg-gray-100'
+    : paymentFailed
     ? 'text-yellow-600 bg-yellow-100'
-    : 'text-gray-600 bg-gray-100';
-
-  // Bronze is two states, and the pill is the only place they're visible at a
-  // glance: no card on file is genuinely free, a card on file meters overage.
-  const isPayAsYouGo = legacyFreePlan && subscription.plan === 'demo' &&
-    (subscription.status === 'active' || subscription.status === 'trialing');
-
-  const getStatusLabel = () => {
-    if (isPayAsYouGo) return 'Pay as you go';
-    if (unsubscribed) return 'Free';
-    if (legacyFreePlan && subscription.plan === 'demo') return 'Free';
-    if (subscription.status === 'active' || subscription.status === 'trialing') return 'Active';
-    if (subscription.status === 'past_due') return 'Past Due';
-    if (subscription.status === 'canceled') return 'Canceled';
-    return subscription.status;
-  };
+    : 'text-green-600 bg-green-100';
+  const statusLabel = isFree
+    ? 'Tin'
+    : paymentFailed
+    ? 'Payment failed'
+    : subscription.cancelAtPeriodEnd
+    ? 'Ending'
+    : subscription.status === 'trialing'
+    ? 'Trial'
+    : 'Active';
 
   return (
     <div className="bg-white overflow-hidden shadow rounded-none">
@@ -139,80 +134,72 @@ export default function SubscriptionCard() {
           </h3>
           <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${statusColor}`}>
             <StatusIcon className="w-4 h-4 mr-1" />
-            {getStatusLabel()}
+            {statusLabel}
           </span>
         </div>
 
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-          <div>
-            <dt className="text-sm font-medium text-gray-500">Plan</dt>
-            <dd className="mt-1 text-2xl font-semibold text-gray-900">
-              {unsubscribed ? 'Free' : plan.name}
-            </dd>
-            <dd className="mt-1 text-sm text-gray-600">
-              {displayUnits.toLocaleString()} items per month
-            </dd>
-            {legacyFreePlan && subscription.plan === 'demo' && (
-              <dd className="mt-1 text-xs text-gray-500">
-                {isPayAsYouGo ? 'Then billed per item.' : 'No credit card required.'}
-              </dd>
-            )}
-          </div>
-
-          <div>
-            <dt className="text-sm font-medium text-gray-500">Billing</dt>
-            <dd className="mt-1 text-2xl font-semibold text-gray-900">
-              {currentPrice === 0 ? (
-                // $0 base. On pay-as-you-go that is not the whole bill, so don't
-                // say "Free" to someone whose next invoice may not be.
-                isPayAsYouGo ? '$0 + usage' : 'Free'
-              ) : (
-                <>
-                  ${currentPrice}
-                  <span className="text-sm text-gray-500 ml-1">
-                    / {subscription.interval === 'annual' ? 'year' : 'month'}
-                  </span>
-                </>
-              )}
-            </dd>
-            <dd className="mt-1 text-sm text-gray-600">
-              {currentPrice === 0 ? 'No payment required' : subscription.interval ? `Billed ${subscription.interval === 'monthly' ? 'monthly' : 'annually'}` : 'Billed monthly'}
-            </dd>
-          </div>
-
-          <div>
-            <dt className="text-sm font-medium text-gray-500">Renewal Date</dt>
-            <dd className="mt-1 text-2xl font-semibold text-gray-900">
-              {subscription.nextBillingDate || subscription.currentPeriodEnd ? (
-                new Date(subscription.nextBillingDate || subscription.currentPeriodEnd!).toLocaleDateString('en-US', {
-                  month: 'short',
-                  day: 'numeric',
-                  year: 'numeric'
-                })
-              ) : (
-                '—'
-              )}
-            </dd>
-            {subscription.nextBillingDate || subscription.currentPeriodEnd ? (
+        {isFree ? (
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div>
+              <dt className="text-sm font-medium text-gray-500">Plan</dt>
+              <dd className="mt-1 text-2xl font-semibold text-gray-900">Tin</dd>
               <dd className="mt-1 text-sm text-gray-600">
-                {subscription.cancelAtPeriodEnd
-                  ? 'Subscription ends'
-                  : subscription.plan === 'demo' && (legacyFreePlan || unsubscribed)
-                  ? 'Usage resets'
+                {freeSince ? `On Tin since ${fmtDate(freeSince)}.` : 'No paid subscription.'}
+              </dd>
+            </div>
+            <div className="sm:col-span-2">
+              <dt className="text-sm font-medium text-gray-500">What you can do</dt>
+              <dd className="mt-1 text-sm text-gray-700">
+                View your items and items shared with you, and rename, mark and publish them.
+                Subscribe to create, copy, share and edit items.
+              </dd>
+            </div>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div>
+              <dt className="text-sm font-medium text-gray-500">Plan</dt>
+              <dd className="mt-1 text-2xl font-semibold text-gray-900">{plan.name}</dd>
+              <dd className="mt-1 text-sm text-gray-600">
+                {plan.monthlyUnits.toLocaleString()} items per month
+              </dd>
+            </div>
+
+            <div>
+              <dt className="text-sm font-medium text-gray-500">Billing</dt>
+              <dd className="mt-1 text-2xl font-semibold text-gray-900">
+                ${currentPrice}
+                <span className="text-sm text-gray-500 ml-1">
+                  / {subscription.interval === 'annual' ? 'year' : 'month'}
+                </span>
+              </dd>
+              <dd className="mt-1 text-sm text-gray-600">
+                {subscription.interval === 'annual' ? 'Billed annually' : 'Billed monthly'}
+              </dd>
+            </div>
+
+            <div>
+              <dt className="text-sm font-medium text-gray-500">{subscription.cancelAtPeriodEnd ? 'Ends' : 'Renewal Date'}</dt>
+              <dd className="mt-1 text-2xl font-semibold text-gray-900">
+                {periodEnd ? fmtDate(periodEnd) : '—'}
+              </dd>
+              <dd className="mt-1 text-sm text-gray-600">
+                {!periodEnd
+                  ? 'No renewal date set'
+                  : subscription.cancelAtPeriodEnd
+                  ? 'Then your account moves to Tin'
                   : subscription.status === 'trialing'
                   ? 'First payment due'
                   : 'Next payment due'}
               </dd>
-            ) : (
-              <dd className="mt-1 text-sm text-gray-600">No renewal date set</dd>
-            )}
+            </div>
           </div>
-        </div>
+        )}
 
-        {subscription.cancelAtPeriodEnd && (
+        {!isFree && subscription.cancelAtPeriodEnd && (
           <div className="mt-6 p-4 bg-yellow-50 rounded-none">
             <p className="text-sm text-yellow-800">
-              Your subscription will be cancelled at the end of the current billing period.
+              Your plan ends{periodEnd ? ` on ${fmtDate(periodEnd)}` : ' at the end of the current billing period'}, then your account moves to Tin.
             </p>
             <button
               onClick={handleResumeSubscription}
@@ -224,10 +211,10 @@ export default function SubscriptionCard() {
           </div>
         )}
 
-        {subscription.status === 'past_due' && (
+        {paymentFailed && (
           <div className="mt-6 p-4 bg-red-50 rounded-none">
             <p className="text-sm text-red-800">
-              Your subscription is past due. Please update your payment method to continue using the service.
+              Your last payment failed. Update your card on the Payment Methods tab to keep your plan.
             </p>
           </div>
         )}

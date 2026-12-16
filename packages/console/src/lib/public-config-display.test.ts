@@ -15,29 +15,26 @@ import { selectLanguages as coreSelectLanguages } from '@graffiticode-app/core/l
 import { planDisplay } from '../utils/plans';
 import { catalogOf, catalogDomain } from './catalog';
 
-const SNAPSHOT = new URL('./snapshots/plan-display.json', import.meta.url).pathname;
 const EXAMPLE = new URL('../../../core/test/fixtures/installation-example', import.meta.url).pathname;
-const ids = ['demo', 'starter', 'pro', 'teams', 'platinum'] as const;
 afterEach(() => resetInstallation());
 
 // Served, then parsed, as a browser receives it.
 const served = () => JSON.parse(JSON.stringify(buildPublicConfig({} as any)));
 
-function display(terms: any) {
-  const m = planDisplay(terms);
-  const labels: string[] = [];
-  for (const from of ids) for (const to of ids) for (const isCurrentPlan of [false, true]) for (const hasActiveSubscription of [false, true]) {
-    const p = m.plans.find(x => x.id === to);
-    if (!p) continue;
-    labels.push(m.getButtonLabel({ planId: to, planName: p.name, planCta: p.cta, isFree: !!p.isFree, isCurrentPlan, hasActiveSubscription, cancelAtPeriodEnd: false, isSameBillingInterval: true, isChangingBilling: false, pendingCancel: false, processing: false, currentUserPlan: from, billingInterval: 'monthly' }));
-  }
-  return { plans: m.plans, planDetails: m.planDetails, labels, caps: Object.fromEntries(ids.map(i => [i, m.defaultOverageCapUsd(i)])) };
-}
 
-test('the zero-base plan display matches the legacy snapshot', () => {
-  const terms = served().billing.plans;
-  terms.demo.basePriceMonthly = 0;
-  assert.deepEqual(display(terms), JSON.parse(readFileSync(SNAPSHOT, 'utf8')));
+// Free plan: a $0 Bronze display no longer exists (a legacy $0 subscriber is
+// on Free). The cards are Free, then the paid plans; Platinum is no longer a
+// card but still resolves for existing subscribers.
+test('the cards are Tin, Bronze, Silver and Gold; Platinum still resolves', () => {
+  const m = planDisplay(served().billing.plans);
+  assert.deepEqual(m.plans.map(p => p.id), ['free', 'demo', 'pro', 'teams']);
+  const free = m.plans[0];
+  assert.equal(free.name, 'Tin');
+  assert.equal(free.monthlyPrice, 0);
+  assert.equal(free.isFree, true);
+  assert.match(free.note, /rename, mark and publish/);
+  assert.equal(m.planDetails.platinum.name, 'Platinum');
+  assert.ok(!('free' in m.planDetails));
 });
 
 test('built-in Bronze is a selectable $10 monthly plan', () => {
@@ -46,7 +43,7 @@ test('built-in Bronze is a selectable $10 monthly plan', () => {
   assert.equal(bronze.monthlyPrice, 10);
   assert.equal(bronze.monthlyUnits, 25);
   assert.equal(bronze.additionalItem, 0.40);
-  assert.equal(bronze.isFree, false);
+  assert.ok(!bronze.isFree);
   assert.equal(bronze.cta, 'Choose Bronze');
   assert.equal(bronze.listPrice, undefined);
 });

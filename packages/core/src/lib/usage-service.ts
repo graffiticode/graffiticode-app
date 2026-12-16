@@ -1,6 +1,7 @@
 import { getFirestore } from "../utils/db/index.js";
 import { effectiveIncludedItems, isHardCappedFor, overageRateFor, getPlan, DEFAULT_PLAN } from "./plans-config.js";
-import { repairSubscriptionFromStripe, subscriptionCacheIsEmpty } from "./subscription-cache.js";
+import { subscriptionCacheIsEmpty } from "./subscription-cache.js";
+import { needsRevalidation, stripeFromEnv, syncAccountFromStripe } from "./subscription-sync.js";
 
 export interface ItemCreateAllowedResult {
   allowed: boolean;
@@ -101,11 +102,17 @@ export async function checkItemCreateAllowed(
     // UI — which reads Stripe directly — shows 0 of 500 used. Repair from
     // Stripe once and write it back; subsequent creates are cache-only again.
     // Skipped for free-plan/anonymous callers, which have no Stripe customer.
-    if (!options.skipSubscriptionRepair &&
-        subscriptionCacheIsEmpty(subscription) &&
-        userData.stripeCustomerId) {
-      const repaired = await repairSubscriptionFromStripe(uid, userData.stripeCustomerId);
-      if (repaired) subscription = { ...subscription, ...repaired };
+    // The console's resolver (subscription-sync.ts) also revalidates a cache
+    // that may be stale (a missed renewal or deletion); it needs Stripe, so MCP
+    // and OpenAPI skip it and read the stored cache. Never fails the create.
+    if (!options.skipSubscriptionRepair && userData.stripeCustomerId && stripeFromEnv() &&
+        (subscriptionCacheIsEmpty(subscription) || needsRevalidation(subscription))) {
+      try {
+        await syncAccountFromStripe(uid);
+        subscription = (await db.doc(`users/${uid}`).get()).data()?.subscription || subscription;
+      } catch (err: any) {
+        console.error(`[usage-service] subscription sync failed; using the cached plan: ${err?.message ?? err}`);
+      }
     }
 
     const plan = subscription.plan || DEFAULT_PLAN;

@@ -1,5 +1,6 @@
 import { useState, Fragment } from "react";
 import { Menu, Transition } from "@headlessui/react";
+import { useAccountAccess } from '../hooks/use-account-access';
 import Link from "next/link";
 import useSWR from "swr";
 import {
@@ -44,6 +45,8 @@ interface PendingWalletSignup {
 
 export default function SignInComponent({ label = "Sign in", className }: SignInComponentProps) {
   const { loading, user, beginEthereumSignIn, confirmEthereumSignIn } = useGraffiticodeAuth();
+  // A Free account (no paid subscription) is labelled in the account menu.
+  const { showFreeBadge } = useAccountAccess();
   const signOut = useConsoleSignOut();
   const {
     sendCode,
@@ -205,8 +208,17 @@ export default function SignInComponent({ label = "Sign in", className }: SignIn
         >
           <Menu.Items className="absolute right-0 z-10 mt-2 w-56 origin-top-right rounded-md bg-white shadow-lg ring-1 ring-black ring-opacity-5 focus:outline-none">
             <div className="px-1 py-1">
-              <div className="px-3 py-2 text-xs text-gray-500 border-b border-gray-200">
+              <div className="px-3 py-2 text-xs text-gray-500 border-b border-gray-200 flex items-center justify-between">
                 Account
+                {showFreeBadge && (
+                  <Link
+                    href="/billing?tab=plan"
+                    title="Your account is on Tin: view, rename, mark and publish items. Subscribe to create and edit."
+                    className="rounded-full border border-gray-300 bg-gray-50 px-2 py-0.5 text-[11px] font-medium text-gray-700 hover:bg-gray-100"
+                  >
+                    Tin
+                  </Link>
+                )}
               </div>
               <Menu.Item>
                 {({ active }) => (

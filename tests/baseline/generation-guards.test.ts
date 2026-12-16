@@ -79,5 +79,10 @@ test("/api/health reports liveness, and the effective protocol with ?deep=1", as
   protocol.resetProtocolFloorCache();
   const deep = await call({ deep: "1" });
   assert.equal(deep.code, 200);
-  assert.deepEqual(deep.body, { ok: true, generationProtocol: 1, minProtocol: 2, effectiveProtocol: 2 });
+  // The paid-plan report (Free plan) depends on the price envs set here; the
+  // protocol fields are exact.
+  const { missingPaidPriceEnvs, freePlanEnforcement, ...rest } = deep.body;
+  assert.deepEqual(rest, { ok: true, generationProtocol: 1, minProtocol: 2, effectiveProtocol: 2 });
+  assert.ok(Array.isArray(missingPaidPriceEnvs));
+  assert.equal(freePlanEnforcement, "off");
 });

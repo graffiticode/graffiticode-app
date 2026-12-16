@@ -4,6 +4,7 @@ import { STRIPE_API_VERSION, includedItemsFor, priceIdToPlan, DEFAULT_PLAN, PLAN
 import { subscriptionPeriodEnd } from '@graffiticode-app/core/lib/stripe-helpers';
 import { emitPlanChanged, hashUid } from '@graffiticode-app/core/lib/funnel-events';
 import { getFirestore } from '@graffiticode-app/core/utils/db/index';
+import { syncAccountFromStripe } from '@graffiticode-app/core/lib/subscription-sync';
 import * as admin from 'firebase-admin';
 import { requireUser } from '../../../lib/api-auth';
 import { withInstallation } from "../../../lib/with-installation";
@@ -42,11 +43,19 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     }
 
     // Get active subscription
-    const subscriptions = await stripe.subscriptions.list({
-      customer: stripeCustomerId,
-      status: 'active',
-      limit: 1,
-    });
+    // The canonical subscription (the one that owns the entitlement), when it
+    // is still live; else the customer's active, trialing or past_due one.
+    const canonicalId: string | undefined = userData?.subscription?.stripeSubscriptionId;
+    const canonical = canonicalId
+      ? await stripe.subscriptions.retrieve(canonicalId).catch(() => null)
+      : null;
+    const subscriptions = canonical && ['active', 'trialing', 'past_due', 'unpaid'].includes(canonical.status)
+      ? { data: [canonical] }
+      : await stripe.subscriptions.list({
+        customer: stripeCustomerId,
+        status: 'active',
+        limit: 1,
+      });
 
     if (!subscriptions.data.length) {
       // Also check for trialing subscriptions
@@ -57,7 +66,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       });
 
       if (!trialingSubscriptions.data.length) {
-        return res.status(400).json({ error: 'No active subscription found' });
+        const pastDue = await stripe.subscriptions.list({ customer: stripeCustomerId, status: 'past_due', limit: 1 });
+        if (!pastDue.data.length) return res.status(400).json({ error: 'No active subscription found' });
+        trialingSubscriptions.data.push(...pastDue.data);
       }
 
       subscriptions.data.push(...trialingSubscriptions.data);
@@ -155,45 +166,28 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
     // Update user document
     // When immediately canceling (downgrading to starter), preserve the renewal date from the subscription
-    const updateData: any = {
-      'subscription.status': immediately ? 'active' : 'canceling',
-      'subscription.cancelAtPeriodEnd': !immediately, // Track if canceling at period end
-      'subscription.cancelAt': canceledSubscription.cancel_at
-        ? new Date(canceledSubscription.cancel_at * 1000).toISOString()
-        : null,
-    };
-
-    // Only update plan if immediately canceling (downgrading to free)
-    if (immediately) {
-      updateData['subscription.plan'] = 'demo';
-    }
-
-    // Only set canceledAt for actual cancellations, not downgrades to free
+    // Status, cancelAtPeriodEnd, cancelAt, plan and access come from Stripe
+    // through the resolver (one representation for every cancellation path,
+    // the portal's included). Only what Stripe doesn't hold is written here.
+    const updateData: any = {};
     if (!immediately) {
       updateData['subscription.canceledAt'] = new Date().toISOString();
     }
 
-    // Preserve the renewal date and allocation when downgrading to free
     const subPeriodEnd = subscriptionPeriodEnd(subscription);
     if (immediately && subPeriodEnd) {
       updateData['subscription.renewalDate'] = new Date(subPeriodEnd * 1000).toISOString();
       updateData['subscription.interval'] = null; // Bronze has no interval
-      // Clearing this is also what un-enrolls a Bronze pay-as-you-go account:
-      // payAsYouGoEnabled() keys off it, so the account drops back to the
-      // included-items hard cap on its very next create.
-      updateData['subscription.stripeSubscriptionId'] = null;
-      // Both fields or neither: preservedUntil without an allocation is a
-      // grace window with nothing in it.
       if (currentAllocation !== null) {
         updateData['subscription.preservedAllocation'] = currentAllocation; // Preserve old plan's allocation
         updateData['subscription.preservedUntil'] = new Date(subPeriodEnd * 1000).toISOString();
       }
 
-      // Clear any previous canceledAt field for downgrades
       updateData['subscription.canceledAt'] = admin.firestore.FieldValue.delete();
     }
 
-    await db.collection('users').doc(userId).update(updateData);
+    if (Object.keys(updateData).length) await db.collection('users').doc(userId).update(updateData);
+    await syncAccountFromStripe(userId, { stripe });
 
     // Immediate cancellation moves the plan now; a period-end cancellation is a
     // decision whose plan write lands later (via customer.subscription.deleted).

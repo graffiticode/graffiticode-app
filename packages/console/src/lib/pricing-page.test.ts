@@ -22,9 +22,11 @@ const current = {
 
 const row = (html: string, id: string) => html.match(new RegExp(`<tr id="plan-${id}"[\\s\\S]*?</tr>`))?.[0] ?? '';
 
-test('lists Bronze, Silver and Gold only', () => {
+test('lists Tin (read-only), then Bronze, Silver and Gold only', () => {
   const html = renderPricingPage(config(current));
-  assert.deepEqual([...html.matchAll(/data-plan="(\w+)"/g)].map(m => m[1]), [...PUBLIC_PLAN_IDS]);
+  assert.deepEqual([...html.matchAll(/data-plan="(\w+)"/g)].map(m => m[1]), ['free', ...PUBLIC_PLAN_IDS]);
+  // Free is the read-only state without a subscription.
+  assert.match(row(html, 'free'), /Tin<\/th>[\s\S]*\$0<\/td>[\s\S]*Not offered[\s\S]*rename, mark and publish/);
   assert.doesNotMatch(html, /Starter|Platinum/);
 });
 

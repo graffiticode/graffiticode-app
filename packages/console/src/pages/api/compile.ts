@@ -1,5 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from "next";
 import bent from "bent";
+import { freePlanEnforced, readAccess } from "@graffiticode-app/core/lib/account-access";
 import { getBaseUrlForApi } from "@graffiticode-app/core/lib/api";
 import { client as authClient } from "../../lib/auth";
 import { getCredentialsForApiKey } from "@graffiticode-app/core/lib/api-credentials";
@@ -41,6 +42,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   }
   const incomingAuth = (req.headers.authorization as string) || "";
   let downstreamAuth: string;
+  let callerUid: string | null = null;
 
   if (freePlan.freePlan) {
     try {
@@ -59,11 +61,12 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     // If it's a raw api key, exchange it for a Firebase ID token first
     // (api.graffiticode.org's auth middleware doesn't accept raw api keys).
     try {
-      await authClient.verifyToken(incomingAuth);
+      callerUid = (await authClient.verifyToken(incomingAuth))?.uid ?? null;
       downstreamAuth = incomingAuth;
     } catch {
       try {
-        const { idToken } = await getCredentialsForApiKey(incomingAuth);
+        const { idToken, uid } = await getCredentialsForApiKey(incomingAuth) as { idToken: string; uid?: string };
+        callerUid = uid ?? null;
         downstreamAuth = idToken;
       } catch (err) {
         res.status(401).json({ error: "invalid_credential", message: err instanceof Error ? err.message : String(err) });
@@ -74,7 +77,21 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
   // A free-plan compile runs under the shared trial account, which owns no
   // connection: it never runs through one.
-  if (freePlan.freePlan && req.body && typeof req.body === "object") {
+  //
+  // A Free account (no paid subscription) compiles too, for previews and form
+  // interaction, but never through its connection: that would write outside
+  // publishing, which reaches the connection server-side (writes.ts). Only the
+  // connection fields go; the compile itself still runs.
+  let stripConnection = freePlan.freePlan;
+  if (!stripConnection && freePlanEnforced()) {
+    try {
+      stripConnection = !callerUid || (await readAccess(callerUid)).tier !== "paid";
+    } catch {
+      // Unverified: compile without the connection rather than refuse a preview.
+      stripConnection = true;
+    }
+  }
+  if (stripConnection && req.body && typeof req.body === "object") {
     delete req.body.connectionId;
     delete req.body.idempotencyKey;
   }

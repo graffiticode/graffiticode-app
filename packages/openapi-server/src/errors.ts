@@ -32,6 +32,24 @@ export function fromCoreError(err: any): ApiProblem {
   // (status, code, title, detail, Retry-After) and adds `category` and
   // `recovery`. A free-plan refusal keeps its own branch below (its status
   // and payload are its own).
+  // Free plan: a signed-in account without a paid subscription can't author.
+  if (e?.code === "plan_free") {
+    return new ApiProblem(403, "plan_free", "Subscription required", {
+      detail: e.message,
+      category: "permission",
+      recovery: { action: "none", operation: null },
+      ...(e.reason ? { reason: String(e.reason).replace(/_/g, "-") } : {}),
+      billing_url: e.billingUrl,
+    } as any);
+  }
+  if (e?.code === "access_unverified") {
+    return new ApiProblem(503, "access_unverified", "Plan check unavailable", {
+      detail: e.message,
+      category: "unavailable",
+      recovery: { action: "retry-same-key", operation: null },
+      headers: { "Retry-After": "5" },
+    } as any);
+  }
   const structured = structuredOf(e);
   if (structured && !structured.code.startsWith("free_plan_")) {
     const { code, category, recovery, reason: apiReason, conflictReason } = structured;

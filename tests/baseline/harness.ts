@@ -240,6 +240,14 @@ function fakeBackend(calls: Calls, state: BackendState) {
       const r = state.compile({ id: body?.id, connectionId: body?.connectionId, idempotencyKey: body?.idempotencyKey });
       return sendJson(res, r.status, r.body);
     }
+    // Publications (publishing through a connection): created with a fresh id
+    // per request, and deleted. The calls themselves are in `calls`.
+    if (req.method === "POST" && url.pathname === "/publications") {
+      return sendJson(res, 200, { status: "success", data: { publicationId: `pub-${calls.filter(c => c.method === "POST" && c.path === "/publications").length}` } });
+    }
+    if (req.method === "DELETE" && /^\/publications\/[^/]+$/.test(url.pathname)) {
+      return sendJson(res, 200, { status: "success", data: {} });
+    }
     sendJson(res, 404, { status: "error", error: { message: `fake backend: no route ${req.method} ${url.pathname}` } });
   };
 }

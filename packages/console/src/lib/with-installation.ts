@@ -10,8 +10,10 @@
 // which profile a route ran with.
 import type { NextApiHandler } from "next";
 import { ensureInstallation } from "@graffiticode-app/core/profile/runtime";
+import { registerConsoleAccessVerifier } from "./account-access-console";
 
 export function withInstallation(handler: NextApiHandler): NextApiHandler {
+  registerConsoleAccessVerifier();
   return async (req, res) => {
     let receipt: ReturnType<typeof ensureInstallation>;
     try {

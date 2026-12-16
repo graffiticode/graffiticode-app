@@ -3,6 +3,7 @@
 // only (generation-jobs.ts); the v1 producer and worker are retired.
 
 import { FreePlanError } from "./lib/free-plan-context.js";
+import { isAccessRefusal } from "./errors.js";
 import { hashUid, langKey } from "./lib/funnel-events.js";
 import { hasInternalToken, isInternalRequest } from "./lib/funnel-exclusions.js";
 import { registerFirstCreateAttempt, resolveFirstOutcome } from "./lib/workspace-registry.js";
@@ -10,7 +11,7 @@ import { resolveAuth } from "./auth.js";
 import { adoptWorkspaceFromSibling } from "./claims.js";
 import { reserveGeneration } from "./generation-jobs.js";
 import { parseWriteOrigin } from "./marks.js";
-import { assertItemCreateAllowed } from "./access.js";
+import { assertCanAuthor, assertItemCreateAllowed } from "./access.js";
 import { assertFreePlanPromptLength } from "./lib/free-plan-quota.js";
 
 // startCodeGeneration: reserve a v2 job (with the item shell, for a create) and
@@ -113,8 +114,10 @@ export async function startGeneration(ctx: any, args: any, trusted: { externalWr
     }
   }
   try {
-    // The create gate, as createItem runs it; a revision has no gate here.
-    if (!itemId) await assertItemCreateAllowed(auth, lang);
+    // Every generation needs a paid account (or the trial); only a new item
+    // also runs the creation quota, as createItem does.
+    if (itemId) await assertCanAuthor(auth, "generate");
+    else await assertItemCreateAllowed(auth, lang, "generate");
     // The prompt-length checks generateCode applies, run here too so a refusal
     // reaches the caller now rather than as a failed job on its next poll.
     if (auth.freePlan) assertFreePlanPromptLength(prompt);
@@ -134,7 +137,8 @@ export async function startGeneration(ctx: any, args: any, trusted: { externalWr
     if (itemId) throw err;
     // The synchronous half of firstOutcome: a refused create (the quota gate,
     // say) is still the workspace's first attempt, and leaves no item row.
-    await resolveFirstOutcome(workspaceKey, err instanceof FreePlanError ? "wall" : "error");
+    await resolveFirstOutcome(workspaceKey, err instanceof FreePlanError || isAccessRefusal(err) ? "wall" : "error");
+    if (isAccessRefusal(err)) throw err;
     // createItem's wording, which callers have always seen.
     const wrapped = new Error(`Failed to create item: ${(err as Error).message}`);
     (wrapped as Error & { cause?: unknown }).cause = err;

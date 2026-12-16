@@ -1,7 +1,8 @@
 import { useState, useEffect, useMemo } from "react";
 import { EditorView, gutter, GutterMarker } from "@codemirror/view";
 import { Decoration, ViewPlugin } from "@codemirror/view";
-import { StateField, StateEffect, RangeSet } from "@codemirror/state";
+import { Compartment, EditorState, StateField, StateEffect, RangeSet } from "@codemirror/state";
+import { useAccountAccess } from "../hooks/use-account-access";
 import useCodeMirror from "../utils/cm/use-codemirror";
 import { debounce } from "lodash";
 import useGraffiticodeAuth from '@graffiticode/auth-react';
@@ -238,6 +239,11 @@ export const CodePanel = ({
   onRetry?: () => void;
 }) => {
   const [ view, setView ] = useState<any>(null);
+  // Free (no paid subscription): the code is shown read-only. The editor's
+  // extensions are fixed when it mounts, so this is a compartment that the
+  // access answer (which arrives later) reconfigures.
+  const { isFree } = useAccountAccess();
+  const readOnly = useMemo(() => new Compartment(), []);
 
   // Error handling 3d: every diagnostic keeps its fields; one with a position
   // is marked in the code, one without goes in the banner (it used to be
@@ -246,6 +252,7 @@ export const CodePanel = ({
   const unplaced = useMemo(() => diagnostics.filter(d => !isPositioned(d)), [diagnostics]);
 
   const extensions = [
+    readOnly.of([]),
     customCompletionDisplay({ setCode }),
     errorMarksField,
     gutterMarkersField,
@@ -254,6 +261,13 @@ export const CodePanel = ({
   ];
 
   const { ref } = useCodeMirror(extensions, setView, code);
+
+  useEffect(() => {
+    if (!view) return;
+    view.dispatch({
+      effects: readOnly.reconfigure(isFree ? [EditorState.readOnly.of(true), EditorView.editable.of(false)] : []),
+    });
+  }, [view, isFree, readOnly]);
 
   // Update editor content when code changes
   useEffect(() => {

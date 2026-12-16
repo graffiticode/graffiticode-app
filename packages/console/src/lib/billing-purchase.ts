@@ -44,6 +44,7 @@
  *   mismatch        this attempt key was used for a different purchase.
  */
 import { randomUUID } from 'node:crypto';
+import { basePriceIdOf } from '@graffiticode-app/core/lib/subscription-sync';
 import type Stripe from 'stripe';
 import { CustomerLockBusy, LeaseLost, type CustomerLock, type LeaseHandle, type PurchaseReservation } from './billing-customer-lock';
 
@@ -183,6 +184,12 @@ async function outcomeOf(stripe: PurchaseStripe, sub: Stripe.Subscription): Prom
   }
 }
 
+/** A subscription on the legacy $0 Bronze price (STRIPE_FREE_MONTHLY_PRICE_ID). */
+export function isLegacyFreeSubscription(sub: Stripe.Subscription): boolean {
+  const legacy = process.env.STRIPE_FREE_MONTHLY_PRICE_ID;
+  return Boolean(legacy) && basePriceIdOf(sub) === legacy;
+}
+
 async function listSubs(stripe: PurchaseStripe, customerId: string): Promise<Stripe.Subscription[]> {
   const page = await stripe.subscriptions.list({ customer: customerId, status: 'all', limit: 100, expand: ['data.latest_invoice.payments'] } as any);
   return page.data;
@@ -304,7 +311,11 @@ async function clearForPurchase(
   }
 
   const subs = await listSubs(stripe, lease.customerId);
-  const live = subs.find((s) => LIVE.has(s.status));
+  // A live legacy $0 Bronze subscription doesn't block: its holder is on Free,
+  // and buying Bronze is a new subscription that takes over and cancels it
+  // (subscription-sync.ts). Any other live subscription still blocks, so a
+  // second purchase stays impossible.
+  const live = subs.find((s) => LIVE.has(s.status) && !isLegacyFreeSubscription(s));
   if (live) {
     if (attempt && live.metadata?.attemptKey === attempt.key) {
       const sub = await current(stripe, live.id);

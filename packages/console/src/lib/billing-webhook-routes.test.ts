@@ -13,7 +13,7 @@ import * as pmModule from './billing-payment-methods';
 import * as queueModule from './billing-reconcile-queue';
 import * as periodModule from './subscription-period';
 
-function world() {
+function world(over: Record<string, unknown> = {}) {
   const s = new FakeStripe();
   const cus = s.addCustomer();
   const pm = s.addCard(cus, 'fp_A');
@@ -25,6 +25,7 @@ function world() {
   const queue = queueModule.firestoreReconcileQueue(db as any);
   let deliver: any = null;
   const shared = {
+    '@graffiticode-app/core/lib/subscription-sync': { syncAccountFromStripe: async () => ({ written: true, access: null, subscriptionId: null }), initFreeAccess: async () => {}, reconcileAccess: async () => ({}) },
     stripe: function Stripe() { return s; },
     '@graffiticode-app/core/lib/plans-config': {
       STRIPE_API_VERSION: 'test', priceIdToPlan: () => null, includedItemsFor: () => 0, getPlan: () => ({}), overageDollarsToItems: () => null,
@@ -34,6 +35,7 @@ function world() {
     '../../../lib/billing-payment-methods': pmModule,
     '../../../lib/billing-customer-lock': lockModule,
     '../../../lib/billing-reconcile-queue': queueModule,
+    ...over,
   };
   const env = { STRIPE_SECRET_KEY: 'sk_test_route_only', STRIPE_WEBHOOK_SECRET: 'whsec_route_only', STRIPE_PM_RECONCILE: 'apply', INTERNAL_JOB_SECRET: 'job-secret' };
   const webhook = loadRoute('src/pages/api/webhooks/stripe.ts', {
@@ -166,4 +168,58 @@ test('webhook: work is recorded before the business handlers, so a handler failu
   const item = await w.queue.get(w.cus);
   assert.ok(item, '...but only after the work was durably recorded');
   assert.equal(item!.reason, 'payment_method.attached');
+});
+
+// Free plan review, issue 2: cap fields belong to the canonical subscription.
+// The resolver is stood in for: it records `canonical` as the account's
+// subscription, as the real one does from Stripe's state.
+function capWorld(canonical: string) {
+  let w: ReturnType<typeof world>;
+  const sync = async (uid: string) => {
+    const tx = await w.db.runTransaction(async (t: any) => {
+      const ref = w.db.collection('users').doc(uid);
+      const d = (await t.get(ref)).data();
+      d.subscription = { ...d.subscription, stripeSubscriptionId: canonical };
+      t.set(ref, d);
+      return d;
+    });
+    return { written: true, access: { tier: 'paid' }, subscriptionId: tx.subscription.stripeSubscriptionId };
+  };
+  w = world({
+    '@graffiticode-app/core/lib/subscription-sync': { syncAccountFromStripe: sync, initFreeAccess: async () => {}, reconcileAccess: async () => ({}) },
+    '@graffiticode-app/core/lib/plans-config': {
+      STRIPE_API_VERSION: 'test', priceIdToPlan: (id: string) => (id === 'price_bronze' ? 'demo' : id === 'price_pro' ? 'pro' : null),
+      includedItemsFor: () => 25, getPlan: (p: string) => ({ hardCap: p === 'demo' }),
+      overageDollarsToItems: (_p: string, usd: number) => Math.floor(usd / 0.4),
+      defaultOverageCapFor: () => ({ overageLimitUsd: 100, overageLimitItems: 500 }), defaultOverageCapUsd: () => 10, DEFAULT_PLAN: 'demo',
+    },
+  });
+  w.db.docs.set('users/u1', { stripeCustomerId: w.cus, subscription: { stripeSubscriptionId: canonical, overageLimitUsd: 30, overageLimitItems: 75 } });
+  return w;
+}
+const subEvent = (w: ReturnType<typeof world>, id: string, price: string, metadata: Record<string, string> = {}, type = 'customer.subscription.created') => ({
+  id: `evt_${id}_${type}`, type,
+  data: { object: { id, customer: w.cus, status: 'active', metadata, items: { data: [{ price: { id: price, recurring: { usage_type: 'licensed' } } }] } } },
+});
+
+test('webhook: an event for a superseded subscription never changes the current cap', async () => {
+  const w = capWorld('sub_new');
+  const res = await w.deliverEvent(subEvent(w, 'sub_old', 'price_bronze', { overageLimitUsd: '1' }));
+  assert.equal(res.code, 200);
+  const sub = w.db.docs.get('users/u1').subscription;
+  assert.equal(sub.overageLimitUsd, 30);
+  assert.equal(sub.overageLimitItems, 75);
+});
+
+test('webhook: the canonical subscription gets its Checkout cap once; a redelivery keeps a cap changed since', async () => {
+  const w = capWorld('sub_new');
+  const created = subEvent(w, 'sub_new', 'price_bronze', { overageLimitUsd: '20' });
+  await w.deliverEvent(created);
+  let sub = w.db.docs.get('users/u1').subscription;
+  assert.equal(sub.overageLimitUsd, 20);
+  assert.equal(sub.initialCapFor, 'sub_new');
+  w.db.docs.set('users/u1', { ...w.db.docs.get('users/u1'), subscription: { ...sub, overageLimitUsd: 40, overageLimitItems: 100 } });
+  await w.deliverEvent(created);
+  sub = w.db.docs.get('users/u1').subscription;
+  assert.equal(sub.overageLimitUsd, 40);
 });

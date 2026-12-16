@@ -5,6 +5,7 @@ import Stripe from 'stripe';
 import { STRIPE_API_VERSION, priceIdToPlan, effectiveIncludedItems, overageRateFor, isHardCappedFor, payAsYouGoEnabled, DEFAULT_PLAN, type PlanId } from '@graffiticode-app/core/lib/plans-config';
 import { subscriptionPeriodStart, subscriptionPeriodEnd } from '@graffiticode-app/core/lib/stripe-helpers';
 import { requireUser } from '../../../lib/api-auth';
+import { currentAccess } from '../../../lib/account-access-console';
 import { withInstallation } from "../../../lib/with-installation";
 
 // Initialize Stripe only if secret key is available
@@ -255,7 +256,10 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       ? Math.min(100, (itemsUsed / creationLimit) * 100)
       : 0;
 
+    // Free accounts see a subscribe panel instead of the usage controls.
+    const access = await currentAccess(userId);
     return res.status(200).json({
+      access,
       plan,
       itemsUsed,
       sponsoredItems,

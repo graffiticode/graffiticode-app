@@ -5,6 +5,7 @@ import { STRIPE_API_VERSION, includedItemsFor, effectiveIncludedItems, preserved
 import { subscriptionPeriod } from '@graffiticode-app/core/lib/stripe-helpers';
 import { requireUser } from '../../../lib/api-auth';
 import { withInstallation } from "../../../lib/with-installation";
+import { currentAccess } from "../../../lib/account-access-console";
 
 // Initialize Stripe only if secret key is available
 let stripe: Stripe | null = null;
@@ -25,6 +26,10 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       return res.status(401).json({ error: 'Unauthorized' });
     }
     const userId = auth.uid;
+    // The stored access decision (Free or paid), revalidated when stale. With
+    // no subscription the status is 'none' (never had one) or 'canceled'.
+    const access = await currentAccess(userId);
+    const noSubscriptionStatus = access?.reason === 'canceled' || access?.reason === 'stale' ? 'canceled' : 'none';
 
 
     // Get user data from Firestore
@@ -39,7 +44,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       return res.status(200).json({
         plan: 'demo',
         interval: 'monthly',
-        status: 'active',
+        status: noSubscriptionStatus,
         currentBillingPeriod: {
           start: new Date(now.getFullYear(), now.getMonth(), 1).toISOString(),
           end: endOfMonth.toISOString(),
@@ -48,6 +53,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         nextBillingDate: endOfMonth.toISOString(),
         units: includedItemsFor('demo'),        overageRate: null,
         hasActiveSubscription: false,
+        access,
         trialUsedAt: null,
       });
     }
@@ -70,7 +76,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       return res.status(200).json({
         plan,
         interval: 'monthly',
-        status: 'active',
+        status: noSubscriptionStatus,
         currentBillingPeriod: {
           start: new Date(now.getFullYear(), now.getMonth(), 1).toISOString(),
           end: endOfMonth.toISOString(),
@@ -79,6 +85,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         nextBillingDate: renewalDate,
         units,        overageRate: null,
         hasActiveSubscription: false,
+        access,
         trialUsedAt: userData?.trialUsedAt || null,
       });
     }
@@ -99,7 +106,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         return res.status(200).json({
           plan,
           interval: 'monthly',
-          status: 'active',
+          status: noSubscriptionStatus,
           currentBillingPeriod: {
             start: new Date(now.getFullYear(), now.getMonth(), 1).toISOString(),
             end: endOfMonth.toISOString(),
@@ -108,27 +115,27 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
           nextBillingDate: renewalDate,
           units,          overageRate: null,
           hasActiveSubscription: false,
+          access,
           trialUsedAt: userData?.trialUsedAt || null,
         });
       }
       throw error;
     }
 
-    // Get active subscriptions from Stripe
-    const subscriptions = await stripe.subscriptions.list({
-      customer: stripeCustomerId,
-      status: 'active',
-      limit: 1,
-    });
-
-    // Also check for trialing subscriptions
-    if (!subscriptions.data.length) {
-      const trialingSubscriptions = await stripe.subscriptions.list({
-        customer: stripeCustomerId,
-        status: 'trialing',
-        limit: 1,
-      });
-      subscriptions.data.push(...trialingSubscriptions.data);
+    // The canonical subscription when it's still live (past_due and unpaid
+    // included: those accounts keep their plan), else the first active or
+    // trialing one.
+    const canonicalId: string | undefined = userData?.subscription?.stripeSubscriptionId;
+    const canonical = canonicalId ? await stripe.subscriptions.retrieve(canonicalId).catch(() => null) : null;
+    const subscriptions = { data: [] as Stripe.Subscription[] };
+    if (canonical && ['active', 'trialing', 'past_due', 'unpaid'].includes(canonical.status)) {
+      subscriptions.data.push(canonical);
+    } else {
+      for (const status of ['active', 'trialing'] as const) {
+        if (subscriptions.data.length) break;
+        const listed = await stripe.subscriptions.list({ customer: stripeCustomerId, status, limit: 1 });
+        subscriptions.data.push(...listed.data);
+      }
     }
 
     // If no active subscription, return demo/starter tier with preserved renewal date if available
@@ -151,7 +158,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       return res.status(200).json({
         plan,
         interval: 'monthly',
-        status: 'active',
+        status: noSubscriptionStatus,
         currentBillingPeriod: {
           start: new Date(now.getFullYear(), now.getMonth(), 1).toISOString(),
           end: endOfMonth.toISOString(),
@@ -162,6 +169,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         isUsingPreservedAllocation: hasPreservedAllocation,
         preservedUntil: hasPreservedAllocation ? preservedUntil : null,
         hasActiveSubscription: false,
+        access,
         trialUsedAt: userData?.trialUsedAt || null,
       });
     }
@@ -247,6 +255,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       isUsingPreservedAllocation: hasPreservedAllocation,
       preservedUntil: hasPreservedAllocation ? preservedUntil : null,
       hasActiveSubscription: true,
+      access,
       trialUsedAt: userData?.trialUsedAt || null,
     });
   } catch (error) {

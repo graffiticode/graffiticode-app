@@ -1,5 +1,7 @@
 import { Menu, Transition } from '@headlessui/react'
 import { Fragment, useEffect, useState, useRef, forwardRef, useImperativeHandle } from 'react';
+import { useAccountAccess } from '../hooks/use-account-access';
+import Link from 'next/link';
 import { EllipsisVerticalIcon } from '@heroicons/react/16/solid';
 import { PlusIcon, ShareIcon, UserIcon } from '@heroicons/react/20/solid';
 import { ArrowTopRightOnSquareIcon, ArrowPathIcon, PhotoIcon } from '@heroicons/react/24/outline';
@@ -37,6 +39,9 @@ function EllipsisMenu({ itemId, name, taskId, mark, isPublic, sharedWith = [], l
   // The installation's app host, where items open in the form view.
   const appHost = usePublicConfig().hosts.app;
   const { user } = useGraffiticodeAuth();
+  // Free (no paid subscription): name, mark and publish above the divider
+  // stay; every action below it needs a paid plan.
+  const { isFree } = useAccountAccess();
   const [nameValue, setNameValue] = useState(name);
   const [showShareDialog, setShowShareDialog] = useState(false);
   const [isRecompiling, setIsRecompiling] = useState(false);
@@ -311,12 +316,17 @@ function EllipsisMenu({ itemId, name, taskId, mark, isPublic, sharedWith = [], l
               )}
 
               <div className="mt-4 border-t pt-4">
-                <CopyItemButton onCopy={copyItem} onCopied={() => { onClose(); onRefresh(); }} disabled={!user} />
+                {isFree && (
+                  <Link href="/billing?tab=plan" className="block px-3 pb-2 text-xs text-gray-500 underline hover:text-gray-700">
+                    Subscribe to copy, share and recompile items.
+                  </Link>
+                )}
+                <CopyItemButton onCopy={copyItem} onCopied={() => { onClose(); onRefresh(); }} disabled={!user || isFree} />
                 {!isSnapLang && (
                   <button
                     onClick={handleGenerateThumbnail}
-                    disabled={isSnapping}
-                    className="flex items-center w-full px-3 py-2 text-xs text-gray-700 hover:bg-gray-100 rounded-none disabled:cursor-not-allowed"
+                    disabled={isSnapping || isFree}
+                    className="flex items-center w-full px-3 py-2 text-xs text-gray-700 hover:bg-gray-100 rounded-none disabled:cursor-not-allowed disabled:opacity-50"
                     title="Generate a gallery thumbnail of this item (runs in the background)"
                   >
                     {isSnapping ? (
@@ -333,7 +343,8 @@ function EllipsisMenu({ itemId, name, taskId, mark, isPublic, sharedWith = [], l
                     setShowShareDialog(true);
                     onClose();
                   }}
-                  className="flex items-center w-full px-3 py-2 text-xs text-gray-700 hover:bg-gray-100 rounded-none"
+                  disabled={isFree}
+                  className="flex items-center w-full px-3 py-2 text-xs text-gray-700 hover:bg-gray-100 rounded-none disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent"
                 >
                   <ShareIcon className="h-4 w-4 mr-2" />
                   <span>Share with user</span>
@@ -351,7 +362,8 @@ function EllipsisMenu({ itemId, name, taskId, mark, isPublic, sharedWith = [], l
                     if (w) w.focus();
                     onClose();
                   }}
-                  className="flex items-center w-full px-3 py-2 text-xs text-gray-700 hover:bg-gray-100 rounded-none"
+                  disabled={isFree}
+                  className="flex items-center w-full px-3 py-2 text-xs text-gray-700 hover:bg-gray-100 rounded-none disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent"
                   title="Open this item in the form view in a new tab"
                 >
                   <ArrowTopRightOnSquareIcon className="h-4 w-4 mr-2" />
@@ -359,7 +371,7 @@ function EllipsisMenu({ itemId, name, taskId, mark, isPublic, sharedWith = [], l
                 </button>
                 <button
                   onClick={handleRecompile}
-                  disabled={isRecompiling || !taskId}
+                  disabled={isRecompiling || !taskId || isFree}
                   className="flex items-center w-full px-3 py-2 text-xs text-gray-700 hover:bg-gray-100 rounded-none disabled:opacity-50 disabled:cursor-not-allowed"
                   title={isConnectableLang(lang) && connectionId
                     ? "Compile this version again instead of using the cached result. It writes through your connection again: a save to the item bank adds new draft items and leaves earlier ones as they are."
@@ -468,7 +480,7 @@ const ItemsNav = forwardRef(function ItemsNav({ items, selectedItemId, onSelectI
                     <span className="truncate">{item.name}</span>
                     {/* Show icon if item was shared with the user */}
                     {item.sharedFrom && (
-                      <UserIcon className="h-3 w-3 ml-1 text-gray-400 flex-shrink-0" title={`From ${item.sharedFrom}`} />
+                      <UserIcon className="h-3 w-3 ml-1 text-gray-400 flex-shrink-0" title={`Shared by ${item.sharedFrom}`} />
                     )}
                   </button>
                   { item.id === showId &&

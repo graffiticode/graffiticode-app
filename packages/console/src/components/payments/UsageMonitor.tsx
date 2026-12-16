@@ -27,6 +27,8 @@ interface UsageData {
   overageLimitUsd: number | null;
   lastResetDate: string;
   currentPeriodEnd: string;
+  /** The stored access decision (Free or paid). */
+  access?: { tier: 'paid' | 'free'; reason: string } | null;
 }
 
 const money = (n: number) => `$${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -119,6 +121,28 @@ export default function UsageMonitor() {
 
   if (!usage) {
     return <div>Error loading usage data</div>;
+  }
+
+  // A Free account can't create items, so there is nothing to meter or cap:
+  // say what Free is and where to subscribe, instead of the usage controls.
+  if (usage.access?.tier === 'free') {
+    return (
+      <div className="bg-white overflow-hidden shadow rounded-none">
+        <div className="px-4 py-5 sm:p-6">
+          <h3 className="text-lg leading-6 font-medium text-gray-900">You&apos;re on Tin</h3>
+          <p className="mt-2 text-sm text-gray-600">
+            Tin accounts can view their items and items shared with them, and rename, mark and publish them.
+            Subscribe to create, copy, share and edit items.
+          </p>
+          <Link
+            href="/billing?tab=plan"
+            className="mt-4 inline-flex items-center px-4 py-2 text-sm font-medium rounded-none text-white bg-gray-600 hover:bg-gray-700"
+          >
+            See plans
+          </Link>
+        </div>
+      </div>
+    );
   }
 
   // The plan track shows the included bucket only; overage has its own track

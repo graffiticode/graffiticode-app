@@ -20,6 +20,14 @@ export default async ({ candidateUrl, headers, fetch, log }) => {
   }
   log(`  generation protocol: effective ${effectiveProtocol}, floor ${minProtocol}`);
 
+  // Free plan: paid access needs the subscription's price to match a
+  // configured paid price, so a revision missing one would make that plan's
+  // subscribers Free. Refuse it.
+  const missing = body?.missingPaidPriceEnvs;
+  if (!Array.isArray(missing)) throw new Error(`/api/health?deep=1: no missingPaidPriceEnvs report`);
+  if (missing.length) throw new Error(`candidate is missing paid price env(s): ${missing.join(", ")}`);
+  log(`  paid price envs: all set; free-plan enforcement ${body.freePlanEnforcement}`);
+
   await checkBronzePrice({ candidateUrl, headers, fetch, log });
 };
 

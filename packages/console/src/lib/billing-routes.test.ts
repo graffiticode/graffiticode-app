@@ -25,6 +25,7 @@ function world(opts: { now?: () => number; behaviour?: 'ok' | 'auth'; basePrice?
   const users = fakeUsersDb({ stripeCustomerId: cus, subscription: { plan: 'demo' } });
 
   const common = {
+    '@graffiticode-app/core/lib/subscription-sync': { syncAccountFromStripe: async () => ({ written: true, access: null, subscriptionId: null }), initFreeAccess: async () => {}, reconcileAccess: async () => ({}) },
     stripe: function Stripe() { return s; },
     '@graffiticode-app/core/utils/db/index': { getFirestore: () => users.db },
     '../../../lib/api-auth': { requireUser: async () => ({ uid: 'u1' }) },
