@@ -23,8 +23,11 @@ owner. Results are operator verification by Claude (agent), not independent revi
   - A Stripe-linked user with no stored decision is checked by the console's
     `/api/internal/verify-access`. Services reach it through `CONSOLE_INTERNAL_URL` and
     `INTERNAL_API_KEY`. If the check fails, the request gets a 503 `access_unverified`, never paid.
-- `readAccess` is only called behind enforcement. With enforcement off nothing is refused, but
-  access is still written.
+- In MCP and OpenAPI, `readAccess` is only called by the authoring gate (`assertCanAuthor`), and
+  only with enforcement on, so their console fallback isn't used while enforcement is off. The
+  console reads access whatever the setting: billing and usage (`account-access-console.ts`) and
+  `/api/internal/verify-access` call `readAccess`. With enforcement off nothing is refused, but
+  access is still written and shown.
 
 ## Done
 
