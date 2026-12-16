@@ -144,7 +144,7 @@ export default function SubscriptionCard() {
               <dt className="text-sm font-medium text-gray-500">Plan</dt>
               <dd className="mt-1 text-2xl font-semibold text-gray-900">Tin</dd>
               <dd className="mt-1 text-sm text-gray-600">
-                {freeSince ? `On Tin since ${fmtDate(freeSince)}.` : 'No subscription.'}
+                {freeSince ? `On Tin since ${fmtDate(freeSince)}.` : 'No paid subscription.'}
               </dd>
             </div>
             <div className="sm:col-span-2">
