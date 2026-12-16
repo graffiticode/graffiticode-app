@@ -20,6 +20,16 @@ import { subscriptionPeriodEnd, subscriptionPeriodStart } from "./stripe-helpers
 import { chooseCanonical, computeAccess, entitles, type StoredAccess, type SubLike } from "./account-access.js";
 
 /** The Stripe calls this needs (a test passes a fake). */
+// The store this module writes: the installation's Firestore, or (in tests
+// only) an in-memory stand-in, so no test can reach a real project.
+type Store = { db: any; FieldValue: any };
+const defaultStore = (): Store => ({ db: getFirestore(), FieldValue: admin.firestore.FieldValue });
+let storeOf: () => Store = defaultStore;
+/** Tests only: replace the store; pass null to restore the default. */
+export function setSyncStoreForTests(store: Store | null): void {
+  storeOf = store ? () => store : defaultStore;
+}
+
 export interface SyncStripe {
   subscriptions: {
     list(params: any): Promise<{ data: any[]; has_more?: boolean }>;
@@ -68,7 +78,7 @@ export interface SyncResult {
  * can't be read (callers that must not fail keep the stored decision).
  */
 export async function syncAccountFromStripe(uid: string, { stripe = stripeFromEnv(), now = () => new Date() }: { stripe?: SyncStripe | null; now?: () => Date } = {}): Promise<SyncResult> {
-  const db = getFirestore();
+  const { db, FieldValue } = storeOf();
   const ref = db.collection("users").doc(uid);
   const first = (await ref.get()).data() ?? {};
   const customerId: string | null = first.stripeCustomerId ?? null;
@@ -83,7 +93,7 @@ export async function syncAccountFromStripe(uid: string, { stripe = stripeFromEn
   const byId = new Map(raw.map((s) => [s.id, s]));
   const subs = raw.map(subLikeOf);
 
-  const result = await db.runTransaction(async (tx) => {
+  const result = await db.runTransaction(async (tx: any) => {
     const data = (await tx.get(ref)).data() ?? {};
     const prev = data.subscription ?? {};
     if (prev.stripeReadAt && Date.parse(prev.stripeReadAt) > readAt.getTime()) {
@@ -128,7 +138,7 @@ export async function syncAccountFromStripe(uid: string, { stripe = stripeFromEn
     if (supersede.length) {
       // Recorded in the same write as the takeover, so a crash after this
       // commit still leaves the cancellation to do (runPendingCancellations).
-      u["billing.pendingCancellations"] = admin.firestore.FieldValue.arrayUnion(...supersede);
+      u["billing.pendingCancellations"] = FieldValue.arrayUnion(...supersede);
       // What billing-reconcile queries to find accounts with work left.
       u["billing.pendingCancellationsAt"] = readAt.toISOString();
     }
@@ -147,7 +157,8 @@ export async function syncAccountFromStripe(uid: string, { stripe = stripeFromEn
  * (billing-reconcile runs this for every account that has any).
  */
 export async function runPendingCancellations(uid: string, { stripe = stripeFromEnv() }: { stripe?: SyncStripe | null } = {}): Promise<{ cancelled: string[]; failed: string[] }> {
-  const ref = getFirestore().collection("users").doc(uid);
+  const { db, FieldValue } = storeOf();
+  const ref = db.collection("users").doc(uid);
   const pending: string[] = (await ref.get()).data()?.billing?.pendingCancellations ?? [];
   const cancelled: string[] = [];
   const failed: string[] = [];
@@ -166,8 +177,8 @@ export async function runPendingCancellations(uid: string, { stripe = stripeFrom
     }
   }
   if (cancelled.length) {
-    const u: Record<string, any> = { "billing.pendingCancellations": admin.firestore.FieldValue.arrayRemove(...cancelled) };
-    if (!failed.length && cancelled.length === pending.length) u["billing.pendingCancellationsAt"] = admin.firestore.FieldValue.delete();
+    const u: Record<string, any> = { "billing.pendingCancellations": FieldValue.arrayRemove(...cancelled) };
+    if (!failed.length && cancelled.length === pending.length) u["billing.pendingCancellationsAt"] = FieldValue.delete();
     await ref.update(u);
   }
   return { cancelled, failed };
@@ -179,8 +190,9 @@ export async function runPendingCancellations(uid: string, { stripe = stripeFrom
  * subscription. No-op when a decision is already stored.
  */
 export async function initFreeAccess(uid: string, now = new Date()): Promise<void> {
-  const ref = getFirestore().collection("users").doc(uid);
-  await getFirestore().runTransaction(async (tx) => {
+  const { db } = storeOf();
+  const ref = db.collection("users").doc(uid);
+  await db.runTransaction(async (tx: any) => {
     const data = (await tx.get(ref)).data();
     if (data?.subscription?.access) return;
     const access: StoredAccess = { tier: "free", reason: "no_subscription", until: null, verifiedAt: now.toISOString(), subscriptionId: null };
@@ -214,7 +226,7 @@ export { entitles };
  * for the next pass.
  */
 export async function reconcileAccess({ now = new Date(), limit = 50, stripe = stripeFromEnv() }: { now?: Date; limit?: number; stripe?: SyncStripe | null } = {}) {
-  const db = getFirestore();
+  const { db } = storeOf();
   const users = db.collection("users");
   const seen = new Set<string>();
   const out = { synced: 0, failed: 0, discovered: 0, cancellations: 0 };
