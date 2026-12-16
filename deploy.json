@@ -63,6 +63,8 @@
         "GENERATION_PROTOCOL": "v2",
         "NONBLOCKING_WRITES": "on",
         "FREE_PLAN_UID": "4b7045a1d379c4bfc98a3f036931afd0a82ffeed",
+        "FREE_PLAN_ENFORCEMENT": "off",
+        "STRIPE_BRONZE_MONTHLY_PRICE_ID": "price_1Un5RwLHeNFnN9Xj0cLvoJfw",
         "ANTHROPIC_FEDERATION_RULE_ID": "fdrl_015e3sipxUnp5R2KC9Cpkng5",
         "ANTHROPIC_ORGANIZATION_ID": "ed802a9e-2ede-486d-8d53-b7c33539106a",
         "ANTHROPIC_SERVICE_ACCOUNT_ID": "svac_01QLoHvFLSei6QT2DCGMkPKU",
@@ -171,6 +173,7 @@
         "OAUTH_LEGACY_FALLBACK_RETIRED": "1",
         "MCP_ITEM_VERSIONS": "on",
         "MCP_ITEM_FAILURE": "on",
+        "FREE_PLAN_ENFORCEMENT": "off",
         "ACT_AS_GRANT_SIGNER": "console",
         "ACT_AS_GRANT_URL": "https://console-cfdwwd7ega-uc.a.run.app/api/internal/act-as-grant"
       },
@@ -332,6 +335,8 @@
       "env": {
         "GOOGLE_CLOUD_PROJECT": "graffiticode-app",
         "OPENAPI_PUBLIC_URL": "https://openapi.graffiticode.org/v1",
+        "FREE_PLAN_ENFORCEMENT": "off",
+        "CONSOLE_INTERNAL_URL": "https://console-cfdwwd7ega-uc.a.run.app",
         "GENERATION_PROTOCOL": "v2",
         "GRAFFITICODE_CONSOLE_URL": "https://console-cfdwwd7ega-uc.a.run.app/api",
         "GENERATION_JOB_URL": "https://console-cfdwwd7ega-uc.a.run.app/api/generate-job",
@@ -347,7 +352,8 @@
       "secrets": {
         "INTERNAL_JOB_SECRET": "INTERNAL_JOB_SECRET:1",
         "FREE_PLAN_API_KEY": "FREE_PLAN_API_KEY:4",
-        "FREE_PLAN_NAMESPACE_SALT": "FREE_PLAN_NAMESPACE_SALT:2"
+        "FREE_PLAN_NAMESPACE_SALT": "FREE_PLAN_NAMESPACE_SALT:2",
+        "INTERNAL_API_KEY": "INTERNAL_API_KEY:2"
       },
       "removeSecrets": [
         "ACT_AS_GRANT_SECRET"
