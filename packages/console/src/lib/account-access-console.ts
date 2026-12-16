@@ -2,7 +2,7 @@
 // decision by resolving it (subscription-sync.ts). Registered once per server
 // process by withInstallation; MCP and OpenAPI register a call to
 // /api/internal/verify-access instead.
-import { readAccess, setAccessVerifier, type StoredAccess } from "@graffiticode-app/core/lib/account-access";
+import { freePlanEnforced, readAccess, setAccessVerifier, type StoredAccess } from "@graffiticode-app/core/lib/account-access";
 import { needsRevalidation, syncAccountFromStripe } from "@graffiticode-app/core/lib/subscription-sync";
 import { getFirestore } from "@graffiticode-app/core/utils/db/index";
 
@@ -18,7 +18,9 @@ export function registerConsoleAccessVerifier(): void {
  * Stripe when the stored decision may be stale, then read. Null when it can't
  * be determined (the pages then show no plan badge rather than a wrong one).
  */
-export async function currentAccess(uid: string): Promise<StoredAccess | null> {
+export type ConsoleAccess = StoredAccess & { enforced: boolean };
+
+export async function currentAccess(uid: string): Promise<ConsoleAccess | null> {
   registerConsoleAccessVerifier();
   try {
     const data = (await getFirestore().collection("users").doc(uid).get()).data();
@@ -29,7 +31,9 @@ export async function currentAccess(uid: string): Promise<StoredAccess | null> {
         console.error(`[account-access] revalidation failed; using the stored decision: ${err?.message ?? err}`);
       }
     }
-    return await readAccess(uid);
+    // `enforced`: whether Free accounts are refused yet (FREE_PLAN_ENFORCEMENT);
+    // the UI disables authoring controls only when they would be.
+    return { ...(await readAccess(uid)), enforced: freePlanEnforced() };
   } catch (err: any) {
     console.error(`[account-access] could not read access: ${err?.message ?? err}`);
     return null;

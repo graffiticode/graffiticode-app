@@ -1,4 +1,4 @@
-import { Plan, PlanId, BillingInterval, perItem, usePlanDisplay } from '@/utils/plans';
+import { Plan, PlanId, BillingInterval, FREE_CARD_ID, perItem, usePlanDisplay } from '@/utils/plans';
 
 interface PlanCardProps {
   plan: Plan;
@@ -6,6 +6,8 @@ interface PlanCardProps {
   currentUserPlan: PlanId;
   currentBillingInterval: BillingInterval;
   hasActiveSubscription: boolean;
+  /** No paid subscription (including a legacy $0 Bronze one): the Free card is current. */
+  accountFree: boolean;
   cancelAtPeriodEnd: boolean;
   renewalDate: string | null;
   highlightedPlan: string;
@@ -20,31 +22,35 @@ interface PlanCardProps {
 
 export default function PlanCard({
   plan, billingInterval, currentUserPlan, currentBillingInterval,
-  hasActiveSubscription, cancelAtPeriodEnd, renewalDate,
+  hasActiveSubscription: hasSubscription, accountFree, cancelAtPeriodEnd, renewalDate,
   highlightedPlan, pendingCancelPlan, processing, selectedPlan,
   onHighlight, onResetPendingCancel, onCancelClick, onSubscribe,
 }: PlanCardProps) {
   const { isUpgrade, isDowngrade, getButtonLabel, defaultOverageCapUsd } = usePlanDisplay();
   const price = billingInterval === 'monthly' ? plan.monthlyPrice : plan.annualPrice;
-  const isFree = !!plan.isFree;
+  const isFree = plan.id === FREE_CARD_ID;
+  const planId = plan.id as PlanId;
   const isContactSales = !!plan.contactSales;
+  // A legacy $0 subscription is a subscription in Stripe but not a paid plan:
+  // its holder is on Free, and every paid card reads as a new purchase.
+  const hasActiveSubscription = hasSubscription && !accountFree;
   const isCurrentPlan = isFree
-    ? !hasActiveSubscription && currentUserPlan === 'demo'
+    ? accountFree
     : hasActiveSubscription && plan.id === currentUserPlan;
   const isSameBillingInterval = billingInterval === currentBillingInterval;
   const isChangingBilling = isCurrentPlan && !isSameBillingInterval && !isFree;
 
   const wouldBeUpgrade = !isFree && !isContactSales && (
-    isUpgrade(currentUserPlan, plan.id) ||
+    isUpgrade(currentUserPlan, planId) ||
     (isCurrentPlan && currentBillingInterval === 'monthly' && billingInterval === 'annual')
   );
 
   const wouldBeDowngrade = !isFree && !isContactSales && hasActiveSubscription && (
-    isDowngrade(currentUserPlan, plan.id) ||
+    isDowngrade(currentUserPlan, planId) ||
     (isCurrentPlan && currentBillingInterval === 'annual' && billingInterval === 'monthly')
   );
 
-  const defaultCapUsd = defaultOverageCapUsd(plan.id);
+  const defaultCapUsd = isFree ? null : defaultOverageCapUsd(planId);
   const isHighlighted = plan.id === highlightedPlan;
   const isPendingCancel = pendingCancelPlan === plan.id;
 
@@ -60,8 +66,17 @@ export default function PlanCard({
     ? 'Downgrade'
     : 'Upgrade Now';
 
-  const buttonLabel = getButtonLabel({
-    planId: plan.id,
+  const freeCardLabel = isCurrentPlan
+    ? 'Current Plan'
+    : cancelAtPeriodEnd
+    ? `Switching to Free${renewalDate ? ` on ${new Date(renewalDate).toLocaleDateString()}` : ''}`
+    : processing && selectedPlan === plan.id
+    ? 'Processing...'
+    : isPendingCancel
+    ? 'Confirm Switch to Free'
+    : 'Switch to Free';
+  const buttonLabel = isFree ? freeCardLabel : getButtonLabel({
+    planId,
     planName: plan.name,
     planCta: plan.cta,
     isFree,
@@ -88,7 +103,7 @@ export default function PlanCard({
         }
       }}
     >
-      {isHighlighted && !isContactSales && !(isFree && !isCurrentPlan) && (
+      {isHighlighted && !isContactSales && !isFree && (
         <div className="absolute top-0 left-1/2 transform -translate-x-1/2 -translate-y-1/2">
           <span className="inline-flex items-center px-3 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-800">
             {badgeLabel}
@@ -100,7 +115,7 @@ export default function PlanCard({
         <h3 className="text-lg font-semibold text-gray-900">{plan.name}</h3>
         {isFree && (
           <span className="inline-flex items-center rounded-full border border-gray-300 bg-gray-50 px-2 py-0.5 text-[11px] font-medium text-gray-600">
-            on-ramp
+            read-only
           </span>
         )}
       </div>
@@ -130,7 +145,7 @@ export default function PlanCard({
       <dl className="space-y-2 text-sm">
         <div className="flex justify-between gap-2">
           <dt className="text-gray-500">Included / mo</dt>
-          <dd className="font-mono text-gray-900">{plan.monthlyUnits.toLocaleString('en-US')}</dd>
+          <dd className="font-mono text-gray-900">{isFree ? '—' : plan.monthlyUnits.toLocaleString('en-US')}</dd>
         </div>
         <div className="flex justify-between gap-2">
           <dt className="text-gray-500">Additional</dt>
@@ -157,14 +172,18 @@ export default function PlanCard({
       ) : (
         <button
           onClick={() => {
-            if (isFree && isCurrentPlan) return;
-            if (isCurrentPlan && isSameBillingInterval && !cancelAtPeriodEnd && !isFree) {
+            if (isFree) {
+              // Switch to Free = cancel at the end of the period.
+              if (!isCurrentPlan && !cancelAtPeriodEnd) onCancelClick(plan.id);
+              return;
+            }
+            if (isCurrentPlan && isSameBillingInterval && !cancelAtPeriodEnd) {
               onCancelClick(plan.id);
             } else {
               onSubscribe(plan.id);
             }
           }}
-          disabled={processing || cancelAtPeriodEnd || (isFree && !hasActiveSubscription)}
+          disabled={processing || cancelAtPeriodEnd || (isFree && isCurrentPlan)}
           className={`w-full py-2 px-4 rounded-none text-sm font-medium focus:outline-none focus:ring-2 focus:ring-offset-2 ${
             isPendingCancel
               ? 'bg-red-600 text-white hover:bg-red-700 focus:ring-red-500'
@@ -202,7 +221,9 @@ export default function PlanCard({
 
       {isPendingCancel && (
         <p className="mt-2 text-xs text-red-600 text-center font-medium">
-          Click again to confirm. Cancels at end of billing period.
+          {isFree
+            ? 'Click again to confirm. Your plan ends at the end of the billing period, then your account moves to Free.'
+            : 'Click again to confirm. Cancels at end of billing period, then your account moves to Free.'}
         </p>
       )}
 

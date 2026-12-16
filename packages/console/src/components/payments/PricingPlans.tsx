@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import useGraffiticodeAuth from '@graffiticode/auth-react';
 import { paymentsGet, paymentsPost } from '../../utils/payments-client';
-import { PlanId, BillingInterval, usePlanDisplay } from '@/utils/plans';
+import { PlanId, BillingInterval, FREE_CARD_ID, usePlanDisplay } from '@/utils/plans';
 import PlanCard from './PlanCard';
 import { useStripePromise } from '../../lib/stripe';
 import { runSavedCardPurchase } from '../../lib/saved-card-client';
@@ -24,6 +24,8 @@ interface SubscriptionState {
   renewalDate: string | null;
   cancelAtPeriodEnd: boolean;
   hasPaymentMethod: boolean;
+  /** No paid subscription (none, cancelled, or a legacy $0 Bronze one). */
+  accountFree: boolean;
 }
 
 const defaultSubState: SubscriptionState = {
@@ -33,6 +35,7 @@ const defaultSubState: SubscriptionState = {
   renewalDate: null,
   cancelAtPeriodEnd: false,
   hasPaymentMethod: false,
+  accountFree: true,
 };
 
 export default function PricingPlans({ onSubscriptionChange }: PricingPlansProps) {
@@ -71,13 +74,15 @@ export default function PricingPlans({ onSubscriptionChange }: PricingPlansProps
         renewalDate: subscription.currentBillingPeriod?.end || null,
         cancelAtPeriodEnd: subscription.cancelAtPeriodEnd || false,
         hasPaymentMethod: methods.length > 0,
+        // From the stored access decision, never from `plan` alone: a legacy
+        // $0 Bronze subscriber has plan 'demo' but is on Free.
+        accountFree: subscription.access ? subscription.access.tier === 'free' : !subscription.hasActiveSubscription,
       });
 
       // Annual billing is hidden from the page for now; always present monthly.
       setBillingInterval('monthly');
-      setHighlightedPlan(
-        subscription.hasActiveSubscription && plan !== 'demo' ? plan : 'pro'
-      );
+      const free = subscription.access ? subscription.access.tier === 'free' : !subscription.hasActiveSubscription;
+      setHighlightedPlan(free ? 'demo' : plan);
     } catch (error) {
       console.error('Error fetching user data:', error);
     } finally {
@@ -109,26 +114,6 @@ export default function PricingPlans({ onSubscriptionChange }: PricingPlansProps
       const errorMessage = error.response?.data?.details || error.response?.data?.error || 'Failed to cancel subscription. Please try again.';
       alert(errorMessage);
       setPendingCancelPlan(null);
-    } finally {
-      setProcessing(false);
-      setSelectedPlan(null);
-    }
-  };
-
-  const cancelToDemo = async () => {
-    setProcessing(true);
-    setSelectedPlan('demo');
-    try {
-      const response = await paymentsPost(user, 'cancel-subscription', {
-        immediately: true
-      });
-      if (response.data.success) {
-        await fetchUserData();
-        onSubscriptionChange?.();
-      }
-    } catch (error: any) {
-      console.error('Error canceling subscription:', error);
-      alert('Failed to cancel subscription. Please try again.');
     } finally {
       setProcessing(false);
       setSelectedPlan(null);
@@ -258,20 +243,8 @@ export default function PricingPlans({ onSubscriptionChange }: PricingPlansProps
   };
 
   const handleSubscribe = async (planId: string) => {
-    const plan = plans.find((candidate) => candidate.id === planId);
-    if (plan?.isFree && !sub.hasActiveSubscription) return;
-    if (plan?.isFree && sub.hasActiveSubscription) {
-      // On Bronze already: the only "subscription" is the pay-as-you-go
-      // enrollment, so cancelling drops them back to the included-items cap
-      // rather than changing tier. Confirm it, since the button next to it
-      // ("Current Plan") reads like a no-op.
-      if (sub.currentUserPlan === 'demo' &&
-          !window.confirm('Turn off pay-as-you-go? You\'ll keep your included items each month, but new items will stop once you reach them.')) {
-        return;
-      }
-      await cancelToDemo();
-      return;
-    }
+    // The Free card's only action is Switch to Free, through handleCancelClick.
+    if (planId === FREE_CARD_ID) return;
 
     setSelectedPlan(planId);
     setProcessing(true);
@@ -285,6 +258,13 @@ export default function PricingPlans({ onSubscriptionChange }: PricingPlansProps
       // means a card is on file and Checkout will refuse the change ("cannot
       // change subscription through checkout"). Prorated in-place updates are
       // what quick-subscribe exists for, so route every subscriber through it.
+      // A legacy $0 Bronze subscriber is on Free: buying a paid plan is a new
+      // subscription through Checkout, which takes over the $0 one and cancels
+      // it. (quick-subscribe refuses the $0 → $10 lateral change.)
+      if (sub.hasActiveSubscription && sub.accountFree) {
+        await startCheckout(planId);
+        return;
+      }
       if (sub.hasActiveSubscription) {
         console.log('Attempting quick subscribe:', { isChangingInterval, wouldBeUpgrade, planId, interval: billingInterval });
         const handled = await quickSubscribe(planId, wouldBeUpgrade);
@@ -329,6 +309,7 @@ export default function PricingPlans({ onSubscriptionChange }: PricingPlansProps
             currentUserPlan={sub.currentUserPlan}
             currentBillingInterval={sub.currentBillingInterval}
             hasActiveSubscription={sub.hasActiveSubscription}
+            accountFree={sub.accountFree}
             cancelAtPeriodEnd={sub.cancelAtPeriodEnd}
             renewalDate={sub.renewalDate}
             highlightedPlan={highlightedPlan}

@@ -10,8 +10,12 @@ import { usePublicConfig } from '../lib/public-config';
 export type PlanId = ConfigPlanId;
 export type BillingInterval = ConfigBillingInterval;
 
+/** The Free card's id: not a Stripe plan, the read-only state without a subscription. */
+export const FREE_CARD_ID = 'free' as const;
+export type CardId = PlanId | typeof FREE_CARD_ID;
+
 export interface Plan {
-  id: PlanId;
+  id: CardId;
   name: string;
   monthlyPrice: number;
   annualPrice: number;
@@ -96,24 +100,31 @@ export function planDisplay(terms: Record<PlanId, PublicPlan>): PlanDisplay {
   // The framing that page settles on, and that these cards carry:
   //   - every tier is a FLAT per-item rate with a monthly minimum, so the included
   //     bucket costs the same per item as anything above it — no overage penalty;
-  //   - Bronze's included 25 need no card at all. A card (with a spend cap,
-  //     $10 by default) buys ADDITIONAL items, nothing else;
+  //   - an account without a subscription is Free: read-only, no card;
   //   - you move up a tier exactly when it lowers your per-item cost.
-  const bronzeIsFree = terms.demo.basePriceMonthly === 0;
   const plans: Plan[] = [
+    {
+      // No subscription: read-only. Paid accounts switch here at the end of
+      // their period (the same action as Cancel).
+      id: FREE_CARD_ID,
+      name: 'Free',
+      monthlyPrice: 0,
+      annualPrice: 0,
+      monthlyUnits: 0,
+      additionalItem: null,
+      note: 'View your items and items shared with you; rename, mark and publish them. Creating, copying, sharing and editing items needs a paid plan.',
+      cta: 'Current Plan',
+      isFree: true,
+    },
     {
       id: 'demo',
       name: terms.demo.displayName,
       monthlyPrice: terms.demo.basePriceMonthly,
       annualPrice: terms.demo.basePriceAnnual,
-      ...(bronzeIsFree ? { listPrice: 10 } : {}),
       monthlyUnits: terms.demo.includedItems,
       additionalItem: terms.demo.overageRatePerItem,
-      note: bronzeIsFree
-        ? `The on-ramp — the first ${fmt(terms.demo.includedItems)} items each month are free, with no credit card. A card is required only to create additional items, along with a monthly spend cap; move to ${terms.pro.displayName} when volume makes the flat rate cheaper.`
-        : `Your monthly fee includes ${fmt(terms.demo.includedItems)} items. Additional items cost ${rate('demo')} each. Consider ${terms.pro.displayName} if you need more items.`,
-      cta: bronzeIsFree ? 'Current Plan' : `Choose ${terms.demo.displayName}`,
-      isFree: bronzeIsFree,
+      note: `Your monthly fee includes ${fmt(terms.demo.includedItems)} items. Additional items cost ${rate('demo')} each. Consider ${terms.pro.displayName} if you need more items.`,
+      cta: `Choose ${terms.demo.displayName}`,
     },
     {
       id: 'pro',
@@ -137,7 +148,14 @@ export function planDisplay(terms: Record<PlanId, PublicPlan>): PlanDisplay {
       note: `Cheaper than ${terms.pro.displayName} above ~5,000 items/mo — ${rate('teams')}/item.`,
       cta: `Choose ${terms.teams.displayName}`,
     },
-    {
+  ];
+
+  // Starter is discontinued and no longer offered (removed from `plans` above), but its
+  // definition is retained so legacy/straggler subscribers and historical data still
+  // resolve via `planDetails`, `PLAN_TIER`, and the `PlanId` type.
+  // Platinum is no longer offered on the billing page; retained so existing
+  // subscribers still resolve.
+  const platinumPlan: Plan = {
       id: 'platinum',
       name: terms.platinum.displayName,
       monthlyPrice: terms.platinum.basePriceMonthly,
@@ -149,12 +167,8 @@ export function planDisplay(terms: Record<PlanId, PublicPlan>): PlanDisplay {
       // Don't soften it or add a turnaround figure marketing doesn't also promise.
       note: `The partner engagement — our lowest per-item rate at ${rate('platinum')}, and it includes custom language development with no additional fee.`,
       cta: `Choose ${terms.platinum.displayName}`,
-    },
-  ];
+    };
 
-  // Starter is discontinued and no longer offered (removed from `plans` above), but its
-  // definition is retained so legacy/straggler subscribers and historical data still
-  // resolve via `planDetails`, `PLAN_TIER`, and the `PlanId` type.
   const starterPlan: Plan = {
     id: 'starter',
     name: terms.starter.displayName,
@@ -184,7 +198,7 @@ export function planDisplay(terms: Record<PlanId, PublicPlan>): PlanDisplay {
 
   const planDetails: Record<PlanId, PlanSummary> =
     Object.fromEntries(
-      [...plans, starterPlan].map(p => [p.id, { name: p.name, monthlyUnits: p.monthlyUnits, price: { monthly: p.monthlyPrice, annual: p.annualPrice } }])
+      [...plans.filter((p) => p.id !== FREE_CARD_ID), platinumPlan, starterPlan].map(p => [p.id, { name: p.name, monthlyUnits: p.monthlyUnits, price: { monthly: p.monthlyPrice, annual: p.annualPrice } }])
     ) as Record<PlanId, PlanSummary>;
 
   return { plans, planDetails, isUpgrade, isDowngrade, getButtonLabel, defaultOverageCapUsd };
