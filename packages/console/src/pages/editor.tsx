@@ -1,5 +1,6 @@
 import { useRouter } from 'next/router';
 import { useEffect, useState, useRef } from 'react';
+import { planRefusalMessage } from '../lib/plan-refusal';
 import { useAuth } from 'reactfire';
 import { signInWithCustomToken } from 'firebase/auth';
 import useGraffiticodeAuth from "@graffiticode/auth-react";
@@ -192,7 +193,8 @@ export default function Editor({ language, setLanguage, mark }) {
       }
     } catch (error) {
       console.error("Failed to create item:", error);
-      setError(error.message || 'Failed to create item');
+      // A Free account's refusal says what Free can do and where to subscribe.
+      setError(planRefusalMessage(error) || error.message || 'Failed to create item');
       setIsCreating(false);
       creationStarted.current = false; // Allow retry on error
     }

@@ -25,6 +25,7 @@ function world() {
   const queue = queueModule.firestoreReconcileQueue(db as any);
   let deliver: any = null;
   const shared = {
+    '@graffiticode-app/core/lib/subscription-sync': { syncAccountFromStripe: async () => ({ written: true, access: null, subscriptionId: null }), initFreeAccess: async () => {}, reconcileAccess: async () => ({}) },
     stripe: function Stripe() { return s; },
     '@graffiticode-app/core/lib/plans-config': {
       STRIPE_API_VERSION: 'test', priceIdToPlan: () => null, includedItemsFor: () => 0, getPlan: () => ({}), overageDollarsToItems: () => null,

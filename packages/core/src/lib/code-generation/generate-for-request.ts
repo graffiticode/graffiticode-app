@@ -351,7 +351,7 @@ export async function generateCodeForRequest({
     const mapUsageLimit = (errs: any[]) => errs.map(err => ({
       ...err,
       message: err.message === 'Usage limit reached'
-        ? 'Usage limit reached. Please upgrade your account or add overage units in Settings to continue. Your usage will reset to zero on the next billing cycle.'
+        ? 'Usage limit reached. Raise your spend cap on the Usage tab of the Billing page, or upgrade your plan. Your usage resets at the start of your next billing period.'
         : err.message
     }));
     let headExamples: any[] = [];

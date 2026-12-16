@@ -16,13 +16,14 @@ const config = (plans: any) => ({
   freePlan: { enabled: true, itemTtlHours: 48 },
 }) as any;
 
-function candidate(html: string, status = 200) {
+function candidate(html: string, status = 200, missing: string[] = []) {
+  const health = { missing };
   const seen: string[] = [];
   const fetch = async (url: string, init: any) => {
     seen.push(url);
     assert.equal(init?.headers?.cookie, undefined); // signed out
     if (url.endsWith('/pricing')) return { status, text: async () => html };
-    return { status: 200, json: async () => ({ effectiveProtocol: 2, minProtocol: 2 }) };
+    return { status: 200, json: async () => ({ effectiveProtocol: 2, minProtocol: 2, missingPaidPriceEnvs: health.missing, freePlanEnforcement: 'off' }) };
   };
   const logs: string[] = [];
   return { seen, logs, run: () => verify({ candidateUrl: 'https://cand', headers: {}, fetch, log: (m: string) => logs.push(m) }) };
@@ -44,4 +45,9 @@ test('verifier refuses a page that still shows Bronze at $0', async () => {
 test('verifier refuses when /pricing does not answer 200', async () => {
   const c = candidate('', 503);
   await assert.rejects(c.run(), /\/pricing: expected 200, got 503/);
+});
+
+test('verifier refuses a candidate missing a paid price env (Free plan: paid needs a price match)', async () => {
+  const c = candidate(renderPricingPage(config(PLANS)), 200, ['STRIPE_BRONZE_MONTHLY_PRICE_ID']);
+  await assert.rejects(c.run(), /missing paid price env\(s\): STRIPE_BRONZE_MONTHLY_PRICE_ID/);
 });

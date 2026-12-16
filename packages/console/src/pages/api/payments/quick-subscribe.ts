@@ -376,9 +376,12 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     }
 
     // Update user's subscription info in database
-    // Status, plan, subscription id, basePriceId and access are written by
-    // the resolver from Stripe (below); these are the fields it can't know.
+    // The purchase as made here; the resolver (below) then writes the
+    // canonical subscription, basePriceId and access from Stripe.
     const updateData: any = {
+      'subscription.status': subscription.status,
+      'subscription.stripeSubscriptionId': subscription.id,
+      'subscription.plan': planId,
       'subscription.interval': interval,
       'subscription.updatedAt': new Date().toISOString(),
     };

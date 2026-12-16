@@ -7,6 +7,7 @@
  */
 
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { useAccountAccess } from '../hooks/use-account-access';
 import useSWR from 'swr';
 import { TextEditor } from "./TextEditor";
 import { createState } from "../lib/state";
@@ -99,6 +100,8 @@ export const HelpPanel = ({
   compiledData,
   compiledDataOrigin = undefined,
 }) => {
+  // Free (no paid subscription): no generating or revising.
+  const { isFree } = useAccountAccess();
   const [data, setData] = useState({});
   const messageInputRef = useRef(null);
   const { user } = useGraffiticodeAuth();
@@ -1814,8 +1817,8 @@ export const HelpPanel = ({
             <TextEditor
               key={help.length === 0 ? 'empty' : 'has-content'}
               state={state}
-              disabled={isLoading}
-              placeholder={help.length > 0 ? "Reply to make changes..." : "What do you want to make today?"}
+              disabled={isLoading || isFree}
+              placeholder={isFree ? "Subscribe to edit items" : help.length > 0 ? "Reply to make changes..." : "What do you want to make today?"}
               onSubmit={sendCombinedMessage}
             />
           </div>
@@ -1842,7 +1845,7 @@ export const HelpPanel = ({
                   // Send combined message with text from editor and property changes
                   sendCombinedMessage();
                 }}
-                disabled={isLoading || !hasChangesToSend}
+                disabled={isLoading || !hasChangesToSend || isFree}
                 className="px-4 py-1.5 text-xs bg-gray-600 text-white rounded-none hover:bg-gray-700 focus:outline-none focus:ring-2 focus:ring-gray-500 disabled:opacity-50 disabled:cursor-not-allowed flex items-center space-x-2 flex-shrink-0"
               >
                 {isLoading ? (
@@ -2438,7 +2441,7 @@ export const HelpPanel = ({
                 // Send combined message with text from editor and property changes
                 sendCombinedMessage();
               }}
-              disabled={isLoading}
+              disabled={isLoading || isFree}
               className="px-4 py-1.5 text-xs bg-gray-600 text-white rounded-none hover:bg-gray-700 focus:outline-none focus:ring-2 focus:ring-gray-500 disabled:opacity-50 disabled:cursor-not-allowed flex items-center space-x-2 flex-shrink-0"
             >
               {isLoading ? (

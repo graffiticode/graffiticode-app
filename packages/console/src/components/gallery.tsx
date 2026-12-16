@@ -36,6 +36,8 @@ import { usePublicConfig } from "../lib/public-config";
 import { ITEM_VERSIONS_LIMIT } from "../utils/itemVersions";
 import { SaveQueue, classifySaveError, draftPayload, retryDelayMs, type SaveQueueEvent } from "../lib/save-queue";
 import { appliedOf, isNewerThanApplied, parseHelp, revisionOf, type AppliedItem, type DeferredLoad, type PendingLoad } from "../lib/open-item";
+import { useAccountAccess } from "../hooks/use-account-access";
+import { planRefusalMessage } from "../lib/plan-refusal";
 
 const normalizeLangId = (raw: any): string | null => {
   if (raw === null || raw === undefined) return null;
@@ -191,6 +193,9 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
     return saved ? parseFloat(saved) : 50;
   }); // Percentage height for mobile
   const { user } = useGraffiticodeAuth();
+  // Free (no paid subscription): items are read-only apart from rename, mark
+  // and publish. The server refuses the rest; these controls say so first.
+  const { isFree } = useAccountAccess();
   const { data: accessToken } = useSWR(
     user && { user } || null,
     getAccessToken,
@@ -867,6 +872,9 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
       }
     } catch (error) {
       console.error("Failed to create item:", error);
+      // A refusal the user can act on is shown, not only logged.
+      const refusal = planRefusalMessage(error);
+      if (refusal) setSystemAlert(refusal);
     } finally {
       setIsCreatingItem(false);
     }
@@ -1317,6 +1325,17 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
           </button>
         </div>
       )}
+      {isFree && (
+        <div className="bg-gray-50 border-b border-gray-200 px-4 py-2 flex items-center justify-between flex-none text-sm text-gray-700">
+          <span>
+            You&apos;re on Free. You can view, rename, mark and publish your items.
+            Subscribe to create, copy, share and edit items.
+          </span>
+          <Link href="/billing?tab=plan" className="ml-4 flex-none font-medium underline hover:text-gray-900">
+            See plans
+          </Link>
+        </div>
+      )}
       {/* Main content area */}
       <div className="flex grow w-full overflow-hidden">
         {/* Assets panel */}
@@ -1460,9 +1479,9 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
             <div className="mt-2">
               <button
                 onClick={handleCreateItem}
-                disabled={isCreatingItem}
-                className="flex items-center justify-start w-full py-1 px-3 hover:bg-green-50 disabled:opacity-50 transition-colors leading-6"
-                title="Create new item"
+                disabled={isCreatingItem || isFree}
+                className="flex items-center justify-start w-full py-1 px-3 hover:bg-green-50 disabled:opacity-50 disabled:hover:bg-transparent transition-colors leading-6"
+                title={isFree ? "Subscribe to create items" : "Create new item"}
               >
                 <PlusIcon className="h-4 w-4 text-gray-600" />
               </button>
