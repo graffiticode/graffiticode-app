@@ -80,8 +80,21 @@ export interface SyncResult {
 export async function syncAccountFromStripe(uid: string, { stripe = stripeFromEnv(), now = () => new Date() }: { stripe?: SyncStripe | null; now?: () => Date } = {}): Promise<SyncResult> {
   const { db, FieldValue } = storeOf();
   const ref = db.collection("users").doc(uid);
-  const first = (await ref.get()).data() ?? {};
+  // Fence: each sync of an account takes the next number before it reads
+  // Stripe, and writes only if no sync that started after it has written.
+  // A slow response from an earlier read (paid, before a cancellation) can
+  // then never overwrite a later one (canceled), whatever order the responses
+  // arrive in. Every change to the subscription triggers a sync that starts
+  // after it, so the last sync to start sees the final state.
+  const { fence, first } = await db.runTransaction(async (tx: any) => {
+    const data = (await tx.get(ref)).data() ?? {};
+    const next = Number(data.subscription?.syncFence ?? 0) + 1;
+    tx.update(ref, { "subscription.syncFence": next }); // a missing user fails, as before
+    return { fence: next, first: data };
+  });
   const customerId: string | null = first.stripeCustomerId ?? null;
+  // When this sync started reading (recorded, not compared).
+  const readAt = now();
 
   let raw: any[] = [];
   if (customerId) {
@@ -89,15 +102,14 @@ export async function syncAccountFromStripe(uid: string, { stripe = stripeFromEn
     const listed = await stripe.subscriptions.list({ customer: customerId, status: "all", limit: 100, expand: ["data.items.data.price"] });
     raw = listed.data;
   }
-  const readAt = now();
   const byId = new Map(raw.map((s) => [s.id, s]));
   const subs = raw.map(subLikeOf);
 
   const result = await db.runTransaction(async (tx: any) => {
     const data = (await tx.get(ref)).data() ?? {};
     const prev = data.subscription ?? {};
-    if (prev.stripeReadAt && Date.parse(prev.stripeReadAt) > readAt.getTime()) {
-      // A sync that read Stripe later has already written.
+    if (Number(prev.syncWritten ?? 0) > fence) {
+      // A sync that started reading Stripe after this one has already written.
       return { access: prev.access as StoredAccess, subscriptionId: prev.stripeSubscriptionId ?? null, written: false, supersede: [] as string[] };
     }
     const { canonical, supersede } = chooseCanonical(subs, prev.stripeSubscriptionId ?? null);
@@ -105,6 +117,7 @@ export async function syncAccountFromStripe(uid: string, { stripe = stripeFromEn
     const u: Record<string, any> = {
       "subscription.access": access,
       "subscription.stripeReadAt": readAt.toISOString(),
+      "subscription.syncWritten": fence,
     };
     if (canonical) {
       const s = byId.get(canonical.id);
@@ -177,9 +190,17 @@ export async function runPendingCancellations(uid: string, { stripe = stripeFrom
     }
   }
   if (cancelled.length) {
-    const u: Record<string, any> = { "billing.pendingCancellations": FieldValue.arrayRemove(...cancelled) };
-    if (!failed.length && cancelled.length === pending.length) u["billing.pendingCancellationsAt"] = FieldValue.delete();
-    await ref.update(u);
+    // Remove what was cancelled against the list as it is now, in a
+    // transaction: another takeover may have queued an id since the read
+    // above, and the marker that schedules the retry must stay while any id
+    // remains.
+    await db.runTransaction(async (tx: any) => {
+      const now: string[] = (await tx.get(ref)).data()?.billing?.pendingCancellations ?? [];
+      const remaining = now.filter((id) => !cancelled.includes(id));
+      const u: Record<string, any> = { "billing.pendingCancellations": FieldValue.arrayRemove(...cancelled) };
+      if (!remaining.length) u["billing.pendingCancellationsAt"] = FieldValue.delete();
+      tx.update(ref, u);
+    });
   }
   return { cancelled, failed };
 }

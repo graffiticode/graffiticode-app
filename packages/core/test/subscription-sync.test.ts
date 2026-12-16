@@ -169,6 +169,24 @@ test("an already cancelled or missing superseded subscription counts as done", a
   assert.deepEqual(stored().billing.pendingCancellations, []);
 });
 
+test("cleanup keeps an id queued while it ran, and the marker that schedules it", async () => {
+  user({ billing: { pendingCancellations: ["sub_0"], pendingCancellationsAt: NOW.toISOString() } });
+  const stripe = { subscriptions: {
+    list: async () => ({ data: [] }),
+    cancel: async (id: string) => {
+      // Meanwhile another takeover queues a second id.
+      const d = db.read("users", "u1")!;
+      d.billing.pendingCancellations.push("sub_1");
+      db.put("users", "u1", d);
+      return { id };
+    },
+  } };
+  const r = await runPendingCancellations("u1", { stripe });
+  assert.deepEqual(r.cancelled, ["sub_0"]);
+  assert.deepEqual(stored().billing.pendingCancellations, ["sub_1"]);
+  assert.ok(stored().billing.pendingCancellationsAt, "the marker stays while sub_1 is pending");
+});
+
 test("a paid canonical in payment failure is never taken over", async () => {
   user({ subscription: { stripeSubscriptionId: "sub_b" } });
   const r = await sync(fakeStripe([stripeSub("sub_b", { status: "past_due" }), stripeSub("sub_p", { price: PRO, created: sec(NOW) })]).stripe);
@@ -197,16 +215,48 @@ test("comped is paid with no subscription; a later read of Stripe keeps it", asy
   assert.equal(r.access.reason, "comped");
 });
 
-test("a sync that read Stripe earlier than the stored one writes nothing", async () => {
+test("a slow Stripe response from before a cancellation never restores paid access", async () => {
+  user({ subscription: { status: "active", stripeSubscriptionId: "sub_b" } });
+  let release!: (v: any) => void;
+  const slow = new Promise((r) => { release = r; });
+  let calls = 0;
+  const stripe = { subscriptions: {
+    // The first read is slow and answers with the state before the
+    // cancellation; the second, started later, answers at once with it.
+    list: async () => (++calls === 1 ? slow : { data: [stripeSub("sub_b", { status: "canceled" })] }),
+    cancel: async () => ({}),
+  } };
+  // A real clock, as in production: the time is taken around the Stripe read.
+  const clock = () => new Date();
+  const a = syncAccountFromStripe("u1", { stripe, now: clock });
+  while (calls < 1) await new Promise((r) => setImmediate(r));
+  const b = await syncAccountFromStripe("u1", { stripe, now: clock });
+  await new Promise((r) => setTimeout(r, 5)); // the slow answer arrives later by the clock too
+  assert.equal(b.access.tier, "free");
+  release({ data: [stripeSub("sub_b")] }); // arrives last, but was read first
+  const late = await a;
+  assert.equal(late.written, false);
+  assert.equal(stored().subscription.access.tier, "free");
+  assert.equal(stored().subscription.status, "canceled");
+});
+
+test("of two syncs, the one that started later wins even if it answers first and the earlier one is newer by the clock", async () => {
   user();
-  const s = fakeStripe([stripeSub("sub_b")]);
-  await sync(s.stripe, NOW);
-  const writes = db.writes;
-  s.subs[0].status = "canceled";
-  const r = await sync(s.stripe, new Date(NOW.getTime() - 1000));
-  assert.equal(r.written, false);
-  assert.equal(db.writes, writes);
-  assert.equal(stored().subscription.access.tier, "paid");
+  let release!: (v: any) => void;
+  const slow = new Promise((r) => { release = r; });
+  let calls = 0;
+  const stripe = { subscriptions: {
+    list: async () => (++calls === 1 ? slow : { data: [stripeSub("sub_b", { status: "canceled" })] }),
+    cancel: async () => ({}),
+  } };
+  // The earlier sync's clock is ahead (another instance): the fence, not the
+  // clock, decides.
+  const a = syncAccountFromStripe("u1", { stripe, now: () => new Date(NOW.getTime() + 60_000) });
+  while (calls < 1) await new Promise((r) => setImmediate(r));
+  await syncAccountFromStripe("u1", { stripe, now: () => NOW });
+  release({ data: [stripeSub("sub_b")] });
+  assert.equal((await a).written, false);
+  assert.equal(stored().subscription.access.tier, "free");
 });
 
 test("a Stripe error throws and leaves the stored decision", async () => {

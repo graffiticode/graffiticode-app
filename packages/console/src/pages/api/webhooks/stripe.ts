@@ -191,51 +191,55 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
         // The resolver writes the subscription (status, plan, period,
         // cancellation, basePriceId) and the access decision from Stripe's
-        // current state, so duplicate and reordered events converge. Only the
-        // fields Stripe can't tell it are written here.
-        const updateData: Record<string, any> = {};
-
-        // The spend cap chosen at Checkout. It rides on the subscription's
-        // metadata (not the session's) precisely so an abandoned Checkout writes
-        // nothing — see create-checkout-session.ts.
-        if (isBronzeCreated) {
-          const cap = bronzeCreatedCap(subscription.metadata?.overageLimitUsd, planInfo.name, {
-            defaultOverageCapUsd,
-            overageDollarsToItems,
-          });
-          if (cap) {
-            updateData['subscription.overageLimitItems'] = cap.overageLimitItems;
-            updateData['subscription.overageLimitUsd'] = cap.overageLimitUsd;
-          } else {
-            console.error(
-              `[stripe-webhook] subscription ${subscription.id}: could not convert the Checkout cap ` +
-              `to items for plan ${planInfo.name}; leaving the cap unset (uncapped).`,
-            );
-          }
-        }
-
-        // A new paid subscription starts capped at its base fee, unless the
-        // account already has a cap (or an explicit "no cap"). quick-subscribe
-        // writes the same default; this is the path that covers Checkout.
-        if (event.type === 'customer.subscription.created' && !isBronzeCreated) {
-          const cap = defaultOverageCapFor(planInfo.name, userData?.subscription);
-          if (cap) {
-            updateData['subscription.overageLimitUsd'] = cap.overageLimitUsd;
-            updateData['subscription.overageLimitItems'] = cap.overageLimitItems;
-          }
-        }
-
-        // Record trial usage if this is a trialing subscription and user hasn't used trial before
-        if (subscription.status === 'trialing' && !userData?.trialUsedAt) {
-          updateData.trialUsedAt = new Date().toISOString();
-        }
-
-        if (Object.keys(updateData).length) await db.collection('users').doc(userId).update(updateData);
+        // current state, so duplicate and reordered events converge.
         const synced = await syncAccountFromStripe(userId, { stripe });
+
+        // Then the fields Stripe can't tell it: the initial spend cap and trial
+        // use. They belong to this event's subscription, so they are written
+        // only if it is the account's canonical subscription when written (in
+        // a transaction), never from an event for a superseded or other
+        // subscription, and the initial cap once per subscription, so a
+        // redelivered created event can't reset a cap changed since.
+        const capRecorded = await db.runTransaction(async (tx: any) => {
+          const userRef = db.collection('users').doc(userId);
+          const current = (await tx.get(userRef)).data() ?? {};
+          const stored = current.subscription ?? {};
+          if (stored.stripeSubscriptionId !== subscription.id) return null;
+          const updateData: Record<string, any> = {};
+          if (event.type === 'customer.subscription.created' && stored.initialCapFor !== subscription.id) {
+            // Bronze: the cap the customer chose in Checkout (it rides on the
+            // subscription's metadata, not the session's, so an abandoned
+            // Checkout writes nothing — see create-checkout-session.ts), else
+            // the plan's default. Other paid plans start capped at their base
+            // fee, unless the account already has a cap (or an explicit "no
+            // cap"); quick-subscribe writes the same default.
+            const cap = isBronzeCreated
+              ? bronzeCreatedCap(subscription.metadata?.overageLimitUsd, planInfo.name, { defaultOverageCapUsd, overageDollarsToItems })
+              : defaultOverageCapFor(planInfo.name, stored);
+            if (cap) {
+              updateData['subscription.overageLimitItems'] = cap.overageLimitItems;
+              updateData['subscription.overageLimitUsd'] = cap.overageLimitUsd;
+            } else if (isBronzeCreated) {
+              console.error(
+                `[stripe-webhook] subscription ${subscription.id}: could not convert the Checkout cap ` +
+                `to items for plan ${planInfo.name}; leaving the cap unset (uncapped).`,
+              );
+            }
+            updateData['subscription.initialCapFor'] = subscription.id;
+          }
+          // Record trial usage if this is a trialing subscription and user hasn't used trial before
+          if (subscription.status === 'trialing' && !current.trialUsedAt) {
+            updateData.trialUsedAt = new Date().toISOString();
+          }
+          if (Object.keys(updateData).length) tx.update(userRef, updateData);
+          return updateData;
+        });
+
         // A later event (or another sync) already wrote a newer state, or this
         // event's subscription isn't the canonical one (a superseded legacy $0
         // subscription): nothing to report.
-        if (!synced.written || synced.subscriptionId !== subscription.id) break;
+        if (!capRecorded || !synced.written || synced.subscriptionId !== subscription.id) break;
+        const updateData = capRecorded;
 
         // The plan write is the one place every Stripe path converges, so this
         // is where the funnel event belongs — not on each webhook type.
