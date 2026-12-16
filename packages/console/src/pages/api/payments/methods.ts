@@ -2,6 +2,7 @@ import { NextApiRequest, NextApiResponse } from 'next';
 import Stripe from 'stripe';
 import { STRIPE_API_VERSION } from '@graffiticode-app/core/lib/plans-config';
 import { getFirestore } from '@graffiticode-app/core/utils/db/index';
+import { initFreeAccess } from '@graffiticode-app/core/lib/subscription-sync';
 import { requireUser } from '../../../lib/api-auth';
 import { normalizeName } from '../../../lib/account-lookup';
 import { withInstallation } from "../../../lib/with-installation";
@@ -142,6 +143,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
           await db.collection('users').doc(userId).set({
             stripeCustomerId,
           }, { merge: true });
+          // A customer exists before any payment: the account starts Free, and only a
+          // verified subscription makes it paid (subscription-sync.ts).
+          await initFreeAccess(userId);
         }
 
         // Under the customer's billing lease, so reconciliation never acts across this change.

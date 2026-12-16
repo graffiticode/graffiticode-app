@@ -359,3 +359,53 @@ test('a Checkout reservation that never reached Stripe does not block either pat
     }
   }
 });
+
+// Free plan: a legacy $0 Bronze subscriber buys Bronze through a new subscription.
+const LEGACY = 'price_legacy_free';
+function legacySub(s: FakeStripe, cus: string, status = 'active') {
+  const id = s.addSubscription(cus, null, status);
+  s.subs.get(id).items = { data: [{ price: { id: LEGACY, recurring: { usage_type: 'licensed' } } }, { price: { id: 'price_meter', recurring: { usage_type: 'metered' } } }] };
+  return id;
+}
+
+test('a live legacy $0 subscription does not block Checkout or a saved-card purchase', async () => {
+  process.env.STRIPE_FREE_MONTHLY_PRICE_ID = LEGACY;
+  try {
+    const { s, cus, start, checkout } = setup('ok');
+    legacySub(s, cus);
+    assert.equal((await checkout()).kind, 'created');
+    const r = await start();
+    assert.equal(r.kind, 'active');
+    // Duplicate protection is unchanged: the new paid subscription now blocks both paths.
+    assert.equal((await start(KEY_B)).kind, 'has_subscription');
+    assert.equal((await checkout()).kind, 'has_subscription');
+  } finally {
+    delete process.env.STRIPE_FREE_MONTHLY_PRICE_ID;
+  }
+});
+
+test('the legacy exception is narrow: a non-legacy live subscription, an open session or a pending attempt still blocks', async () => {
+  process.env.STRIPE_FREE_MONTHLY_PRICE_ID = LEGACY;
+  try {
+    const a = setup('ok');
+    legacySub(a.s, a.cus);
+    a.s.addSubscription(a.cus, null, 'past_due');
+    assert.equal((await a.start()).kind, 'has_subscription');
+    assert.equal((await a.checkout()).kind, 'has_subscription');
+
+    const b = setup('processing');
+    legacySub(b.s, b.cus);
+    assert.equal((await b.start()).kind, 'processing');
+    assert.equal((await b.start(KEY_B)).kind, 'processing');
+    assert.equal(b.s.calls.filter((c) => c === 'subscriptions.create').length, 1);
+  } finally {
+    delete process.env.STRIPE_FREE_MONTHLY_PRICE_ID;
+  }
+});
+
+test('without the legacy price configured, a $0 subscription blocks as before', async () => {
+  delete process.env.STRIPE_FREE_MONTHLY_PRICE_ID;
+  const { s, cus, start } = setup('ok');
+  legacySub(s, cus);
+  assert.equal((await start()).kind, 'has_subscription');
+});

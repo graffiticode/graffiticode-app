@@ -17,6 +17,7 @@
 // STRIPE_PM_RECONCILE governs the mode here as in the webhook; with `off`
 // it does nothing and leaves the work queued.
 import type { NextApiRequest, NextApiResponse } from "next";
+import { reconcileAccess } from "@graffiticode-app/core/lib/subscription-sync";
 import Stripe from "stripe";
 import { STRIPE_API_VERSION } from "@graffiticode-app/core/lib/plans-config";
 import { getFirestore } from "@graffiticode-app/core/utils/db/index";
@@ -36,7 +37,19 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     return res.status(401).json({ error: "Unauthorized" });
   }
   const mode = reconcileModeFromEnv(process.env.STRIPE_PM_RECONCILE);
-  if (mode === "off" || !stripe) return res.status(200).json({ mode, ran: 0 });
+  // Free plan: keep every account's stored access decision current (expired
+  // or unverified decisions, Stripe-linked accounts with none, superseded
+  // legacy subscriptions to cancel). Independent of the card reconciliation.
+  let access: unknown = null;
+  if (stripe) {
+    try {
+      access = await reconcileAccess({ stripe });
+      console.log(JSON.stringify({ ev: "access_reconcile", ...(access as object) }));
+    } catch (err) {
+      console.error("[billing-reconcile] access pass failed", err);
+    }
+  }
+  if (mode === "off" || !stripe) return res.status(200).json({ mode, ran: 0, access });
   try {
     const db = getFirestore();
     const results = await processDueWork(stripe, firestoreCustomerLock(db as any), firestoreReconcileQueue(db as any), mode);
@@ -44,7 +57,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     if (results.length) {
       console.log(JSON.stringify({ ev: "pm_reconcile_drain", mode, ran: results.length, again: again.length }));
     }
-    return res.status(200).json({ mode, ran: results.length, again: again.length });
+    return res.status(200).json({ mode, ran: results.length, again: again.length, access });
   } catch (err) {
     console.error("[billing-reconcile] drain failed", err);
     return res.status(500).json({ error: "drain_failed" });

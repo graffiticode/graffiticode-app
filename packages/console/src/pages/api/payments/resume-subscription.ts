@@ -4,6 +4,7 @@ import { STRIPE_API_VERSION } from '@graffiticode-app/core/lib/plans-config';
 import { subscriptionPeriodEnd } from '@graffiticode-app/core/lib/stripe-helpers';
 import { emitPlanChanged } from '@graffiticode-app/core/lib/funnel-events';
 import { getFirestore } from '@graffiticode-app/core/utils/db/index';
+import { syncAccountFromStripe } from '@graffiticode-app/core/lib/subscription-sync';
 import { requireUser } from '../../../lib/api-auth';
 import { withInstallation } from "../../../lib/with-installation";
 
@@ -125,11 +126,11 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
     // Update user document
     await db.collection('users').doc(userId).update({
-      'subscription.status': 'active',
-      'subscription.cancelAt': null,
       'subscription.canceledAt': null,
       'subscription.resumedAt': new Date().toISOString(),
     });
+    // cancelAtPeriodEnd, cancelAt, status and access, as Stripe now has them.
+    await syncAccountFromStripe(userId, { stripe });
 
     // A recovered cancellation. The plan value never moved, so this reports the
     // decision rather than a transition.

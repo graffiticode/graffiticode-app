@@ -8,7 +8,8 @@ import { emitPlanChanged, emitEvent, actor } from '@graffiticode-app/core/lib/fu
 import { verifyStripeEvent } from '../../../lib/stripe-webhook-verify';
 import { withInstallation } from "../../../lib/with-installation";
 import { reconcileModeFromEnv } from '../../../lib/billing-payment-methods';
-import { subscriptionPeriod, bronzeCreatedCap } from '../../../lib/subscription-period';
+import { bronzeCreatedCap } from '../../../lib/subscription-period';
+import { syncAccountFromStripe } from '@graffiticode-app/core/lib/subscription-sync';
 import { firestoreCustomerLock } from '../../../lib/billing-customer-lock';
 import { RECONCILE_ON, eventCustomerId, firestoreReconcileQueue, runReconcileWork } from '../../../lib/billing-reconcile-queue';
 
@@ -87,13 +88,12 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
               cancel_at_period_end: false,
             });
 
-            // Update user document
             await db.collection('users').doc(userId).update({
-              'subscription.status': 'active',
-              'subscription.cancelAt': null,
               'subscription.canceledAt': null,
               'subscription.resumedAt': new Date().toISOString(),
             });
+            // Status, cancelAt and access as Stripe now has them.
+            await syncAccountFromStripe(userId, { stripe });
 
             // Log the event
             await db.collection('subscription_events').add({
@@ -108,12 +108,10 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
           break;
         }
 
-        // Update user's subscription status
-        await db.collection('users').doc(userId).update({
-          'subscription.status': 'active',
-          'subscription.stripeSubscriptionId': session.subscription,
-          'subscription.updatedAt': new Date().toISOString(),
-        });
+        // The session's subscription as Stripe has it now (it may still be
+        // incomplete), never an assumed 'active': the resolver decides which
+        // subscription is canonical and whether the account is paid.
+        await syncAccountFromStripe(userId, { stripe });
 
         // Log the event
         await db.collection('subscription_events').add({
@@ -167,9 +165,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         // plan, and an existing customer's already-correct cached plan is
         // better left untouched than overwritten with a record whose plan is
         // wrong or missing but whose updatedAt says "synced". The error log
-        // plus scripts/reconcile-subscriptions.ts are the recovery path, and
-        // the on-read repair in src/lib/subscription-cache.ts retries once the
-        // env is fixed.
+        // plus scripts/reconcile-subscriptions.ts are the recovery path. The
+        // resolver below never rewrites the plan from an unmappable price; it
+        // records the account's access (Free, unknown_price) and says so loudly.
         const planName = items.map(it => priceIdToPlan(it?.price?.id)).find(Boolean);
         if (!planName) {
           const priceIds = items.map(it => it?.price?.id).filter(Boolean).join(', ');
@@ -180,36 +178,22 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
             `of STRIPE_SECRET_KEY) — NOT a free-plan account. Left the cached subscription ` +
             `untouched; fix the env and run scripts/reconcile-subscriptions.ts.`,
           );
+          await syncAccountFromStripe(userId, { stripe });
           break;
         }
         const planInfo = { name: planName, units: includedItemsFor(planName) };
 
-        // The base item resolves the plan and supplies the period. Only a new
-        // subscription on the legacy $0 Bronze price (STRIPE_FREE_MONTHLY_PRICE_ID)
-        // anchors its first period to the calendar month; see subscription-period.ts.
-        const period = subscriptionPeriod({
-          eventType: event.type,
-          subscription,
-          planOf: (id) => priceIdToPlan(id),
-          legacyFreePriceId: process.env.STRIPE_FREE_MONTHLY_PRICE_ID,
-        });
-
         // A new Bronze subscription (the $10 plan, or a legacy $0 enrollment)
         // starts at the cap the customer chose in Checkout, else the plan's
-        // default. Independent of the period anchoring above.
+        // default.
         const isBronzeCreated = event.type === 'customer.subscription.created' &&
           getPlan(planInfo.name).hardCap;
 
-        // Build update object
-        const updateData: Record<string, any> = {
-          'subscription.status': subscription.status,
-          'subscription.plan': planInfo.name,
-          'subscription.units': planInfo.units,
-          'subscription.stripeSubscriptionId': subscription.id,
-          'subscription.currentPeriodStart': period.currentPeriodStart,
-          'subscription.currentPeriodEnd': period.currentPeriodEnd,
-          'subscription.cancelAtPeriodEnd': subscription.cancel_at_period_end,
-          'subscription.updatedAt': new Date().toISOString(),        };
+        // The resolver writes the subscription (status, plan, period,
+        // cancellation, basePriceId) and the access decision from Stripe's
+        // current state, so duplicate and reordered events converge. Only the
+        // fields Stripe can't tell it are written here.
+        const updateData: Record<string, any> = {};
 
         // The spend cap chosen at Checkout. It rides on the subscription's
         // metadata (not the session's) precisely so an abandoned Checkout writes
@@ -246,7 +230,12 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
           updateData.trialUsedAt = new Date().toISOString();
         }
 
-        await db.collection('users').doc(userId).update(updateData);
+        if (Object.keys(updateData).length) await db.collection('users').doc(userId).update(updateData);
+        const synced = await syncAccountFromStripe(userId, { stripe });
+        // A later event (or another sync) already wrote a newer state, or this
+        // event's subscription isn't the canonical one (a superseded legacy $0
+        // subscription): nothing to report.
+        if (!synced.written || synced.subscriptionId !== subscription.id) break;
 
         // The plan write is the one place every Stripe path converges, so this
         // is where the funnel event belongs — not on each webhook type.
@@ -301,29 +290,11 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
           timestamp: new Date(),
         });
 
-        // Guard against out-of-order delivery: cancel-old + create-new (a common
-        // re-subscribe pattern) can deliver this delete AFTER the new sub's
-        // created/updated event. If the customer still has another active/
-        // trialing subscription, this delete is for a superseded sub — do NOT
-        // reset to free (that new sub's created/updated event governs the plan).
-        const [activeSubs, trialingSubs] = await Promise.all([
-          stripe.subscriptions.list({ customer: customerId, status: 'active', limit: 3 }),
-          stripe.subscriptions.list({ customer: customerId, status: 'trialing', limit: 3 }),
-        ]);
-        const otherLive = [...activeSubs.data, ...trialingSubs.data].filter(s => s.id !== subscription.id);
-        if (otherLive.length > 0) {
-          console.log(`subscription.deleted ${subscription.id}: customer ${customerId} still has ${otherLive.length} active/trialing sub(s); not resetting to free`);
-          break;
-        }
-
-        // No other live subscription — reset to free tier.
-        await db.collection('users').doc(userId).update({
-          'subscription.status': 'canceled',
-          'subscription.plan': DEFAULT_PLAN,
-          'subscription.units': includedItemsFor(DEFAULT_PLAN),
-          'subscription.stripeSubscriptionId': null,
-          'subscription.canceledAt': new Date().toISOString(),
-        });
+        // The resolver reads every subscription the customer still has: a
+        // delete for a superseded subscription (another live one, or a legacy
+        // $0 one cancelled by a takeover) leaves the canonical one in place.
+        const synced = await syncAccountFromStripe(userId, { stripe });
+        if (!synced.written || synced.subscriptionId) break;
 
         emitPlanChanged({
           uid: userId,

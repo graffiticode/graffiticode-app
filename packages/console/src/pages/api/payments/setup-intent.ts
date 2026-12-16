@@ -2,6 +2,7 @@ import { NextApiRequest, NextApiResponse } from 'next';
 import Stripe from 'stripe';
 import { STRIPE_API_VERSION } from '@graffiticode-app/core/lib/plans-config';
 import { getFirestore } from '@graffiticode-app/core/utils/db/index';
+import { initFreeAccess } from '@graffiticode-app/core/lib/subscription-sync';
 import { requireUser } from '../../../lib/api-auth';
 import { withInstallation } from "../../../lib/with-installation";
 
@@ -49,6 +50,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       await db.collection('users').doc(userId).update({
         stripeCustomerId,
       });
+      // A customer exists before any payment: the account starts Free, and only a
+      // verified subscription makes it paid (subscription-sync.ts).
+      await initFreeAccess(userId);
     }
 
     // Create a SetupIntent for saving card details

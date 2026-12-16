@@ -1,6 +1,7 @@
 import { NextApiRequest, NextApiResponse } from 'next';
 import Stripe from 'stripe';
 import { getFirestore } from '@graffiticode-app/core/utils/db/index';
+import { initFreeAccess } from '@graffiticode-app/core/lib/subscription-sync';
 import { STRIPE_API_VERSION, stripeBasePriceId, stripeMeterPriceId, getPlan, defaultOverageCapUsd, type PlanId, type BillingInterval } from '@graffiticode-app/core/lib/plans-config';
 import { emitEvent, actor } from '@graffiticode-app/core/lib/funnel-events';
 import { requireUser } from '../../../lib/api-auth';
@@ -110,6 +111,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       await db.collection('users').doc(userId).update({
         stripeCustomerId,
       });
+      // A customer exists before any payment: the account starts Free, and only a
+      // verified subscription makes it paid (subscription-sync.ts).
+      await initFreeAccess(userId);
     }
 
     // Get the appropriate price ID

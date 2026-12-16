@@ -129,6 +129,8 @@ export async function syncAccountFromStripe(uid: string, { stripe = stripeFromEn
       // Recorded in the same write as the takeover, so a crash after this
       // commit still leaves the cancellation to do (runPendingCancellations).
       u["billing.pendingCancellations"] = admin.firestore.FieldValue.arrayUnion(...supersede);
+      // What billing-reconcile queries to find accounts with work left.
+      u["billing.pendingCancellationsAt"] = readAt.toISOString();
     }
     tx.update(ref, u);
     return { access, subscriptionId: canonical?.id ?? null, written: true, supersede };
@@ -164,7 +166,9 @@ export async function runPendingCancellations(uid: string, { stripe = stripeFrom
     }
   }
   if (cancelled.length) {
-    await ref.update({ "billing.pendingCancellations": admin.firestore.FieldValue.arrayRemove(...cancelled) });
+    const u: Record<string, any> = { "billing.pendingCancellations": admin.firestore.FieldValue.arrayRemove(...cancelled) };
+    if (!failed.length && cancelled.length === pending.length) u["billing.pendingCancellationsAt"] = admin.firestore.FieldValue.delete();
+    await ref.update(u);
   }
   return { cancelled, failed };
 }
@@ -197,3 +201,61 @@ export function needsRevalidation(subscription: any, now = Date.now()): boolean 
 }
 
 export { entitles };
+
+/**
+ * One bounded pass of access upkeep, run by billing-reconcile (every five
+ * minutes) and by the backfill script:
+ *  - paid decisions whose `until` has passed (a missed renewal or deletion);
+ *  - decisions not verified for 24 h;
+ *  - Stripe-linked accounts with no decision at all (discovery: walks every
+ *    account with a stripeCustomerId, a page per run, from a stored cursor);
+ *  - superseded subscriptions still to cancel.
+ * Each account is synced at most once per pass; failures are logged and left
+ * for the next pass.
+ */
+export async function reconcileAccess({ now = new Date(), limit = 50, stripe = stripeFromEnv() }: { now?: Date; limit?: number; stripe?: SyncStripe | null } = {}) {
+  const db = getFirestore();
+  const users = db.collection("users");
+  const seen = new Set<string>();
+  const out = { synced: 0, failed: 0, discovered: 0, cancellations: 0 };
+  const sync = async (uid: string) => {
+    if (seen.has(uid)) return;
+    seen.add(uid);
+    try {
+      await syncAccountFromStripe(uid, { stripe, now: () => new Date() });
+      out.synced++;
+    } catch (err: any) {
+      out.failed++;
+      console.error(`[access-reconcile] sync failed: ${err?.message ?? err}`);
+    }
+  };
+  const nowIso = now.toISOString();
+
+  const expired = await users.where("subscription.access.until", "<=", nowIso).orderBy("subscription.access.until").limit(limit).get();
+  for (const d of expired.docs) if (d.data()?.subscription?.access?.tier === "paid") await sync(d.id);
+
+  const dayAgo = new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString();
+  const unverified = await users.where("subscription.access.verifiedAt", "<", dayAgo).orderBy("subscription.access.verifiedAt").limit(limit).get();
+  for (const d of unverified.docs) await sync(d.id);
+
+  const cursorRef = db.collection("billing_jobs").doc("access-discovery");
+  const cursor: string | null = (await cursorRef.get()).data()?.cursor ?? null;
+  let q = users.where("stripeCustomerId", ">", "").orderBy("stripeCustomerId").limit(limit * 2);
+  if (cursor) q = q.startAfter(cursor);
+  const page = await q.get();
+  for (const d of page.docs) {
+    if (!d.data()?.subscription?.access) {
+      out.discovered++;
+      await sync(d.id);
+    }
+  }
+  const last = page.docs[page.docs.length - 1];
+  await cursorRef.set({ cursor: page.docs.length < limit * 2 || !last ? null : last.data().stripeCustomerId, at: nowIso }, { merge: true });
+
+  const pending = await users.where("billing.pendingCancellationsAt", "<=", nowIso).limit(limit).get();
+  for (const d of pending.docs) {
+    const r = await runPendingCancellations(d.id, { stripe });
+    out.cancellations += r.cancelled.length;
+  }
+  return out;
+}

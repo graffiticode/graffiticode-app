@@ -70,6 +70,7 @@ import {
 import { FreePlanError, getFreePlanCredentials } from "@graffiticode-app/core/lib/free-plan-context";
 import { admitRequest, authenticate, resolveAuth } from "@graffiticode-app/core/auth";
 import { startGeneration } from "@graffiticode-app/core/generation";
+import { assertCanAuthor } from "@graffiticode-app/core/access";
 import { acknowledgeItemViewed, getUnmarkedLangs, markItemViewed } from "@graffiticode-app/core/items";
 import { GREEN_MARK, UNMARKED_MARK, legacyMark, legacyUnviewed, parseWriteOrigin } from "@graffiticode-app/core/marks";
 
@@ -894,6 +895,9 @@ const resolvers = {
     postTask: async (_, args, ctx) => {
       const { lang, code: codeStr, ephemeral, item } = args;
       const auth = await resolveAuth(ctx);
+      // The console posts a task for a hand edit of an item's code (and for a
+      // thumbnail): authoring, which a Free account can't do.
+      await assertCanAuthor(auth, "post_task");
       const code = JSON.parse(codeStr);
       const task: Record<string, unknown> = { lang, code };
       if (item) {
