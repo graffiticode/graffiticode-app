@@ -6,6 +6,8 @@ import type { NextApiRequest, NextApiResponse } from "next";
 import { effectiveProtocol } from "@graffiticode-app/core/generation-protocol";
 import { installationReceipt } from "@graffiticode-app/core/profile/runtime";
 import { withInstallation } from "../../lib/with-installation";
+import { missingPaidPriceEnvs } from "@graffiticode-app/core/lib/plans-config";
+import { freePlanEnforced } from "@graffiticode-app/core/lib/account-access";
 
 async function handler(req: NextApiRequest, res: NextApiResponse) {
   res.setHeader("Cache-Control", "no-store");
@@ -21,6 +23,11 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       generationProtocol: protocol.configured,
       minProtocol: protocol.minProtocol,
       effectiveProtocol: protocol.effective,
+      // Free plan: names (never values) of paid-plan price envs this revision
+      // lacks. Paid access needs a positive price match, so a missing one
+      // would read every subscriber on that plan as Free (verify/console.mjs).
+      missingPaidPriceEnvs: missingPaidPriceEnvs(),
+      freePlanEnforcement: freePlanEnforced() ? "on" : "off",
     });
   } catch (err) {
     console.error("[health] deep check failed", err);
