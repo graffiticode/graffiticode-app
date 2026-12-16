@@ -8,6 +8,11 @@ import { adoptSiblingWorkspace } from "./lib/workspace-adoption.js";
 import { mintSessionToken, isSessionTokenConfigured } from "./lib/free-plan-session-token.js";
 import { mintClaimToken } from "./lib/claim-token.js";
 import { db } from "./db.js";
+import { assertCanAuthor } from "./access.js";
+import { freePlanEnforced } from "./lib/account-access.js";
+import { accountFirstCompletion, billingRefs, type BillingEvent } from "./billing.js";
+import { processEffectsFor, recordEffect } from "./effects.js";
+import { emitEvent } from "./lib/funnel-events.js";
 import {
   RESPONDENT_SESSION_FIELD, isRespondentBound, refusal, respondentSessionsEnabled, surveySessions, taskHead, withoutRespondentSession,
 } from "./respondent-session.js";
@@ -252,6 +257,13 @@ export async function claimPlan(sourceId: string, data: any, trialAuth: AuthArg)
   return S === sourceId ? { kind: "survey", session: S, disposition: "session-kept", code: head.code } : without("historical-copy");
 }
 
+// Which account claimed a trial item, and the copy it made. One document per
+// source item, so a claim is first-come and a retry finds what was already done.
+export const CLAIM_MARKERS = "itemClaims";
+function claimMarkerRef(sourceItemId: string) {
+  return db().collection(CLAIM_MARKERS).doc(sourceItemId);
+}
+
 export async function claimFreePlanSession({
   auth,
   trialAuth,
@@ -272,11 +284,36 @@ export async function claimFreePlanSession({
   const claimId = randomUUID();
 
   try {
+  // Saving trial work is authoring: with FREE_PLAN_ENFORCEMENT on, an account
+  // without paid access is refused here, before anything is read or copied, so
+  // the session's items stay claimable. Off, this reads and refuses nothing.
+  await assertCanAuthor(auth, "claim");
+
+  // With enforcement on, each newly saved item counts once against the
+  // claimer's allowance (the price sheet's "a temporary item that becomes
+  // permanent"). Off, claims stay uncounted as before.
+  const counting = freePlanEnforced() && !auth.freePlan;
+
   const snapshot = await db()
     .collection(`users/${trialAuth.uid}/items`)
     .where("freePlan", "==", true)
     .where("sessionNamespace", "==", sessionNamespace)
     .get();
+
+  // Each source item is claimed at most once. The marker lives in its own
+  // collection, keyed by the source id, so the trial's items are only read. A
+  // retry, an overlapping request or a second claim of the same session copies
+  // only what hasn't been claimed; the claimer's earlier copies are returned
+  // again so the claim page can still open them.
+  const liveDocs = snapshot.docs.filter((doc) => {
+    const data = doc.data();
+    return !(typeof data.expiresAt === "number" && data.expiresAt <= now);
+  });
+  const claimed = new Map<string, any>();
+  if (liveDocs.length > 0) {
+    const markers = await db().getAll(...liveDocs.map((doc) => claimMarkerRef(doc.id)));
+    for (const m of markers) if (m.exists) claimed.set(m.id, m.data());
+  }
 
   // With RESPONDENT_SESSIONS on, every item is classified from its canonical task before
   // anything is copied (claimPlan): a survey response keeps its demonstrated session, or is
@@ -284,10 +321,9 @@ export async function claimFreePlanSession({
   // copied. With it off, every item is copied as before, never carrying a session.
   const plans = new Map<string, ClaimPlan>();
   if (respondentSessionsEnabled()) {
-    for (const doc of snapshot.docs) {
-      const data = doc.data();
-      if (typeof data.expiresAt === "number" && data.expiresAt <= now) continue;
-      plans.set(doc.id, await claimPlan(doc.id, data, trialAuth));
+    for (const doc of liveDocs) {
+      if (claimed.has(doc.id)) continue;
+      plans.set(doc.id, await claimPlan(doc.id, doc.data(), trialAuth));
     }
   }
   const sessions: ClaimSessionReport[] = [];
@@ -295,9 +331,18 @@ export async function claimFreePlanSession({
   let transferred = 0;
   const items: { id: string; lang: string; created: number }[] = [];
   const claimedPairs: { from: string; to: string }[] = [];
-  for (const doc of snapshot.docs) {
+  // An earlier claim of this item by the same account: return that copy.
+  const returnEarlier = (marker: any) => {
+    if (marker?.uid === auth.uid && typeof marker.itemId === "string") {
+      items.push({ id: marker.itemId, lang: String(marker.lang || ""), created: Number(marker.at) || 0 });
+    }
+  };
+  for (const doc of liveDocs) {
     const data = doc.data();
-    if (typeof data.expiresAt === "number" && data.expiresAt <= now) continue;
+    if (claimed.has(doc.id)) {
+      returnEarlier(claimed.get(doc.id));
+      continue;
+    }
 
     // The lazy repost in getItem/getItems needs an accurate AST. The taskId on
     // the doc is authoritative (api.graffiticode.org owns the canonical task),
@@ -369,15 +414,55 @@ export async function claimFreePlanSession({
     // response under a new holder (holding it doesn't make the holder its author).
     if (plan?.kind === "survey" && plan.session !== null) claimedItem[RESPONDENT_SESSION_FIELD] = plan.session;
 
-    await db().runTransaction(async (tx) => {
+    const lang = String(data.lang || "");
+    if (counting) {
+      // Counted here, once; recordBillableItem skips billed items and claim
+      // copies, so the lazy repost under this account doesn't count it again.
+      claimedItem.billed = true;
+      claimedItem.billedTaskId = null;
+      claimedItem.billedAt = timestamp;
+      claimedItem.billedBy = "claim";
+    }
+    // The creator's accounting only: a sponsored language's sponsor was charged
+    // when the trial item was made, and is not charged again for saving it.
+    const refs = counting ? { ...billingRefs({ uid: auth.uid, lang }), sponsorUid: null, sponsorUser: null, sponsorUsage: null } : null;
+    const markerRef = claimMarkerRef(doc.id);
+    // The copy, its claim marker and (when counting) the usage row, the counter
+    // and the meter intent commit together: an item is claimed and counted once,
+    // or not at all. An overlapping claim of the same item finds the marker and
+    // writes nothing.
+    const result = await db().runTransaction(async (tx) => {
+      const marker = await tx.get(markerRef);
+      if (marker.exists) return { earlier: marker.data(), events: [] as BillingEvent[] };
       const fenceOn = unmarked ? await readMarksFence(tx) : true;
+      const reads = refs ? { user: await tx.get(refs.user), usage: await tx.get(refs.usage) } : null;
       tx.set(targetRef, unmarked ? { ...claimedItem, ...newUnmarkedFields(fenceOn, claimedItem.mark) } : claimedItem);
+      tx.set(markerRef, { uid: auth.uid, itemId: newId, lang, claimId, sessionNamespace, at: timestamp });
+      if (!refs || !reads) return { earlier: null, events: [] as BillingEvent[] };
+      const accounted = accountFirstCompletion(tx, {
+        auth, itemId: newId, taskId: "claim", lang, client: "console", source: "claim",
+        now: new Date(timestamp), refs, reads,
+      });
+      for (const e of accounted.effects) {
+        recordEffect(tx, e.id, { kind: e.kind, sourceId: claimId, uid: auth.uid, itemId: newId, payload: e.payload, now: timestamp });
+      }
+      return { earlier: null, events: accounted.events };
     });
+    if (result.earlier) {
+      // Lost the race to an overlapping claim: nothing was written here.
+      returnEarlier(result.earlier);
+      continue;
+    }
+    for (const e of result.events) emitEvent(e.ev, e.fields);
     transferred += 1;
     claimedPairs.push({ from: doc.id, to: newId });
     if (plan?.kind === "survey") sessions.push({ id: newId, sourceId: doc.id, disposition: plan.disposition });
     items.push({ id: newId, lang: String(data.lang || ""), created: timestamp });
   }
+
+  // Send the meter events this claim recorded. Best effort: the effects
+  // sweeper delivers anything left, and each id is fixed per copy.
+  if (counting && transferred > 0) await processEffectsFor(claimId);
 
   items.sort((a, b) => b.created - a.created);
   logClaimEvent({ outcome: "ok", transferred, session: sessionNamespace, claimId, items: claimedPairs });

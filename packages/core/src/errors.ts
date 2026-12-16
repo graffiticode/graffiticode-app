@@ -43,7 +43,7 @@ export function requireFullAccount(auth: { freePlan?: boolean } | null | undefin
 // author them. Raised by assertCanAuthor (access.ts) and passed through
 // unchanged by every catch on the way out, so each transport reports
 // `plan_free` (GraphQL extensions, OpenAPI 403, MCP refusal).
-export type AuthorOp = "create" | "copy" | "generate" | "edit" | "restore" | "share" | "recompile" | "post_task" | "connection_write";
+export type AuthorOp = "create" | "copy" | "generate" | "edit" | "restore" | "share" | "recompile" | "post_task" | "connection_write" | "claim";
 const AUTHOR_OP_TEXT: Record<AuthorOp, string> = {
   create: "create items",
   copy: "copy items",
@@ -54,6 +54,7 @@ const AUTHOR_OP_TEXT: Record<AuthorOp, string> = {
   recompile: "recompile items",
   post_task: "edit items",
   connection_write: "write items through a connection",
+  claim: "save items from an anonymous session",
 };
 export const BILLING_URL = "https://console.graffiticode.org/billing";
 export class ReadOnlyAccountError extends Error {
