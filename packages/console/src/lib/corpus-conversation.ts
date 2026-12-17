@@ -10,6 +10,7 @@ import { generateCodeForRequest } from "@graffiticode-app/core/lib/code-generati
 import { modelPriorityFor } from "@graffiticode-app/core/lib/model-priority";
 import { inferProviderFromModel, type LlmProvider } from "@graffiticode-app/core/lib/llm-models";
 import { anthropicCredentialsConfigured } from "@graffiticode-app/core/lib/anthropic-auth";
+import { isConnectionRequiredRefusal, validateByModel } from "@graffiticode-app/core/lib/code-generation/model-validation";
 import { fetchTaskData } from "./fetch-task-data";
 
 /**
@@ -30,32 +31,58 @@ export function corpusTurns(row: { messages?: unknown; prompt?: unknown }): stri
   return prompt ? [prompt] : [];
 }
 
+export type CompileCheck = { compiled: boolean; error?: string; data?: unknown; modelValidated?: true };
+type ValidateByModel = (args: { authToken: string; taskId: string }) => Promise<{ errors?: unknown[]; error?: { message?: unknown } }>;
+
 /**
  * Does this taskId actually evaluate, and to what? A 200 is NOT sufficient: /data answers 200
  * with an errors array. The payload comes back too, because a later turn is handed it as
  * `currentData` — for L0182 it is the only place the survey's items exist.
  */
-export async function taskCompiles(
-  taskId: string,
-  accessToken: string,
-  timeoutMs: number,
-): Promise<{ compiled: boolean; error?: string; data?: unknown }> {
+export async function taskCompiles(taskId: string, accessToken: string, timeoutMs: number): Promise<CompileCheck> {
   try {
     const resp = await fetchTaskData(taskId, accessToken, timeoutMs);
     if (resp.status !== 200) return { compiled: false, error: `/data returned ${resp.status}` };
-    const obj = ((await resp.json()) as any)?.data;
-    const errors = Array.isArray(obj?.errors) ? obj.errors : [];
-    if (errors.length > 0) {
-      const message = errors
-        .map((e: any) => (typeof e === "string" ? e : e?.message || JSON.stringify(e)))
-        .join("; ");
-      return { compiled: false, error: `Compile error: ${message}` };
-    }
-    if (obj?.data == null) return { compiled: false, error: "/data returned no compile output" };
-    return { compiled: true, data: obj.data };
+    return await judgeTaskData(taskId, accessToken, await resp.json());
   } catch (x: any) {
     return { compiled: false, error: `/data fetch failed: ${x?.message || x}` };
   }
+}
+
+/**
+ * The verdict on a 200 from /data.
+ *
+ * A program that writes through a connection (an L0176 `save-to-itembank`) is never run by a
+ * connectionless /data: the api refuses it, structured, with `connection-required` and no data.
+ * That is the program asking for a connection, not failing to compile, and code generation checks
+ * such a program by its model instead (core's model-validation.ts). So does this: for that
+ * refusal, and only that one, each stage is compiled to its model, and the program passes when no
+ * stage has a blocking diagnostic. Nothing ran, so there is no data to hand a later turn.
+ * 2026-12-17: the ping drew one of L0176's three saving rows, the model wrote the save it was asked
+ * for, and the refusal was texted as a compile failure.
+ */
+export async function judgeTaskData(
+  taskId: string,
+  accessToken: string,
+  body: any,
+  validate: ValidateByModel = validateByModel,
+): Promise<CompileCheck> {
+  if (isConnectionRequiredRefusal({ status: 200, body })) {
+    const checked = await validate({ authToken: accessToken, taskId });
+    if (Array.isArray(checked.errors) && checked.errors.length === 0 && !checked.error) return { compiled: true, modelValidated: true };
+    const message = checked.error?.message ?? (checked.errors?.[0] as any)?.message ?? "the program's model did not validate";
+    return { compiled: false, error: `Model validation: ${String(message)}` };
+  }
+  const obj = body?.data;
+  const errors = Array.isArray(obj?.errors) ? obj.errors : [];
+  if (errors.length > 0) {
+    const message = errors
+      .map((e: any) => (typeof e === "string" ? e : e?.message || JSON.stringify(e)))
+      .join("; ");
+    return { compiled: false, error: `Compile error: ${message}` };
+  }
+  if (obj?.data == null) return { compiled: false, error: "/data returned no compile output" };
+  return { compiled: true, data: obj.data };
 }
 
 export interface ReplayResult {

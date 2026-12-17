@@ -30,7 +30,7 @@ import { generateCodeForRequest } from "@graffiticode-app/core/lib/code-generati
 import { vectorSearch } from "@graffiticode-app/core/lib/embedding-service";
 import { getCredentialsForApiKey } from "@graffiticode-app/core/lib/api-credentials";
 import { harnessItemId } from "./harness-item-ids";
-import { fetchTaskData } from "./fetch-task-data";
+import { taskCompiles } from "./corpus-conversation";
 
 /**
  * The pinged set: registered in LANGUAGES *and* carrying a RAG corpus, minus the
@@ -215,35 +215,6 @@ async function promptForLang(lang: string, day: number): Promise<{ turns: string
   return { turns: [prompt], ref: picked.id };
 }
 
-/**
- * Does this taskId actually evaluate? Mirrors scripts/create-items-from-prompts.ts —
- * and note that a 200 is NOT sufficient: /data answers 200 with an errors array, so
- * status-code gating alone reads as a false PASS. All three conditions are load-bearing.
- */
-async function taskCompiles(taskId: string, accessToken: string): Promise<{ compiled: boolean; error?: string; data?: unknown }> {
-  try {
-    // ?refresh=1 — see fetch-task-data.ts.
-    const resp = await fetchTaskData(taskId, accessToken, STEP_TIMEOUT_MS);
-    if (resp.status !== 200) return { compiled: false, error: `/data returned ${resp.status}` };
-    const body: any = await resp.json();
-    const obj = body?.data;
-    const errors = Array.isArray(obj?.errors) ? obj.errors : [];
-    if (errors.length > 0) {
-      const message = errors
-        .map((e: any) => (typeof e === "string" ? e : e?.message || JSON.stringify(e)))
-        .join("; ");
-      return { compiled: false, error: `Compile error: ${message}` };
-    }
-    if (obj?.data == null) return { compiled: false, error: "/data returned no compile output" };
-    // The payload, not just the verdict: a later turn is handed it as `currentData`,
-    // which for some dialects holds the values the edit acts on (L0182's ideas are
-    // fetched by the compiler and never appear in the program).
-    return { compiled: true, data: obj.data };
-  } catch (x: any) {
-    return { compiled: false, error: `/data fetch failed: ${x?.message || x}` };
-  }
-}
-
 async function pingLang(lang: string, day: number, auth: { uid: string; token: string }): Promise<PingResult> {
   const started = Date.now();
   const base = { lang, latencyMs: 0 };
@@ -337,7 +308,7 @@ async function pingLang(lang: string, day: number, auth: { uid: string; token: s
 
       // Compile EVERY turn: the verdict for the last one, and the next turn's data model
       // for any before it.
-      const compile = await taskCompiles(gen.taskId, auth.token);
+      const compile = await taskCompiles(gen.taskId, auth.token, STEP_TIMEOUT_MS);
       if (!compile.compiled) return where("compile", compile.error);
 
       currentSrc = gen.src;
