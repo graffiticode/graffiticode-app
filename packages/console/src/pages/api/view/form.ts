@@ -3,6 +3,7 @@
 // api, so its Policy-backed read carries a frontend identity.
 import { installationHosts } from "@graffiticode-app/core/profile/runtime";
 import { attestedFormRedirect } from "@graffiticode-app/core/lib/attested-view";
+import { relayOrigin } from "@graffiticode-app/core/lib/relay-origin";
 
 export default async function handler(req, res) {
   if (req.method !== "GET") {
@@ -13,7 +14,9 @@ export default async function handler(req, res) {
   try {
     const answer = await attestedFormRedirect({
       query: req.query,
-      consoleUrl: installationHosts().console,
+      // This console's public origin, or this revision's own tag when the
+      // request reached it there (core lib/relay-origin.ts).
+      consoleUrl: relayOrigin({ canonical: installationHosts().console, requestHost: req.headers.host }),
       authorization: typeof req.headers.authorization === "string" ? req.headers.authorization : undefined,
     });
     for (const [name, value] of Object.entries(answer.headers)) res.setHeader(name, value);

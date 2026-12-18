@@ -173,3 +173,31 @@ test("off: the app's preview opens at the api's own /form, same query, the app f
     resetApiIdentityCache();
   }
 });
+
+// I4 option C: on a staged candidate's own tag URL, the relay names that tag,
+// the origin FormHarness gives the View (window.location.origin); nothing
+// else in the request can.
+test("a candidate reached at its own tag relays through that tag; no other Host or X-Forwarded-Host does", async () => {
+  const saved = { K_SERVICE: process.env.K_SERVICE, K_REVISION: process.env.K_REVISION, GC_CANDIDATE_TAG_DOMAIN: process.env.GC_CANDIDATE_TAG_DOMAIN };
+  const tagHost = "rmxzzzzz1-abc123---app-cfdwwd7ega-uc.a.run.app";
+  const tag = `https://${tagHost}`;
+  Object.assign(process.env, { K_SERVICE: "app", K_REVISION: "app-rmxzzzzz1-abc123", GC_CANDIDATE_TAG_DOMAIN: "app-cfdwwd7ega-uc.a.run.app" });
+  try {
+    const relayOf = async (url: string, headers: Record<string, string>) => {
+      const open = await formGET(new NextRequest(`${url}/api/view/form?${new URLSearchParams({ lang: "0180", id: "task-1", access_token: "user-token", origin: tag })}`, { headers }));
+      assert.equal(open.status, 302);
+      const relay = new URL(new URL(open.headers.get("location") ?? "").searchParams.get("url") ?? "");
+      return `${relay.origin}${relay.pathname}`;
+    };
+    assert.equal(await relayOf(tag, { host: tagHost }), `${tag}/api/view/data`);
+    assert.equal(await relayOf(tag, { host: tagHost, "x-forwarded-host": "evil.example" }), `${tag}/api/view/data`);
+    assert.equal(await relayOf(APP, { host: new URL(APP).host, "x-forwarded-host": tagHost }), `${APP}/api/view/data`);
+    assert.equal(await relayOf(tag, { host: "rmxothert-000000---app-cfdwwd7ega-uc.a.run.app" }), `${APP}/api/view/data`);
+    assert.equal(await relayOf(tag, { host: "rmxzzzzz1-abc123---console-cfdwwd7ega-uc.a.run.app" }), `${APP}/api/view/data`);
+  } finally {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});

@@ -9,6 +9,7 @@ import {
   ATTESTED_COMPILE_CORS, ATTESTED_COMPILE_LIMIT_BYTES, ATTESTED_SIGN_CORS, ATTESTED_SIGN_LIMIT_BYTES,
   ATTESTED_VIEW_CORS, type RelayAnswer,
 } from "@graffiticode-app/core/lib/attested-view";
+import { relayOrigin } from "@graffiticode-app/core/lib/relay-origin";
 
 const queryOf = (req: NextRequest) => {
   const query: Record<string, string | string[]> = {};
@@ -29,7 +30,7 @@ const authorizationOf = (req: NextRequest) => req.headers.get("authorization") ?
 
 export async function formGET(req: NextRequest) {
   try {
-    return answer(await attestedFormRedirect({ query: queryOf(req), consoleUrl: installationHosts().app, authorization: authorizationOf(req) }));
+    return answer(await attestedFormRedirect({ query: queryOf(req), consoleUrl: relayOrigin({ canonical: installationHosts().app, requestHost: req.headers.get("host") }), authorization: authorizationOf(req) }));
   } catch {
     return failed("the view could not be opened");
   }

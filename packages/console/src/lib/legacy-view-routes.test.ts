@@ -13,7 +13,7 @@
 // redirect to the api as they did before (the last tests here).
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer, type Server, type IncomingMessage, type ServerResponse } from 'node:http';
+import { createServer, request as httpRequest, type Server, type IncomingMessage, type ServerResponse } from 'node:http';
 import { configFromEnv, setCoreConfig } from '@graffiticode-app/core/config';
 import { setIdentityTokenProvider } from '@graffiticode-app/core/identity-token';
 import { resetApiIdentityCache } from '@graffiticode-app/core/lib/api-identity';
@@ -178,5 +178,37 @@ test('off: a legacy /api/data/<id> link redirects to the api\'s own /data, as be
     assert.equal((await fetch(`${consoleUrl}/api/data/task-1`, { redirect: 'manual' })).headers.get('location'), `${api}/data?id=task-1`);
   } finally {
     attestation(true);
+  }
+});
+
+// I4 option C: a legacy link opened on a staged candidate's own tag names that
+// tag as both the View's ?origin= and its relay; no other Host or
+// X-Forwarded-Host does.
+test('a legacy /api/form/<id> link on a candidate\'s own tag relays through that tag only', async () => {
+  const saved = { K_SERVICE: process.env.K_SERVICE, K_REVISION: process.env.K_REVISION, GC_CANDIDATE_TAG_DOMAIN: process.env.GC_CANDIDATE_TAG_DOMAIN };
+  const tagHost = 'rmxzzzzz1-abc123---console-cfdwwd7ega-uc.a.run.app';
+  const tag = `https://${tagHost}`;
+  Object.assign(process.env, { K_SERVICE: 'console', K_REVISION: 'console-rmxzzzzz1-abc123', GC_CANDIDATE_TAG_DOMAIN: 'console-cfdwwd7ega-uc.a.run.app' });
+  const open = (headers: Record<string, string>) => new Promise<{ origin: string | null; relay: string }>((resolve, reject) => {
+    const target = new URL(consoleUrl);
+    const req = httpRequest({ host: target.hostname, port: target.port, path: '/api/form/task-1?token=user-token', method: 'GET', headers }, res => {
+      res.resume();
+      const page = new URL(String(res.headers.location ?? ''));
+      const relay = new URL(page.searchParams.get('url') ?? '');
+      resolve({ origin: page.searchParams.get('origin'), relay: `${relay.origin}${relay.pathname}` });
+    });
+    req.on('error', reject);
+    req.end();
+  });
+  try {
+    assert.deepEqual(await open({ Host: tagHost }), { origin: tag, relay: `${tag}/api/view/data` });
+    const pub = new URL(consoleUrl).origin;
+    assert.deepEqual(await open({ Host: new URL(consoleUrl).host, 'X-Forwarded-Host': tagHost }), { origin: pub, relay: `${pub}/api/view/data` });
+    assert.deepEqual(await open({ Host: 'evil.example' }), { origin: pub, relay: `${pub}/api/view/data` });
+  } finally {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
   }
 });
