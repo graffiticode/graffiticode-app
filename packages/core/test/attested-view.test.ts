@@ -13,7 +13,8 @@ import { createServer, type Server, type IncomingMessage } from "node:http";
 import { configFromEnv, setCoreConfig } from "../src/config.js";
 import { setIdentityTokenProvider } from "../src/identity-token.js";
 import { resetApiIdentityCache, CALLER_IDENTITY_HEADER } from "../src/lib/api-identity.js";
-import { attestedData, attestedFormRedirect, readBounded, rewriteDataUrl, ATTESTED_VIEW_DATA_PATH } from "../src/lib/attested-view.js";
+import { attestedData, attestedFormRedirect, readBounded, rewriteDataUrl, legacyDirectRenderer, LEGACY_DIRECT_RENDERERS, ATTESTED_VIEW_DATA_PATH } from "../src/lib/attested-view.js";
+import { resolveHosts } from "../src/profile/hosts.js";
 
 const CONSOLE = "https://console.example.test";
 const LANG_FORM = "https://l0176.example.test/form";
@@ -21,6 +22,8 @@ let server: Server;
 let api = "";
 let seen: { path: string; query: URLSearchParams; identity: string | undefined; authorization: string | undefined }[] = [];
 let redirectData: ((host: string) => string) | null = null;
+// The language form the fake api's /form names; LANG_FORM unless a test sets it.
+let formTarget: string | null = null;
 
 const identityOf = (req: IncomingMessage) => req.headers[CALLER_IDENTITY_HEADER.toLowerCase()] as string | undefined;
 
@@ -36,7 +39,7 @@ before(async () => {
     if (url.pathname === "/form") {
       const data = redirectData ? redirectData(req.headers.host ?? "") : `http://${req.headers.host}/data?${new URLSearchParams({ id: url.searchParams.get("id") ?? "", connection: url.searchParams.get("connection") ?? "", access_token: url.searchParams.get("access_token") ?? "" })}`;
       const target = new URLSearchParams({ id: url.searchParams.get("id") ?? "", url: data });
-      res.writeHead(302, { Location: `${LANG_FORM}?${target}` }).end();
+      res.writeHead(302, { Location: `${formTarget ?? LANG_FORM}?${target}` }).end();
       return;
     }
     if (url.pathname === "/data") {
@@ -65,6 +68,7 @@ const config = (env: Record<string, string> = { GC_API_ATTESTATION: "on" }) =>
 beforeEach(() => {
   seen = [];
   redirectData = null;
+  formTarget = null;
   resetApiIdentityCache();
   setIdentityTokenProvider(async () => "id-token");
   config();
@@ -197,4 +201,92 @@ test("readBounded stops at the first chunk past the limit and cancels the stream
   assert.equal(cancelled, true);
   async function* small() { yield "ab"; yield new Uint8Array([0x63]); }
   assert.equal(await readBounded(small(), 3), "abc");
+});
+
+// I4 compatibility (owner decision 2026-12-18): the ten legacy renderers keep
+// their direct path; every other View is relayed.
+const LEGACY_FORM = "https://l0166.graffiticode.org/form";
+const generationsData = (host: string) =>
+  `http://${host}/data?${new URLSearchParams({ id: "task-1", access_token: "user-token", generation: "g-1", generations: "@L0166=legacy-1" })}`;
+
+test("legacy renderer: the api's redirect is passed on unrewritten, generations kept, the form still attested", async () => {
+  formTarget = LEGACY_FORM;
+  redirectData = generationsData;
+  const form = await attestedFormRedirect({ query: { id: "task-1", lang: "0166", access_token: "user-token", origin: CONSOLE }, consoleUrl: CONSOLE });
+  assert.equal(form.status, 302);
+  assert.equal(form.headers["Cache-Control"], "no-store");
+  const page = new URL(form.headers.Location);
+  assert.equal(`${page.origin}${page.pathname}`, LEGACY_FORM);
+  // The View's data URL is the api's own /data, exactly as the api gave it:
+  // the namespace (id), generation and generations are untouched.
+  assert.equal(page.searchParams.get("url"), generationsData(new URL(api).host));
+  const data = dataUrlOf(form.headers.Location);
+  assert.equal(`${data.origin}${data.pathname}`, `${api}/data`);
+  assert.equal(data.searchParams.get("generation"), "g-1");
+  assert.equal(data.searchParams.get("generations"), "@L0166=legacy-1");
+  // Only the attested /form was fetched; nothing was relayed.
+  assert.deepEqual(seen.map(s => [s.path, s.identity]), [["/form", "id-token"]]);
+});
+
+test("legacy direct path matches what the browser got before the relay (attestation off)", async () => {
+  formTarget = LEGACY_FORM;
+  redirectData = generationsData;
+  const on = await attestedFormRedirect({ query: { id: "task-1", lang: "0166", access_token: "user-token" }, consoleUrl: CONSOLE });
+  config({});
+  const off = await attestedFormRedirect({ query: { id: "task-1", lang: "0166", access_token: "user-token" }, consoleUrl: CONSOLE });
+  // Off, the browser follows the api's /form itself; the page it lands on is the same.
+  const followed = await fetch(off.headers.Location, { redirect: "manual" });
+  assert.equal(on.headers.Location, followed.headers.get("location"));
+});
+
+test("every one of the ten legacy renderers is direct, and each by exact origin only", () => {
+  const hosts = resolveHosts(null, {});
+  assert.deepEqual([...LEGACY_DIRECT_RENDERERS], ["0152", "0153", "0154", "0159", "0166", "0169", "0170", "0171", "0172", "0173"]);
+  for (const id of LEGACY_DIRECT_RENDERERS) assert.equal(legacyDirectRenderer(new URL(`https://l${id}.graffiticode.org/form?id=x`), hosts), id);
+  for (const url of [
+    "https://l0176.graffiticode.org/form", // a modern View (and where L0158 items render)
+    "https://l0158.graffiticode.org/form", // L0158's own obsolete View is not exempt
+    "https://l0180.graffiticode.org/form",
+    "https://l0002.graffiticode.org/form", // uncatalogued: no catch-all
+    "https://l0165-656973052505.us-central1.run.app/form",
+    "http://l0166.graffiticode.org/form", // scheme
+    "https://l0166.graffiticode.org:8443/form", // port
+    "https://l0166.graffiticode.org.example.test/form", // lookalike
+    "https://xl0166.graffiticode.org/form",
+    "https://l0166.graffiticode.org/data", // not a form
+    "https://rmxtag---l0166-sja7fatcta-uc.a.run.app/form", // a candidate tag
+  ]) assert.equal(legacyDirectRenderer(new URL(url), hosts), null, url);
+});
+
+test("the exception follows this installation's language servers", () => {
+  const hosts = { ...resolveHosts(null, {}), languageServer: "https://l{id}.alpha.example.test" };
+  assert.equal(legacyDirectRenderer(new URL("https://l0166.alpha.example.test/form"), hosts), "0166");
+  assert.equal(legacyDirectRenderer(new URL("https://l0166.graffiticode.org/form"), hosts), null);
+});
+
+test("the renderer is the one the api resolves; the client's lang selects nothing", async () => {
+  // A legacy lang label, but the api renders in a modern View (as an L0158
+  // item renders in L0176's under its generation): relayed.
+  const relayed = await attestedFormRedirect({ query: { id: "task-1", lang: "0166", access_token: "user-token" }, consoleUrl: CONSOLE });
+  assert.equal(`${dataUrlOf(relayed.headers.Location).origin}${dataUrlOf(relayed.headers.Location).pathname}`, `${CONSOLE}${ATTESTED_VIEW_DATA_PATH}`);
+  // A modern label, but the api names a legacy renderer: direct.
+  formTarget = LEGACY_FORM;
+  const direct = await attestedFormRedirect({ query: { id: "task-1", lang: "0176", access_token: "user-token" }, consoleUrl: CONSOLE });
+  assert.equal(`${dataUrlOf(direct.headers.Location).origin}${dataUrlOf(direct.headers.Location).pathname}`, `${api}/data`);
+});
+
+test("legacy renderer: a data URL that isn't the api's own /data is still refused", async () => {
+  formTarget = LEGACY_FORM;
+  redirectData = () => "https://elsewhere.example.test/data?id=task-1";
+  const form = await attestedFormRedirect({ query: { id: "task-1", access_token: "user-token" }, consoleUrl: CONSOLE });
+  assert.equal(form.status, 502);
+});
+
+test("legacy renderer: an api refusal is relayed as given, and attestation off is unchanged", async () => {
+  formTarget = LEGACY_FORM;
+  config({});
+  const off = await attestedFormRedirect({ query: { id: "task-1", lang: "0166" }, consoleUrl: CONSOLE });
+  assert.equal(off.status, 302);
+  assert.ok(off.headers.Location.startsWith(`${api}/form?`));
+  assert.equal(seen.length, 0);
 });

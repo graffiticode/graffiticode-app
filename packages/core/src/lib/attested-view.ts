@@ -47,6 +47,8 @@
 // request on with no identity, which is what the browser at the api would do.
 import { coreConfig } from "../config.js";
 import { withApiIdentity } from "./api-identity.js";
+import { installationHosts } from "../profile/runtime.js";
+import { languageServerOrigin, type InstallationHosts } from "../profile/hosts.js";
 
 export const ATTESTED_VIEW_FORM_PATH = "/api/view/form";
 export const ATTESTED_VIEW_DATA_PATH = "/api/view/data";
@@ -101,16 +103,58 @@ const refusal = (status: number, message: string): RelayAnswer => ({
 
 const apiOrigin = () => new URL(coreConfig().apiUrl).origin;
 
-// The frontend URL a view's data is loaded from, for the api's data URL `url`;
-// null unless `url` is the api's own /data.
-export function rewriteDataUrl(url: string, consoleUrl: string): string | null {
+// The api's own /data, parsed; null for any other URL.
+const apiDataUrl = (url: string): URL | null => {
   let parsed: URL;
   try {
     parsed = new URL(url);
   } catch {
     return null;
   }
-  if (parsed.origin !== apiOrigin() || parsed.pathname !== "/data") return null;
+  return parsed.origin === apiOrigin() && parsed.pathname === "/data" ? parsed : null;
+};
+
+// I4 compatibility (owner decision 2026-12-18; graffiticode#537): the legacy
+// renderers whose Views predate the relay. Their Views (served from outside
+// this monorepo, not l0000-view) load and recompile from the browser at the
+// api, and none is known to follow a rewritten `url`, so the relay would cost
+// them their data, generation or recompiles. While identity leniency is on
+// (I4), their previews keep the direct path they had before the relay: the
+// form is still fetched here, attested, but the api's redirect is passed on
+// unrewritten, so the View gets the api's own /data, with every generation
+// and generations value the api put on it.
+//
+// Exactly these languages, and only as the server resolves them: the renderer
+// is the origin the api's own /form redirect names (after its overrides and
+// generation switches, e.g. an L0158 item renders in L0176's View, which
+// follows the relay), matched exactly against this installation's language
+// server for each id. The `lang` a client sends selects nothing, and no other
+// language, unknown host or lookalike is ever exempt. Retiring the exception
+// (a View that follows the relay, or retirement) is a reviewed change to this
+// list. I6 (strict identity) needs these direct callers resolved first.
+export const LEGACY_DIRECT_RENDERERS = ["0152", "0153", "0154", "0159", "0166", "0169", "0170", "0171", "0172", "0173"] as const;
+
+// The legacy renderer (its id) whose /form `form` is, on this installation's
+// language servers; null for every other URL.
+export function legacyDirectRenderer(form: URL, hosts: InstallationHosts = installationHosts()): string | null {
+  if (form.pathname !== "/form") return null;
+  for (const id of LEGACY_DIRECT_RENDERERS) {
+    let origin: string;
+    try {
+      origin = new URL(languageServerOrigin(hosts, id)).origin;
+    } catch {
+      continue;
+    }
+    if (form.origin === origin) return id;
+  }
+  return null;
+}
+
+// The frontend URL a view's data is loaded from, for the api's data URL `url`;
+// null unless `url` is the api's own /data.
+export function rewriteDataUrl(url: string, consoleUrl: string): string | null {
+  const parsed = apiDataUrl(url);
+  if (!parsed) return null;
   // The View sends the user's token as Authorization (l0000-view lib/api.ts);
   // it is never copied into the relay's URL.
   const params = new URLSearchParams();
@@ -149,6 +193,15 @@ export async function attestedFormRedirect({ query, consoleUrl, authorization }:
     target = new URL(location ?? "");
   } catch {
     return refusal(502, "the api named no form");
+  }
+  const legacy = legacyDirectRenderer(target);
+  if (legacy) {
+    // A legacy renderer: the api's redirect as it gave it (above), still only
+    // when its data URL is the api's own /data.
+    if (!apiDataUrl(target.searchParams.get("url") ?? "")) return refusal(502, "the api's form named an unexpected data URL");
+    // Counted, so the direct path's use is visible until it is retired.
+    console.log(JSON.stringify({ event: "attested-view", route: "form", outcome: "legacy-direct", renderer: `L${legacy}` }));
+    return { status: 302, headers: { Location: target.toString(), "Cache-Control": "no-store" }, body: "" };
   }
   const data = rewriteDataUrl(target.searchParams.get("url") ?? "", consoleUrl);
   if (!data) return refusal(502, "the api's form named an unexpected data URL");
