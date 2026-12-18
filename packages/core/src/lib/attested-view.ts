@@ -47,8 +47,7 @@
 // request on with no identity, which is what the browser at the api would do.
 import { coreConfig } from "../config.js";
 import { withApiIdentity } from "./api-identity.js";
-import { installationHosts } from "../profile/runtime.js";
-import { languageServerOrigin, type InstallationHosts } from "../profile/hosts.js";
+import { installedProfile } from "../profile/current.js";
 
 export const ATTESTED_VIEW_FORM_PATH = "/api/view/form";
 export const ATTESTED_VIEW_DATA_PATH = "/api/view/data";
@@ -114,37 +113,67 @@ const apiDataUrl = (url: string): URL | null => {
   return parsed.origin === apiOrigin() && parsed.pathname === "/data" ? parsed : null;
 };
 
-// I4 compatibility (owner decision 2026-12-18; graffiticode#537): the legacy
-// renderers whose Views predate the relay. Their Views (served from outside
-// this monorepo, not l0000-view) load and recompile from the browser at the
-// api, and none is known to follow a rewritten `url`, so the relay would cost
-// them their data, generation or recompiles. While identity leniency is on
-// (I4), their previews keep the direct path they had before the relay: the
-// form is still fetched here, attested, but the api's redirect is passed on
-// unrewritten, so the View gets the api's own /data, with every generation
-// and generations value the api put on it.
+// I4 compatibility (owner decisions 2026-12-18; graffiticode#537): the legacy
+// renderers whose Views predate the relay, catalogued or not (catalog
+// membership is not a reachability boundary). Their Views, served from outside
+// this monorepo and not l0000-view, load and recompile from the browser at the
+// api, and none is known to follow a rewritten `url`, so the relay could cost
+// them their data, generations or recompiles. While identity leniency is on
+// (I4), their previews keep the direct path they had before the relay: the form
+// is still fetched here, attested, but the api's redirect is passed on
+// unrewritten, so the View gets the api's own /data, with every generation and
+// generations value the api put on it.
 //
-// Exactly these languages, and only as the server resolves them: the renderer
-// is the origin the api's own /form redirect names (after its overrides and
-// generation switches, e.g. an L0158 item renders in L0176's View, which
-// follows the relay), matched exactly against this installation's language
-// server for each id. The `lang` a client sends selects nothing, and no other
-// language, unknown host or lookalike is ever exempt. Retiring the exception
-// (a View that follows the relay, or retirement) is a reviewed change to this
-// list. I6 (strict identity) needs these direct callers resolved first.
-export const LEGACY_DIRECT_RENDERERS = ["0152", "0153", "0154", "0159", "0166", "0169", "0170", "0171", "0172", "0173"] as const;
+// A Graffiticode policy, not a general one: it applies only to the Graffiticode
+// installation (no installation profile, which is its built-in behavior, or a
+// profile whose installation id is "graffiticode"). Every other installation
+// relays every View unless its own exception is separately reviewed.
+//
+// Matched by exact origin, as the server resolves the renderer: the origin the
+// api's own /form redirect names (after its overrides and generation switches,
+// so an L0158 item renders in L0176's View, which follows the relay). The `lang`
+// a client sends selects nothing; no other language, host, candidate tag or
+// lookalike is exempt, and there is no wildcard. L0165, L0167 and L0168 are
+// served from the Cloud Run hosts graffiticode packages/api/config/config.json
+// names for them (reviewed 2026-12-18); recheck them before a flip. Retiring an
+// entry (a View that follows the relay, or the language's retirement) is a
+// reviewed change to this table. I6 (strict identity) and a second
+// installation need these direct callers resolved first.
+export const GRAFFITICODE_INSTALLATION_ID = "graffiticode";
+export const LEGACY_DIRECT_RENDERERS: Readonly<Record<string, string>> = Object.freeze({
+  // Catalogued (approved first).
+  "0152": "https://l0152.graffiticode.org",
+  "0153": "https://l0153.graffiticode.org",
+  "0154": "https://l0154.graffiticode.org",
+  "0159": "https://l0159.graffiticode.org",
+  "0166": "https://l0166.graffiticode.org",
+  "0169": "https://l0169.graffiticode.org",
+  "0170": "https://l0170.graffiticode.org",
+  "0171": "https://l0171.graffiticode.org",
+  "0172": "https://l0172.graffiticode.org",
+  "0173": "https://l0173.graffiticode.org",
+  // Uncatalogued, still reachable (approved with the review of 5267db12).
+  "0001": "https://l0001.graffiticode.org",
+  "0002": "https://l0002.graffiticode.org",
+  "0011": "https://l0011.graffiticode.org",
+  "0012": "https://l0012.graffiticode.org",
+  "0137": "https://l0137.graffiticode.org",
+  "0151": "https://l0151.graffiticode.org",
+  "0157": "https://l0157.graffiticode.org",
+  "0161": "https://l0161.graffiticode.org",
+  "0165": "https://l0165-656973052505.us-central1.run.app",
+  "0167": "https://l0167-656973052505.us-central1.run.app",
+  "0168": "https://l0168-656973052505.us-central1.run.app",
+});
 
-// The legacy renderer (its id) whose /form `form` is, on this installation's
-// language servers; null for every other URL.
-export function legacyDirectRenderer(form: URL, hosts: InstallationHosts = installationHosts()): string | null {
+const currentInstallationId = (): string => installedProfile()?.profile.installation.id ?? GRAFFITICODE_INSTALLATION_ID;
+
+// The legacy renderer (its id) whose /form `form` is, for the Graffiticode
+// installation; null for every other URL, and always for another installation.
+export function legacyDirectRenderer(form: URL, installationId: string = currentInstallationId()): string | null {
+  if (installationId !== GRAFFITICODE_INSTALLATION_ID) return null;
   if (form.pathname !== "/form") return null;
-  for (const id of LEGACY_DIRECT_RENDERERS) {
-    let origin: string;
-    try {
-      origin = new URL(languageServerOrigin(hosts, id)).origin;
-    } catch {
-      continue;
-    }
+  for (const [id, origin] of Object.entries(LEGACY_DIRECT_RENDERERS)) {
     if (form.origin === origin) return id;
   }
   return null;

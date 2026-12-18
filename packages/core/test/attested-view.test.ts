@@ -14,7 +14,7 @@ import { configFromEnv, setCoreConfig } from "../src/config.js";
 import { setIdentityTokenProvider } from "../src/identity-token.js";
 import { resetApiIdentityCache, CALLER_IDENTITY_HEADER } from "../src/lib/api-identity.js";
 import { attestedData, attestedFormRedirect, readBounded, rewriteDataUrl, legacyDirectRenderer, LEGACY_DIRECT_RENDERERS, ATTESTED_VIEW_DATA_PATH } from "../src/lib/attested-view.js";
-import { resolveHosts } from "../src/profile/hosts.js";
+import { setInstalledProfile } from "../src/profile/current.js";
 
 const CONSOLE = "https://console.example.test";
 const LANG_FORM = "https://l0176.example.test/form";
@@ -239,29 +239,77 @@ test("legacy direct path matches what the browser got before the relay (attestat
   assert.equal(on.headers.Location, followed.headers.get("location"));
 });
 
-test("every one of the ten legacy renderers is direct, and each by exact origin only", () => {
-  const hosts = resolveHosts(null, {});
-  assert.deepEqual([...LEGACY_DIRECT_RENDERERS], ["0152", "0153", "0154", "0159", "0166", "0169", "0170", "0171", "0172", "0173"]);
-  for (const id of LEGACY_DIRECT_RENDERERS) assert.equal(legacyDirectRenderer(new URL(`https://l${id}.graffiticode.org/form?id=x`), hosts), id);
+// The approved 21 (graffiticode#537, 2026-12-18): ten catalogued, eleven not.
+const APPROVED: Record<string, string> = {
+  "0152": "https://l0152.graffiticode.org", "0153": "https://l0153.graffiticode.org", "0154": "https://l0154.graffiticode.org",
+  "0159": "https://l0159.graffiticode.org", "0166": "https://l0166.graffiticode.org", "0169": "https://l0169.graffiticode.org",
+  "0170": "https://l0170.graffiticode.org", "0171": "https://l0171.graffiticode.org", "0172": "https://l0172.graffiticode.org",
+  "0173": "https://l0173.graffiticode.org",
+  "0001": "https://l0001.graffiticode.org", "0002": "https://l0002.graffiticode.org", "0011": "https://l0011.graffiticode.org",
+  "0012": "https://l0012.graffiticode.org", "0137": "https://l0137.graffiticode.org", "0151": "https://l0151.graffiticode.org",
+  "0157": "https://l0157.graffiticode.org", "0161": "https://l0161.graffiticode.org",
+  "0165": "https://l0165-656973052505.us-central1.run.app", "0167": "https://l0167-656973052505.us-central1.run.app",
+  "0168": "https://l0168-656973052505.us-central1.run.app",
+};
+
+// Runs `fn` as another installation (an installed profile with `id`).
+const asInstallation = async (id: string, fn: () => Promise<void> | void) => {
+  setInstalledProfile({ profile: { installation: { id } } as any, digest: "test" });
+  try { await fn(); } finally { setInstalledProfile(null); }
+};
+
+test("exactly the 21 approved renderers are direct, each by its exact origin", () => {
+  assert.deepEqual({ ...LEGACY_DIRECT_RENDERERS }, APPROVED);
+  for (const [id, origin] of Object.entries(APPROVED)) assert.equal(legacyDirectRenderer(new URL(`${origin}/form?id=x`)), id, origin);
   for (const url of [
     "https://l0176.graffiticode.org/form", // a modern View (and where L0158 items render)
     "https://l0158.graffiticode.org/form", // L0158's own obsolete View is not exempt
     "https://l0180.graffiticode.org/form",
-    "https://l0002.graffiticode.org/form", // uncatalogued: no catch-all
-    "https://l0165-656973052505.us-central1.run.app/form",
+    "https://l0156-656973052505.us-central1.run.app/form", // configured, no items, not approved
+    "https://l0165.graffiticode.org/form", // L0165's approved origin is its Cloud Run host only
+    "https://l0165-656973052505.us-east1.run.app/form", // another region
+    "https://l0165-000000000000.us-central1.run.app/form", // another project number
+    "https://evil-656973052505.us-central1.run.app/form", // no run.app wildcard
+    "https://rmxtag---l0166-sja7fatcta-uc.a.run.app/form", // a candidate tag
     "http://l0166.graffiticode.org/form", // scheme
     "https://l0166.graffiticode.org:8443/form", // port
     "https://l0166.graffiticode.org.example.test/form", // lookalike
     "https://xl0166.graffiticode.org/form",
     "https://l0166.graffiticode.org/data", // not a form
-    "https://rmxtag---l0166-sja7fatcta-uc.a.run.app/form", // a candidate tag
-  ]) assert.equal(legacyDirectRenderer(new URL(url), hosts), null, url);
+    "https://l0165-656973052505.us-central1.run.app/data",
+  ]) assert.equal(legacyDirectRenderer(new URL(url)), null, url);
 });
 
-test("the exception follows this installation's language servers", () => {
-  const hosts = { ...resolveHosts(null, {}), languageServer: "https://l{id}.alpha.example.test" };
-  assert.equal(legacyDirectRenderer(new URL("https://l0166.alpha.example.test/form"), hosts), "0166");
-  assert.equal(legacyDirectRenderer(new URL("https://l0166.graffiticode.org/form"), hosts), null);
+test("the policy is Graffiticode's: no profile, or a profile whose installation id is graffiticode", async () => {
+  assert.equal(legacyDirectRenderer(new URL("https://l0166.graffiticode.org/form")), "0166");
+  await asInstallation("graffiticode", () => {
+    assert.equal(legacyDirectRenderer(new URL("https://l0166.graffiticode.org/form")), "0166");
+    assert.equal(legacyDirectRenderer(new URL("https://l0168-656973052505.us-central1.run.app/form")), "0168");
+  });
+});
+
+test("another installation relays every View: with its own language origins, and with Graffiticode's", async () => {
+  await asInstallation("alpha", async () => {
+    // Its own language servers: nothing is exempt.
+    assert.equal(legacyDirectRenderer(new URL("https://l0166.alpha.example.test/form")), null);
+    // The very same origins Graffiticode exempts: still nothing.
+    for (const origin of Object.values(APPROVED)) assert.equal(legacyDirectRenderer(new URL(`${origin}/form`)), null, origin);
+    // End to end: the api names a legacy renderer, and the View is relayed.
+    formTarget = LEGACY_FORM;
+    redirectData = generationsData;
+    const form = await attestedFormRedirect({ query: { id: "task-1", lang: "0166", access_token: "user-token" }, consoleUrl: CONSOLE });
+    const data = dataUrlOf(form.headers.Location);
+    assert.equal(`${data.origin}${data.pathname}`, `${CONSOLE}${ATTESTED_VIEW_DATA_PATH}`);
+    assert.equal(data.searchParams.get("generations"), "@L0166=legacy-1");
+  });
+});
+
+test("a Cloud Run legacy renderer is direct end to end, generations kept", async () => {
+  formTarget = "https://l0165-656973052505.us-central1.run.app/form";
+  redirectData = generationsData;
+  const form = await attestedFormRedirect({ query: { id: "task-1", access_token: "user-token" }, consoleUrl: CONSOLE });
+  assert.equal(new URL(form.headers.Location).origin, "https://l0165-656973052505.us-central1.run.app");
+  assert.equal(new URL(form.headers.Location).searchParams.get("url"), generationsData(new URL(api).host));
 });
 
 test("the renderer is the one the api resolves; the client's lang selects nothing", async () => {
