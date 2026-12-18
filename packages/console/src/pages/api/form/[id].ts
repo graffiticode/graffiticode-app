@@ -15,6 +15,7 @@
 import { installationHosts } from "@graffiticode-app/core/profile/runtime";
 import { getBaseUrlForApi } from "@graffiticode-app/core/lib/api";
 import { attestedFormRedirect, attestedViewsEnabled } from "@graffiticode-app/core/lib/attested-view";
+import { relayOrigin } from "@graffiticode-app/core/lib/relay-origin";
 import { isNonEmptyString } from "../../../utils";
 
 export default async function handler(req, res) {
@@ -38,7 +39,7 @@ export default async function handler(req, res) {
       res.redirect(`${getBaseUrlForApi()}/form?${qs.toString()}`);
       return;
     }
-    const consoleUrl = installationHosts().console;
+    const consoleUrl = relayOrigin({ canonical: installationHosts().console, requestHost: req.headers.host });
     const answer = await attestedFormRedirect({
       query: {
         id,

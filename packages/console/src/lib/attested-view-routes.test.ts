@@ -325,3 +325,44 @@ for (const [label, path, limit] of [
     assert.deepEqual(seen, []);
   });
 }
+
+// I4 option C: on a staged candidate's own tag URL, the relay names that tag,
+// the origin the console page gives the View; nothing else in the request can.
+const getWithHost = (path: string, headers: Record<string, string>) => new Promise<{ status: number; location: string }>((resolve, reject) => {
+  const target = new URL(consoleUrl);
+  const req = httpRequest({ host: target.hostname, port: target.port, path, method: 'GET', headers }, res => {
+    res.resume();
+    resolve({ status: res.statusCode ?? 0, location: String(res.headers.location ?? '') });
+  });
+  req.on('error', reject);
+  req.end();
+});
+
+test('a candidate reached at its own tag relays through that tag; no other Host, X-Forwarded-Host or query does', async () => {
+  const saved = { K_SERVICE: process.env.K_SERVICE, K_REVISION: process.env.K_REVISION, GC_CANDIDATE_TAG_DOMAIN: process.env.GC_CANDIDATE_TAG_DOMAIN };
+  const tagHost = 'rmxzzzzz1-abc123---console-cfdwwd7ega-uc.a.run.app';
+  Object.assign(process.env, { K_SERVICE: 'console', K_REVISION: 'console-rmxzzzzz1-abc123', GC_CANDIDATE_TAG_DOMAIN: 'console-cfdwwd7ega-uc.a.run.app' });
+  try {
+    const relayOf = async (headers: Record<string, string>, origin: string) => {
+      const open = await getWithHost(`/api/view/form?${new URLSearchParams({ lang: '0176', id: 'task-2', access_token: 'user-token', origin })}`, headers);
+      assert.equal(open.status, 302);
+      const page = new URL(open.location);
+      const relay = new URL(page.searchParams.get('url') ?? '');
+      return { relay: `${relay.origin}${relay.pathname}`, origin: page.searchParams.get('origin') };
+    };
+    const tag = `https://${tagHost}`;
+    // At the tag: the View's parent (the page at the tag) and its relay agree.
+    assert.deepEqual(await relayOf({ Host: tagHost }, tag), { relay: `${tag}/api/view/data`, origin: tag });
+    assert.deepEqual(await relayOf({ Host: tagHost, 'X-Forwarded-Host': 'evil.example', Origin: 'https://evil.example' }, tag), { relay: `${tag}/api/view/data`, origin: tag });
+    // Anywhere else: the console's public origin, whatever else the request says.
+    const pub = new URL(consoleUrl).origin;
+    assert.equal((await relayOf({ Host: new URL(consoleUrl).host, 'X-Forwarded-Host': tagHost }, tag)).relay, `${pub}/api/view/data`);
+    assert.equal((await relayOf({ Host: 'rmxothert-000000---console-cfdwwd7ega-uc.a.run.app' }, tag)).relay, `${pub}/api/view/data`);
+    assert.equal((await relayOf({ Host: 'evil.example' }, `https://${tagHost}`)).relay, `${pub}/api/view/data`);
+  } finally {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});

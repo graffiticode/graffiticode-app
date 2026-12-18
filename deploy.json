@@ -70,7 +70,9 @@
         "ANTHROPIC_SERVICE_ACCOUNT_ID": "svac_01QLoHvFLSei6QT2DCGMkPKU",
         "ANTHROPIC_WORKSPACE_ID": "wrkspc_01XKyhFYQNasXfYUX334uiEw",
         "NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY": "pk_live_517OWgVLHeNFnN9XjCNYNOq0f7dMbJwvVrvWfSPMP39jWqwsUpDjMyYw5bqPzCmw5OGnYvWOvqHi3dA8dvc3nIXRt00MY9jqYV3",
-        "STRIPE_PM_RECONCILE": "apply"
+        "STRIPE_PM_RECONCILE": "apply",
+        "GC_CANDIDATE_TAG_DOMAIN": "console-cfdwwd7ega-uc.a.run.app",
+        "GC_API_ATTESTATION": "on"
       },
       "removeEnv": ["ANTHROPIC_API_KEY", "VALID_INVITE_CODES"],
       "removeSecrets": ["STRIPE_WEBHOOK_SECRET_PREVIOUS"],
@@ -272,7 +274,9 @@
         }
       ],
       "env": {
-        "GOOGLE_CLOUD_PROJECT": "graffiticode-app"
+        "GOOGLE_CLOUD_PROJECT": "graffiticode-app",
+        "GC_CANDIDATE_TAG_DOMAIN": "app-cfdwwd7ega-uc.a.run.app",
+        "GC_API_ATTESTATION": "on"
       },
       "secrets": {
         "INTERNAL_API_KEY": "INTERNAL_API_KEY:2",
