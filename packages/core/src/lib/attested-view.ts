@@ -47,6 +47,7 @@
 // request on with no identity, which is what the browser at the api would do.
 import { coreConfig } from "../config.js";
 import { withApiIdentity } from "./api-identity.js";
+import { installedProfile } from "../profile/current.js";
 
 export const ATTESTED_VIEW_FORM_PATH = "/api/view/form";
 export const ATTESTED_VIEW_DATA_PATH = "/api/view/data";
@@ -101,16 +102,88 @@ const refusal = (status: number, message: string): RelayAnswer => ({
 
 const apiOrigin = () => new URL(coreConfig().apiUrl).origin;
 
-// The frontend URL a view's data is loaded from, for the api's data URL `url`;
-// null unless `url` is the api's own /data.
-export function rewriteDataUrl(url: string, consoleUrl: string): string | null {
+// The api's own /data, parsed; null for any other URL.
+const apiDataUrl = (url: string): URL | null => {
   let parsed: URL;
   try {
     parsed = new URL(url);
   } catch {
     return null;
   }
-  if (parsed.origin !== apiOrigin() || parsed.pathname !== "/data") return null;
+  return parsed.origin === apiOrigin() && parsed.pathname === "/data" ? parsed : null;
+};
+
+// I4 compatibility (owner decisions 2026-12-18; graffiticode#537): the legacy
+// renderers whose Views predate the relay, catalogued or not (catalog
+// membership is not a reachability boundary). Their Views, served from outside
+// this monorepo and not l0000-view, load and recompile from the browser at the
+// api, and none is known to follow a rewritten `url`, so the relay could cost
+// them their data, generations or recompiles. While identity leniency is on
+// (I4), their previews keep the direct path they had before the relay: the form
+// is still fetched here, attested, but the api's redirect is passed on
+// unrewritten, so the View gets the api's own /data, with every generation and
+// generations value the api put on it.
+//
+// A Graffiticode policy, not a general one: it applies only to the Graffiticode
+// installation (no installation profile, which is its built-in behavior, or a
+// profile whose installation id is "graffiticode"). Every other installation
+// relays every View unless its own exception is separately reviewed.
+//
+// Matched by exact origin, as the server resolves the renderer: the origin the
+// api's own /form redirect names (after its overrides and generation switches,
+// so an L0158 item renders in L0176's View, which follows the relay). The `lang`
+// a client sends selects nothing; no other language, host, candidate tag or
+// lookalike is exempt, and there is no wildcard. L0165, L0167 and L0168 are
+// served from the Cloud Run hosts graffiticode packages/api/config/config.json
+// names for them (reviewed 2026-12-18); recheck them before a flip. Retiring an
+// entry (a View that follows the relay, or the language's retirement) is a
+// reviewed change to this table. I6 (strict identity) and a second
+// installation need these direct callers resolved first.
+export const GRAFFITICODE_INSTALLATION_ID = "graffiticode";
+export const LEGACY_DIRECT_RENDERERS: Readonly<Record<string, string>> = Object.freeze({
+  // Catalogued (approved first).
+  "0152": "https://l0152.graffiticode.org",
+  "0153": "https://l0153.graffiticode.org",
+  "0154": "https://l0154.graffiticode.org",
+  "0159": "https://l0159.graffiticode.org",
+  "0166": "https://l0166.graffiticode.org",
+  "0169": "https://l0169.graffiticode.org",
+  "0170": "https://l0170.graffiticode.org",
+  "0171": "https://l0171.graffiticode.org",
+  "0172": "https://l0172.graffiticode.org",
+  "0173": "https://l0173.graffiticode.org",
+  // Uncatalogued, still reachable (approved with the review of 5267db12).
+  "0001": "https://l0001.graffiticode.org",
+  "0002": "https://l0002.graffiticode.org",
+  "0011": "https://l0011.graffiticode.org",
+  "0012": "https://l0012.graffiticode.org",
+  "0137": "https://l0137.graffiticode.org",
+  "0151": "https://l0151.graffiticode.org",
+  "0157": "https://l0157.graffiticode.org",
+  "0161": "https://l0161.graffiticode.org",
+  "0165": "https://l0165-656973052505.us-central1.run.app",
+  "0167": "https://l0167-656973052505.us-central1.run.app",
+  "0168": "https://l0168-656973052505.us-central1.run.app",
+});
+
+const currentInstallationId = (): string => installedProfile()?.profile.installation.id ?? GRAFFITICODE_INSTALLATION_ID;
+
+// The legacy renderer (its id) whose /form `form` is, for the Graffiticode
+// installation; null for every other URL, and always for another installation.
+export function legacyDirectRenderer(form: URL, installationId: string = currentInstallationId()): string | null {
+  if (installationId !== GRAFFITICODE_INSTALLATION_ID) return null;
+  if (form.pathname !== "/form") return null;
+  for (const [id, origin] of Object.entries(LEGACY_DIRECT_RENDERERS)) {
+    if (form.origin === origin) return id;
+  }
+  return null;
+}
+
+// The frontend URL a view's data is loaded from, for the api's data URL `url`;
+// null unless `url` is the api's own /data.
+export function rewriteDataUrl(url: string, consoleUrl: string): string | null {
+  const parsed = apiDataUrl(url);
+  if (!parsed) return null;
   // The View sends the user's token as Authorization (l0000-view lib/api.ts);
   // it is never copied into the relay's URL.
   const params = new URLSearchParams();
@@ -149,6 +222,15 @@ export async function attestedFormRedirect({ query, consoleUrl, authorization }:
     target = new URL(location ?? "");
   } catch {
     return refusal(502, "the api named no form");
+  }
+  const legacy = legacyDirectRenderer(target);
+  if (legacy) {
+    // A legacy renderer: the api's redirect as it gave it (above), still only
+    // when its data URL is the api's own /data.
+    if (!apiDataUrl(target.searchParams.get("url") ?? "")) return refusal(502, "the api's form named an unexpected data URL");
+    // Counted, so the direct path's use is visible until it is retired.
+    console.log(JSON.stringify({ event: "attested-view", route: "form", outcome: "legacy-direct", renderer: `L${legacy}` }));
+    return { status: 302, headers: { Location: target.toString(), "Cache-Control": "no-store" }, body: "" };
   }
   const data = rewriteDataUrl(target.searchParams.get("url") ?? "", consoleUrl);
   if (!data) return refusal(502, "the api's form named an unexpected data URL");
