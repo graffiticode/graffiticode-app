@@ -48,11 +48,10 @@ export async function postTask({
 
 // GET /data?id= — returns the compiled data model for a task (the input the
 // form view renders from). Useful for debugging what /form receives.
+// The token travels in a header, never the URL.
 export async function getData({ accessToken, id }: { accessToken?: string; id: string }) {
-  const get = bent(apiUrl(), "GET", "json", 200, await withApiIdentity(undefined, { path: "/data" }));
-  const qs = new URLSearchParams({ id });
-  if (accessToken) qs.set("access_token", accessToken);
-  const resp = await get(`/data?${qs.toString()}`);
+  const get = bent(apiUrl(), "GET", "json", 200, await withApiIdentity(accessToken ? { authorization: accessToken } : undefined, { path: "/data" }));
+  const resp = await get(`/data?${new URLSearchParams({ id }).toString()}`);
   return resp?.data ?? resp;
 }
 

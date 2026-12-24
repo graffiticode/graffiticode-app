@@ -194,13 +194,14 @@ const networkCodeOf = (x: unknown): string => {
 // was lost, never taken as an empty one (review of #151).
 export async function getDataForVerification({ authToken, id, connectionId = null }: { authToken: string; id: string; connectionId?: string | null }): Promise<{ status: number; body: any; bodyLost?: true }> {
   // Logs carry fixed markers, the status and a network error code only: an
-  // exception's message can quote the response (a JSON parse error does) or
-  // the request URL, which holds the access token (review of #151).
+  // exception's message can quote the response (a JSON parse error does).
+  // The token travels in a header, never the URL, so it stays out of request
+  // logs.
   let res: Response;
   try {
     const connection = connectionId ? `&connection=${encodeURIComponent(connectionId)}` : "";
-    res = await fetch(`${getBaseUrlForApi()}/data?id=${encodeURIComponent(id)}&access_token=${encodeURIComponent(authToken)}${connection}`, {
-      headers: await withApiIdentity(undefined, { path: "/data" }),
+    res = await fetch(`${getBaseUrlForApi()}/data?id=${encodeURIComponent(id)}${connection}`, {
+      headers: await withApiIdentity({ authorization: authToken }, { path: "/data" }),
     });
   } catch (x) {
     console.log("getDataForVerification()", "no answer", networkCodeOf(x));
@@ -383,12 +384,13 @@ export async function getApiModel({ authToken, id, stage = 0 }: { authToken: str
 
 // With a connection, this is a view of the caller's stored result for the
 // item through that connection: the gateway never runs the program for it.
+// The token travels in a header, never the URL.
 export async function getData({ authToken, id, connectionId = null }: { authToken: string; id: string; connectionId?: string | null }) {
   try {
     const baseUrl = getBaseUrlForApi();
-    const get = bent(baseUrl, "GET", "json", 200, await withApiIdentity(undefined, { path: "/data" }));
+    const get = bent(baseUrl, "GET", "json", 200, await withApiIdentity({ authorization: authToken }, { path: "/data" }));
     const connection = connectionId ? `&connection=${encodeURIComponent(connectionId)}` : "";
-    const resp = await get(`/data?id=${id}&access_token=${authToken}${connection}`);
+    const resp = await get(`/data?id=${encodeURIComponent(id)}${connection}`);
     return resp.data;
   } catch (x) {
     console.log("getData()", "ERROR", x);
