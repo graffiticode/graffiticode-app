@@ -1,6 +1,6 @@
 import axios from "axios";
 import { CLAUDE_MODELS } from "./code-generation-service.js";
-import { listLanguages, findLanguageById, brandedLanguageIds, positiveSentences, unavailableBrandsNamed } from "./languages.js";
+import { listLanguages, findLanguageById, brandedLanguageIds, positiveSentences, unavailableBrandsNamed, languageToJudge, enrichLanguage } from "./languages.js";
 import { recordTokenUsage } from "./token-usage-service.js";
 import {
   type RequestBudget,
@@ -364,7 +364,9 @@ The request names ${branded.length === 1 ? "a product that" : "a platform whose 
       return verdict(FAIL_OPEN);
     }
     const all = await listLanguages({ enrich: true });
-    const current = all.find((l) => l.id === evalLang);
+    // A hidden language is not listed, but a request that names it is judged on its own scope.
+    const judged = languageToJudge(evalLang, all);
+    const current = judged && !all.includes(judged) ? await enrichLanguage(judged) : judged;
     const { candidates, catalog } = await buildLanguageCatalog({
       excludeLang: evalLang,
       onlyLangs: branded.length ? branded : undefined,

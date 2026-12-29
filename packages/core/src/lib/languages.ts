@@ -319,6 +319,12 @@ const PLATFORM_LANGUAGES: Language[] = ([
   // boards (L0187 phase 7) and FIGJAM_V1 was frozen. The only FigJam language offered since L0186
   // was deprecated (2026-12-12).
   { id: "0187", name: "L0187", description: "FigJam boards (sticky notes, shapes, connectors), laid out automatically", routingHint: "FigJam whiteboards described by what they contain: the compiler places everything, so a request that gives x/y positions is laid out by arrangement instead. Content: sticky notes, text-bearing shapes (square, rounded rectangle, ellipse, diamond, parallelogram, predefined process, document, database), text, titled sections and invisible groups, arranged as rows, columns, grids or flows, and labelled connectors (dashed, thick, arrowheads, return paths, self-loops), on one or more pages. The compiler lays out, routes and checks the board. Retros, kanban boards, workshop pages, comparisons, process and decision flows, small system diagrams. Concept maps that learners complete are L0183; charts are L0184.", keywords: ["figjam", "whiteboard", "sticky notes", "flowchart", "retro", "kanban", "diagram", "auto layout"], brands: ["figjam"], domains: [], status: "Beta" },
+  // L0189 software views (2026-12-29, R0): a coding agent's snapshot of a codebase's modules,
+  // functions (path:line) and calls, laid out by the compiler and drawn into Figma Design by the
+  // Graffiticode plugin. Rust-only and compile-only. Hidden while R0 proves the loop: reachable
+  // only by an explicit L0189 request (languageToJudge keeps its own scope), never listed or
+  // routed to. The Graffiticode profile hides it too (catalog.hidden, discovery.exclude).
+  { id: "0189", name: "L0189", description: "Software views: a codebase's modules, functions and calls, drawn in Figma Design", routingHint: "Views of a real codebase supplied by a coding agent that has read it: modules, functions with repository path and line, and calls between them, from one snapshot (repository, revision, read time). The compiler checks the references, resolves which modules are open and lays the view out; the Graffiticode Figma plugin draws it in Figma Design. Not for diagrams of imagined or planned systems (FigJam boards are L0187) or for charts (L0184).", keywords: ["software architecture", "call graph", "codebase", "modules", "figma"], brands: [], domains: [], status: "Beta", hidden: true },
 ] as Language[]);
 
 // A sponsored language shows "Sponsored" as its status, unless it's deprecated:
@@ -416,6 +422,39 @@ export function selectLanguages(domain?: string, installed: For = installedProfi
   return offered.filter(lang => lang.domains.includes(d));
 }
 
+/** A catalog entry with its language server's scope.json and language-info description. */
+export async function enrichLanguage(lang: Language): Promise<Language> {
+  const [scope, doc] = await Promise.all([
+    getLanguageScope(lang.id),
+    getLanguageServerDoc(lang.id),
+  ]);
+  const enriched: Language = { ...lang };
+  if (scope) {
+    enriched.summary = scope.summary;
+    enriched.inScope = scope.in_scope;
+    enriched.outOfScope = scope.out_of_scope;
+  }
+  if (doc.envelope?.description) {
+    enriched.longDescription = doc.envelope.description;
+  }
+  return enriched;
+}
+
+/**
+ * The entry the scope gate judges an explicit request against: the listed one, or,
+ * for a hidden language this installation offers, its own entry. Hidden languages
+ * are left out of listLanguages(), so a request that named one was judged against
+ * the bare text "L<id>" and could be rerouted to a listed language (L0189, hidden
+ * while unlisted, lost to L0187 that way). Deprecated and internal languages are
+ * not brought back: a request for one is still judged without its scope.
+ */
+export function languageToJudge(id: string, listed: Language[], installed: For = installedProfile()): Language | undefined {
+  const found = listed.find(l => l.id === id);
+  if (found) return found;
+  const own = selectLanguages(undefined, installed).find(l => l.id === id);
+  return own && own.hidden && !own.internal && own.status !== "Deprecated" ? own : undefined;
+}
+
 /**
  * The catalog listing.
  *
@@ -463,24 +502,7 @@ export async function listLanguages({ search, domain, enrich = false, installed 
   //   - scope.json → summary / inScope / outOfScope (routing-only descriptor)
   //   - language-info.json → longDescription
   // Both fetchers cache with a TTL; repeated calls are in-memory.
-  if (enrich) results = await Promise.all(
-    results.map(async (lang) => {
-      const [scope, doc] = await Promise.all([
-        getLanguageScope(lang.id),
-        getLanguageServerDoc(lang.id),
-      ]);
-      const enriched: Language = { ...lang };
-      if (scope) {
-        enriched.summary = scope.summary;
-        enriched.inScope = scope.in_scope;
-        enriched.outOfScope = scope.out_of_scope;
-      }
-      if (doc.envelope?.description) {
-        enriched.longDescription = doc.envelope.description;
-      }
-      return enriched;
-    })
-  );
+  if (enrich) results = await Promise.all(results.map(enrichLanguage));
 
   // A search naming a vendor this installation doesn't offer finds nothing,
   // rather than the generic language nearest its item types.
