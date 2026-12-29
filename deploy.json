@@ -161,7 +161,7 @@
         "GOOGLE_CLOUD_PROJECT": "graffiticode-app",
         "GRAFFITICODE_BACKEND": "core",
         "GENERATION_PROTOCOL": "v2",
-        "GENERATION_JOB_URL": "https://console-cfdwwd7ega-uc.a.run.app/api/generate-job",
+        "GENERATION_JOB_URL": "https://rmy9ajoz4-980652---console-cfdwwd7ega-uc.a.run.app/api/generate-job",
         "GENERATION_QUEUE_PROJECT": "graffiticode-app",
         "GENERATION_QUEUE_LOCATION": "us-central1",
         "GENERATION_QUEUE_NAME": "generation-jobs",
