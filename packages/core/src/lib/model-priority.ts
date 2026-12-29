@@ -456,6 +456,11 @@ export const MODEL_PRIORITY: Record<string, PriorityConfig> = {
   // first-pass, p50 4.8s. Owner rule: one turn to a correct result beats two, then speed.
   "0187": ["openai+quality", "anthropic+quality"],
 
+  // 0189 (R0, 2026-12-29, NOT EVALUATED): quality models, as for 0187, because the program must
+  // copy every id, path, line, revision and time from the agent's description verbatim and keep
+  // ids across updates (the plan's generation identity gate measures it on production, hidden).
+  "0189": ["anthropic+quality", "openai+quality"],
+
   // NOT ENTERED from this sweep: 0013 — every variant "stubbed" every run, writing
   // `snap item "<id>" {}..`; whether the empty options are the right answer or every model drops
   // them is unresolved, and it does not separate the variants. 0014 left on the default by
