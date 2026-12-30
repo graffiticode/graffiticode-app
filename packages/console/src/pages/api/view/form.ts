@@ -4,8 +4,13 @@
 import { installationHosts } from "@graffiticode-app/core/profile/runtime";
 import { attestedFormRedirect } from "@graffiticode-app/core/lib/attested-view";
 import { relayOrigin } from "@graffiticode-app/core/lib/relay-origin";
+import { newCorrelationKey, RELAY_ID_HEADER } from "@graffiticode-app/core/lib/relay-correlation";
 
 export default async function handler(req, res) {
+  // B1 correlation (core lib/relay-correlation.ts): a fresh relay key on every
+  // answer, refusals included; evidence only. None if one can't be made.
+  const relay = newCorrelationKey();
+  if (relay) res.setHeader(RELAY_ID_HEADER, relay);
   if (req.method !== "GET") {
     res.setHeader("Allow", "GET");
     res.status(405).end();
@@ -18,6 +23,7 @@ export default async function handler(req, res) {
       // request reached it there (core lib/relay-origin.ts).
       consoleUrl: relayOrigin({ canonical: installationHosts().console, requestHost: req.headers.host }),
       authorization: typeof req.headers.authorization === "string" ? req.headers.authorization : undefined,
+      correlation: { relay },
     });
     for (const [name, value] of Object.entries(answer.headers)) res.setHeader(name, value);
     res.status(answer.status).send(answer.body);
