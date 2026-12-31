@@ -29,12 +29,13 @@ export class NotFoundError extends Error {
 // Free-plan (anonymous) principals may not use full-account features. Each
 // operation that needs a full account calls this first, so a transport can't
 // reach the operation without the check.
-export function requireFullAccount(auth: { freePlan?: boolean } | null | undefined, feature: "connections" | "sharing" | "history") {
+export function requireFullAccount(auth: { freePlan?: boolean } | null | undefined, feature: "connections" | "sharing" | "history" | "frames") {
   if (!auth?.freePlan) return;
   const message = {
     connections: "Connections require a full account.",
     sharing: "Sharing requires a full account.",
     history: "Version history requires a full account.",
+    frames: "Figma frames require a full account.",
   }[feature];
   throw new ForbiddenError(message);
 }

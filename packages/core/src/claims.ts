@@ -12,6 +12,7 @@ import {
   RESPONDENT_SESSION_FIELD, isRespondentBound, refusal, respondentSessionsEnabled, surveySessions, taskHead, withoutRespondentSession,
 } from "./respondent-session.js";
 import type { AuthArg } from "./types.js";
+import { withoutAcceptance } from "./software-frames.js";
 
 /**
  * Look up a sibling item and adopt its workspace.
@@ -326,7 +327,8 @@ export async function claimFreePlanSession({
 
     // Never the source's respondent session: continuing one is a rebinding, not a copy.
     const claimedItem: Record<string, any> = {
-      ...withoutRespondentSession(data),
+      // Nor the source's acceptance log (software-frames.ts).
+      ...withoutAcceptance(withoutRespondentSession(data)),
       id: newId,
       taskId: null, // triggers lazy repost in getItem/getItems under the new uid
       claimedFrom: sessionUuid,
