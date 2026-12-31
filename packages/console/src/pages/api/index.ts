@@ -72,6 +72,21 @@ import { admitRequest, authenticate, resolveAuth } from "@graffiticode-app/core/
 import { startGeneration } from "@graffiticode-app/core/generation";
 import { assertCanAuthor } from "@graffiticode-app/core/access";
 import { acknowledgeItemViewed, getUnmarkedLangs, markItemViewed } from "@graffiticode-app/core/items";
+import { acknowledgeFrame, setSoftwareFrame, softwareFrame, softwareFrames } from "@graffiticode-app/core/software-frames";
+
+// A JSON-valued GraphQL argument (the schema has no JSON scalar).
+function parseJsonArg(value: unknown, name: string) {
+  if (value === undefined || value === null) return undefined;
+  try {
+    return JSON.parse(String(value));
+  } catch {
+    throw new InvalidInputError(`${name} must be JSON.`, `invalid-${name}`);
+  }
+}
+const frameRecordOut = (f: any) => ({
+  frameId: f.frameId, viewId: f.viewId, displayVersion: f.displayVersion, state: f.state,
+  displayedTaskId: f.displayedTaskId ?? null, record: JSON.stringify(f),
+});
 import { GREEN_MARK, UNMARKED_MARK, legacyMark, legacyUnviewed, parseWriteOrigin } from "@graffiticode-app/core/marks";
 
 // Marked/unmarked (core/src/marks.ts). New clients send `X-GC-Marks: 1`. A request
@@ -516,6 +531,35 @@ ${MODEL_INSPECTION_TYPE_DEFS}
     languages(search: String, domain: String): [Language!]!
     language(id: String!): LanguageInfo
     itemData(id: String!): String!
+    # L0189 frames (software-frames.ts). Repairs the item's acceptance and binds the
+    # frame if it's new, then the display for exactly the view, task and display
+    # version it returns. \`data\` is JSON.
+    softwareFrame(itemId: String!, frameId: String!): SoftwareFrame!
+    softwareFrames(itemId: String!): [SoftwareFrameRecord!]!
+  }
+
+  type SoftwareFrame {
+    viewId: String!
+    taskId: String
+    displayVersion: Int!
+    state: String!
+    data: String
+    error: String
+  }
+
+  type FrameAck {
+    state: String!
+    pinsApplied: Boolean!
+  }
+
+  # \`record\` is the frame record as JSON (view, overrides, pins, baseline, ack, location).
+  type SoftwareFrameRecord {
+    frameId: String!
+    viewId: String!
+    displayVersion: Int!
+    state: String!
+    displayedTaskId: String
+    record: String!
   }
 
   type ShareItemResult {
@@ -557,6 +601,9 @@ ${MODEL_INSPECTION_TYPE_DEFS}
   }
 
   type Mutation {
+    # \`pins\` and \`settings\` are JSON (software-frames.ts).
+    acknowledgeFrame(itemId: String!, frameId: String!, viewId: String!, taskId: String!, displayVersion: Int!, error: String, fileKey: String, nodeId: String, pins: String): FrameAck!
+    setSoftwareFrame(itemId: String!, frameId: String!, settings: String!): SoftwareFrameRecord!
     logCompile(units: Int, id: String!, status: String!, timestamp: String!, data: String!): String!
     postTask(lang: String!, code: String!, ephemeral: Boolean, item: String): String!
     generateCode(prompt: String!, language: String!, options: CodeGenerationOptions, currentSrc: String, currentData: String, currentDataOrigin: String, conversationSummary: ConversationSummaryInput, itemId: String): GeneratedCode!
@@ -850,8 +897,25 @@ const resolvers = {
       const data = await getData({ authToken: auth.token, id: item.taskId });
       return JSON.stringify(data);
     },
+    softwareFrame: async (_, { itemId, frameId }, ctx) => {
+      const auth = await resolveAuth(ctx);
+      const f = await softwareFrame(auth, itemId, frameId);
+      return { ...f, data: f.data === null ? null : JSON.stringify(f.data) };
+    },
+    softwareFrames: async (_, { itemId }, ctx) => {
+      const auth = await resolveAuth(ctx);
+      return (await softwareFrames(auth, itemId)).map(frameRecordOut);
+    },
   },
   Mutation: {
+    acknowledgeFrame: async (_, args, ctx) => {
+      const auth = await resolveAuth(ctx);
+      return acknowledgeFrame(auth, { ...args, pins: parseJsonArg(args.pins, "pins") });
+    },
+    setSoftwareFrame: async (_, { itemId, frameId, settings }, ctx) => {
+      const auth = await resolveAuth(ctx);
+      return frameRecordOut(await setSoftwareFrame(auth, itemId, frameId, parseJsonArg(settings, "settings")));
+    },
     generateCode: async (_, args, ctx) => {
       const auth = await resolveAuth(ctx);
       const { prompt, language, options, currentSrc, currentData, currentDataOrigin, conversationSummary, itemId } = args;

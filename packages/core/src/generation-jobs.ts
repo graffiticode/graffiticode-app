@@ -42,6 +42,7 @@ import { bindClaim, readClaim, type IdempotencyClaim } from "./idempotency.js";
 import { NEVER, processEffectsFor, recordEffect, connectionIntent, connectionWriteGrant, recordConnectionWrite, type ConnectionIntent } from "./effects.js";
 import { RespondentSessionRefused, commitGuard, gatherEvidence, governs, planSession, type TaskHead } from "./respondent-session.js";
 import { nextContentRevision } from "./content-revision.js";
+import { acceptanceWrites } from "./software-frames.js";
 import { isExternalOrigin, readMarksFence, externalUnmarkWrites, type WriteOrigin } from "./marks.js";
 import { recoveryOf, type Recovery } from "./lib/public-error.js";
 
@@ -626,6 +627,9 @@ export async function completeJob(generationId: string, owner: string, auth: Pri
         payload: { workspaceKey: env.workspaceKey, outcome: "ok" }, now,
       });
     }
+    // A verified revision of an item that keeps an acceptance log is accepted in
+    // the same transaction (software-frames.ts).
+    if (taskIdChanged) Object.assign(updates, acceptanceWrites({ ...item, lang }, result.taskId, (item.contentRevision ?? 0) + 1, now));
     tx.update(itemRef, updates);
     tx.update(jobRef(generationId), {
       "dispatch.state": "completed",
