@@ -55,6 +55,13 @@ export function appendAcceptance(item: any, taskId: string, contentRevision: num
   return { seq, recent: [...a.recent, { seq, taskId, contentRevision, at }].slice(-RECENT_MAX) };
 }
 
+// A copied item (share, claim) starts with an empty log: the source's entries
+// were accepted under another item and owner.
+export function withoutAcceptance<T extends Record<string, any>>(fields: T): Omit<T, "acceptance"> {
+  const { acceptance: _sourceLog, ...rest } = fields;
+  return rest;
+}
+
 // Whether the item's current task ID is its newest accepted revision.
 export function currentIsAccepted(item: any): boolean {
   const last = newest(acceptanceOf(item));
@@ -110,13 +117,16 @@ export async function acceptCurrent(auth: AuthArg, itemId: string, expectedTaskI
     if (!item || !keepsAcceptance(item.lang) || typeof item.taskId !== "string" || !item.taskId) return null;
     if (expectedTaskId && item.taskId !== expectedTaskId) return null;
     if (currentIsAccepted(item)) return { accepted: true };
+    // The revision verified is this task ID at this contentRevision: a later write
+    // of the same task ID (B, C, B) is another revision, with its own verification.
     const taskId = item.taskId;
+    const contentRevision = item.contentRevision ?? 0;
     const verdict = await verifyTask(auth, taskId);
     if (!verdict.accepted) return verdict;
     await db().runTransaction(async (tx) => {
       const fresh = (await tx.get(ref)).data();
-      if (!fresh || fresh.taskId !== taskId) return;
-      const next = appendAcceptance(fresh, taskId, fresh.contentRevision ?? 0, Date.now());
+      if (!fresh || fresh.taskId !== taskId || (fresh.contentRevision ?? 0) !== contentRevision) return;
+      const next = appendAcceptance(fresh, taskId, contentRevision, Date.now());
       if (next) tx.update(ref, { acceptance: next });
     });
     return verdict;
@@ -157,8 +167,10 @@ export function validPins(pins: unknown): Pins {
   if (typeof pins !== "object" || Array.isArray(pins)) throw new InvalidInputError("pins must be an object of module id to [x, y].", "invalid-pins");
   const out: Pins = {};
   for (const [id, p] of Object.entries(pins as Record<string, unknown>)) {
-    if (!MODULE_ID.test(id) || !Array.isArray(p) || p.length !== 2 || !p.every(n => Number.isInteger(n))) {
-      throw new InvalidInputError(`pin ${JSON.stringify(id).slice(0, 80)} must be [x, y] integers.`, "invalid-pins");
+    // Figma positions can be fractional; the language normalizes finite numbers
+    // (language design §10), so any finite coordinate is passed through.
+    if (!MODULE_ID.test(id) || !Array.isArray(p) || p.length !== 2 || !p.every(n => typeof n === "number" && Number.isFinite(n))) {
+      throw new InvalidInputError(`pin ${JSON.stringify(id).slice(0, 80)} must be [x, y] finite numbers.`, "invalid-pins");
     }
     out[id] = [p[0] as number, p[1] as number];
   }
@@ -274,7 +286,8 @@ export async function softwareFrame(auth: AuthArg, itemId: string, frameId: stri
     // The baseline's source graph before view filtering: every node and the
     // program's edges, from its no-input compile (cached by the api).
     const got = await apiJson(auth, `/data?id=${encodeURIComponent(b.taskId)}`, { method: "GET" });
-    const m = got.status === 200 ? got.body?.data : null;
+    // GET /data answers { status, data: { data: <model>, errors } }.
+    const m = got.status === 200 ? got.body?.data?.data : null;
     if (!m || !Array.isArray(m.nodes) || !Array.isArray(m.edges)) return { ...out, data: null, error: "baseline-unavailable" };
     baseline = { taskId: b.taskId, snapshot: m.snapshot, nodes: m.nodes, edges: m.edges };
   }
