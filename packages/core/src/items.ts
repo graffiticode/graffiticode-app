@@ -34,7 +34,7 @@ import {
   taskHead, withoutRespondentSession, type TaskHead,
 } from "./respondent-session.js";
 import { nextContentRevision } from "./content-revision.js";
-import { acceptCurrent, acceptanceOf, acceptanceWrites, keepsAcceptance } from "./software-frames.js";
+import { acceptCurrent, acceptanceOf, acceptanceWrites, keepsAcceptance, withoutAcceptance } from "./software-frames.js";
 import {
   UNVIEWED_FIELD, UNMARKED_MARK, MARK_IDS, isExternalOrigin, isRenderableCopy, isUnmarked, unmarkSeqOf, readMarksFence,
   externalUnmarkWrites, newUnmarkedFields, markedCopyMark, manualMarkWrites,
@@ -1558,7 +1558,7 @@ export async function shareItem({ auth, itemId, targetUserId }) {
     // source's save receipt, which belongs to the sender's console.
     const {
       lastClientSave: _senderReceipt, unmarkSeq: _seq, unmarkSource: _source, [UNVIEWED_FIELD]: _flag, ...sourceFields
-    } = withoutRespondentSession(itemData);
+    } = withoutAcceptance(withoutRespondentSession(itemData));
     const sharedItem: Record<string, any> = {
       ...sourceFields,
       mark: markedCopyMark(itemData.mark),
