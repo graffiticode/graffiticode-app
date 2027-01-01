@@ -71,7 +71,8 @@
         "ANTHROPIC_WORKSPACE_ID": "wrkspc_01XKyhFYQNasXfYUX334uiEw",
         "NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY": "pk_live_517OWgVLHeNFnN9XjCNYNOq0f7dMbJwvVrvWfSPMP39jWqwsUpDjMyYw5bqPzCmw5OGnYvWOvqHi3dA8dvc3nIXRt00MY9jqYV3",
         "STRIPE_PM_RECONCILE": "apply",
-        "GC_CANDIDATE_TAG_DOMAIN": "console-cfdwwd7ega-uc.a.run.app"
+        "GC_CANDIDATE_TAG_DOMAIN": "console-cfdwwd7ega-uc.a.run.app",
+        "GC_API_ATTESTATION": "off"
       },
       "removeEnv": ["ANTHROPIC_API_KEY", "VALID_INVITE_CODES"],
       "removeSecrets": ["STRIPE_WEBHOOK_SECRET_PREVIOUS"],
@@ -189,8 +190,11 @@
       "removeSecrets": [
         "ACT_AS_GRANT_SECRET"
       ],
+      "removeEnv": ["GC_API_ATTESTATION", "GC_CANDIDATE_TAG_DOMAIN"],
       "forbiddenEnv": [
-        "ACT_AS_GRANT_SECRET"
+        "ACT_AS_GRANT_SECRET",
+        "GC_API_ATTESTATION",
+        "GC_CANDIDATE_TAG_DOMAIN"
       ],
       "profile": {
         "repo": "git@github.com:graffiticode/installation-graffiticode.git",
@@ -274,7 +278,8 @@
       ],
       "env": {
         "GOOGLE_CLOUD_PROJECT": "graffiticode-app",
-        "GC_CANDIDATE_TAG_DOMAIN": "app-cfdwwd7ega-uc.a.run.app"
+        "GC_CANDIDATE_TAG_DOMAIN": "app-cfdwwd7ega-uc.a.run.app",
+        "GC_API_ATTESTATION": "off"
       },
       "secrets": {
         "INTERNAL_API_KEY": "INTERNAL_API_KEY:2",
@@ -361,8 +366,11 @@
       "removeSecrets": [
         "ACT_AS_GRANT_SECRET"
       ],
+      "removeEnv": ["GC_API_ATTESTATION", "GC_CANDIDATE_TAG_DOMAIN"],
       "forbiddenEnv": [
-        "ACT_AS_GRANT_SECRET"
+        "ACT_AS_GRANT_SECRET",
+        "GC_API_ATTESTATION",
+        "GC_CANDIDATE_TAG_DOMAIN"
       ],
       "profile": {
         "repo": "git@github.com:graffiticode/installation-graffiticode.git",
