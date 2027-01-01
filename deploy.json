@@ -96,8 +96,8 @@
       },
       "profile": {
         "repo": "git@github.com:graffiticode/installation-graffiticode.git",
-        "ref": "352309a4b4efb0da5180caeb054848a03dda7a28",
-        "digest": "11988558ccb622f587ae59012a5fa36ea84a82485c83cc687ee6bdb2b47d96db"
+        "ref": "407d26fe089067413d5f93696ce296aa4f926b36",
+        "digest": "8f41f72ebce0576e64ea01e4c3bea318b054c0416a1038b7e13db11fcc4c8dca"
       },
       "profileHealth": "/api/health",
       "smoke": [
@@ -194,8 +194,8 @@
       ],
       "profile": {
         "repo": "git@github.com:graffiticode/installation-graffiticode.git",
-        "ref": "2156583b7237ed9c85fb0fe006938c579c38a2dd",
-        "digest": "44057a928cd1ce0d08ccb113677766f38678f9b594a81908d9ca0da80386d85d"
+        "ref": "a19f2104315e62954bc4f97b3dd9f01c316c2d70",
+        "digest": "1998d730ed76093e3e040889349c51a556cefed772e9b14092b6dab1c98c0b28"
       },
       "profileHealth": "/health",
       "smoke": [
@@ -282,8 +282,8 @@
       },
       "profile": {
         "repo": "git@github.com:graffiticode/installation-graffiticode.git",
-        "ref": "352309a4b4efb0da5180caeb054848a03dda7a28",
-        "digest": "11988558ccb622f587ae59012a5fa36ea84a82485c83cc687ee6bdb2b47d96db"
+        "ref": "407d26fe089067413d5f93696ce296aa4f926b36",
+        "digest": "8f41f72ebce0576e64ea01e4c3bea318b054c0416a1038b7e13db11fcc4c8dca"
       },
       "profileHealth": "/api/health",
       "smoke": [
@@ -366,8 +366,8 @@
       ],
       "profile": {
         "repo": "git@github.com:graffiticode/installation-graffiticode.git",
-        "ref": "352309a4b4efb0da5180caeb054848a03dda7a28",
-        "digest": "11988558ccb622f587ae59012a5fa36ea84a82485c83cc687ee6bdb2b47d96db"
+        "ref": "407d26fe089067413d5f93696ce296aa4f926b36",
+        "digest": "8f41f72ebce0576e64ea01e4c3bea318b054c0416a1038b7e13db11fcc4c8dca"
       },
       "profileHealth": "/health",
       "smoke": [
