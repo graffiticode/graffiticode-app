@@ -386,6 +386,13 @@ export async function softwareFrames(auth: AuthArg, itemId: string) {
   });
 }
 
+// The item's acceptance log, newest last, for the form's baseline picker
+// (slice 5, docs/l0189-r1-slice5-design.md D2). Reads only: no repair.
+export async function softwareAcceptance(auth: AuthArg, itemId: string): Promise<{ seq: number; taskId: string; at: number }[]> {
+  const item = await ownedSoftwareItem(auth, itemId);
+  return acceptanceOf(item).recent.map(({ seq, taskId, at }) => ({ seq, taskId, at }));
+}
+
 // For tests and callers that hold a transaction: the writes that accept a
 // revision committed in that same transaction.
 export const acceptanceWrites = (item: any, taskId: string, contentRevisionAfter: number, at: number) => {

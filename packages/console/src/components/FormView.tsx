@@ -15,6 +15,8 @@ import { FormReact } from "./FormReact";
 import { VerifiedFormFrame } from "./VerifiedFormFrame";
 import { usePublicConfig } from "../lib/public-config";
 import type { PreviewInspection } from "../hooks/use-preview-snapshot";
+import { useAccountAccess } from "../hooks/use-account-access";
+import { useSoftwareFrames } from "../hooks/use-software-frames";
 //const reactForms = ["0002"];
 const reactForms = [];
 
@@ -29,9 +31,12 @@ interface FormViewProps {
   connectionId?: string | null;
   // The preview's State inspector: the form mounts once its origin is known.
   inspection?: PreviewInspection | null;
+  // The previewed item: an L0189 form's frame panels reach its frame records
+  // through the host (hooks/use-software-frames). Only under inspection.
+  itemId?: string | null;
 }
 
-export default function FormView({ lang, id, setData, setNewTask, className, height, connectionId = null, inspection = null }: FormViewProps) {
+export default function FormView({ lang, id, setData, setNewTask, className, height, connectionId = null, inspection = null, itemId = null }: FormViewProps) {
   const [open, setOpen] = useState(true);
   const [task, setTask] = useState();
   const [dataId, setDataId] = useState();
@@ -41,6 +46,8 @@ export default function FormView({ lang, id, setData, setNewTask, className, hei
     user && { user } || null,
     getAccessToken,
   );
+  const { isFree } = useAccountAccess();
+  const frameHost = useSoftwareFrames({ user: inspection ? user : null, lang, itemId, taskId: id, writable: !isFree });
   if (!user) {
     return (
       <div className="flex flex-col items-center justify-center h-[calc(100vh-100px)]">
@@ -57,7 +64,7 @@ export default function FormView({ lang, id, setData, setNewTask, className, hei
   const { uid } = user;
 
   const Form = reactForms.includes(lang) && FormReact || FormIFrame;
-  const form = (formInspection = null) => (
+  const form = (formInspection = null, formFrameHost = null) => (
     <Form
       accessToken={accessToken}
       lang={lang}
@@ -70,6 +77,7 @@ export default function FormView({ lang, id, setData, setNewTask, className, hei
       onFocus={() => {}}
       connectionId={connectionId}
       inspection={formInspection}
+      frameHost={formFrameHost}
     />
   );
   if (!inspection) {
@@ -89,7 +97,7 @@ export default function FormView({ lang, id, setData, setNewTask, className, hei
         connectionId={connectionId}
         inspection={inspection}
       >
-        {(origin) => form({ contextKey: inspection.contextKey, origin, onMessage: inspection.onMessage, onFrame: inspection.onFrame })}
+        {(origin) => form({ contextKey: inspection.contextKey, origin, onMessage: inspection.onMessage, onFrame: inspection.onFrame }, frameHost)}
       </VerifiedFormFrame>
     </div>
   );

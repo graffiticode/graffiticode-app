@@ -72,7 +72,7 @@ import { admitRequest, authenticate, resolveAuth } from "@graffiticode-app/core/
 import { startGeneration } from "@graffiticode-app/core/generation";
 import { assertCanAuthor } from "@graffiticode-app/core/access";
 import { acknowledgeItemViewed, getUnmarkedLangs, markItemViewed } from "@graffiticode-app/core/items";
-import { acknowledgeFrame, setSoftwareFrame, softwareFrame, softwareFrames } from "@graffiticode-app/core/software-frames";
+import { acknowledgeFrame, setSoftwareFrame, softwareAcceptance, softwareFrame, softwareFrames } from "@graffiticode-app/core/software-frames";
 
 // A JSON-valued GraphQL argument (the schema has no JSON scalar).
 function parseJsonArg(value: unknown, name: string) {
@@ -536,6 +536,14 @@ ${MODEL_INSPECTION_TYPE_DEFS}
     # version it returns. \`data\` is JSON.
     softwareFrame(itemId: String!, frameId: String!): SoftwareFrame!
     softwareFrames(itemId: String!): [SoftwareFrameRecord!]!
+    # The item's acceptance log, newest last (read only).
+    softwareAcceptance(itemId: String!): [AcceptedRevision!]!
+  }
+
+  type AcceptedRevision {
+    seq: Int!
+    taskId: String!
+    at: Float!
   }
 
   type SoftwareFrame {
@@ -905,6 +913,10 @@ const resolvers = {
     softwareFrames: async (_, { itemId }, ctx) => {
       const auth = await resolveAuth(ctx);
       return (await softwareFrames(auth, itemId)).map(frameRecordOut);
+    },
+    softwareAcceptance: async (_, { itemId }, ctx) => {
+      const auth = await resolveAuth(ctx);
+      return softwareAcceptance(auth, itemId);
     },
   },
   Mutation: {

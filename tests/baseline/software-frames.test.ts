@@ -272,6 +272,27 @@ test("GraphQL: softwareFrame, acknowledgeFrame, setSoftwareFrame and softwareFra
   assert.equal(list.body.data.softwareFrames[0].displayedTaskId, A);
 });
 
+test("softwareAcceptance: the log newest last, read only, with the owner and kind checks", async () => {
+  const A = task("A"), B = task("B");
+  await seed("it", A);
+  assert.deepEqual(await sf.softwareAcceptance(alice, "it"), [], "nothing accepted yet, and no repair");
+  await sf.acceptCurrent(alice, "it");
+  await save("it", B);
+  await sf.acceptCurrent(alice, "it");
+  const before = JSON.stringify(await doc(itemPath("alice", "it")));
+  const log = await sf.softwareAcceptance(alice, "it");
+  assert.deepEqual(log.map((e: any) => [e.seq, e.taskId]), [[1, A], [2, B]]);
+  assert.ok(log.every((e: any) => typeof e.at === "number" && !("contentRevision" in e)));
+  assert.equal(JSON.stringify(await doc(itemPath("alice", "it"))), before, "reads only");
+  await assert.rejects(sf.softwareAcceptance(bob, "it"), (e: any) => e.code === "not_found");
+  await assert.rejects(sf.softwareAcceptance({ ...alice, freePlan: true }, "it"), (e: any) => e.code === "forbidden");
+  await h.db.doc(itemPath("alice", "sheet")).set({ lang: "0179", name: "S", taskId: A });
+  await assert.rejects(sf.softwareAcceptance(alice, "sheet"), (e: any) => e.reason === "not-software-view");
+  const q = await h.gql(`query($i:String!){softwareAcceptance(itemId:$i){seq taskId at}}`, { i: "it" }, { token: alice.token });
+  assert.equal(q.status, 200, JSON.stringify(q.body.errors ?? null));
+  assert.deepEqual(q.body.data.softwareAcceptance.map((e: any) => e.taskId), [A, B]);
+});
+
 test("pins: fractional Figma coordinates pass through to the interpreter", async () => {
   const A = task("A");
   await seed("it", A);

@@ -10,6 +10,7 @@ import { isNonEmptyString } from "../utils";
 import useGraffiticodeAuth from "@graffiticode/auth-react";
 import { isInspectableMessage, type FormOrigin } from "../lib/preview-snapshot";
 import { formViewUrl } from "../lib/form-url";
+import { FRAMES_PROTOCOL, type FramesHost } from "../lib/software-frames-host";
 
 // The preview's State inspector (lib/preview-snapshot): what this iframe's own
 // form reports, accepted only from its window and its verified origin.
@@ -35,8 +36,11 @@ const HEIGHTS = [150, 240, 360, 480, 640, 860, 1020];
 
 const cache = {};
 
-const IFrame = ({ id, src, setData, className, width, height, onFocus, inspection = null }: any) => {
+const IFrame = ({ id, src, setData, className, width, height, onFocus, inspection = null, frameHost = null }: any) => {
   const iframeRef = useRef(null);
+  // L0189's frame host (hooks/use-software-frames), read when a message arrives.
+  const frameHostRef = useRef<FramesHost | null>(frameHost);
+  frameHostRef.current = frameHost;
   // Read when a message arrives, so a new origin or context needs no resubscribe.
   const inspectionRef = useRef<FormInspection | null>(inspection);
   inspectionRef.current = inspection;
@@ -46,6 +50,7 @@ const IFrame = ({ id, src, setData, className, width, height, onFocus, inspectio
   const frameIdRef = useRef<number>(0);
   const startFrame = useCallback(() => {
     frameIdRef.current = nextFrameId();
+    frameHostRef.current?.reload();
     const inspect = inspectionRef.current;
     inspect?.onFrame?.(inspect.contextKey, frameIdRef.current);
   }, []);
@@ -108,6 +113,17 @@ const IFrame = ({ id, src, setData, className, width, height, onFocus, inspectio
       // equally before it may change the form data a host compiles. Without
       // inspection (no origin to check), the handling below is as it was.
       const inspect = inspectionRef.current;
+      // The L0189 frame protocol is never form data. The host checks this
+      // iframe's window and verified origin itself, and answers only there.
+      if (event.data?.v === FRAMES_PROTOCOL) {
+        const frames = frameHostRef.current;
+        const win = iframeRef.current?.contentWindow;
+        if (frames && inspect && inspect.origin.status === "verified" && win) {
+          const to = inspect.origin.origin;
+          frames.handle(event, { source: win, origin: inspect.origin }, (m) => win.postMessage(m, to));
+        }
+        return;
+      }
       const verified = !!inspect && isInspectableMessage(event, { source: iframeRef.current?.contentWindow, origin: inspect.origin });
       const mayChangeData = !inspect || verified;
       if (verified) {
@@ -323,6 +339,7 @@ export const FormIFrame = ({
   onFocus,
   connectionId = null,
   inspection = null,
+  frameHost = null,
 }: any) => {
   const origin = window.location.origin;
   const src = useTaskIdFormUrl({accessToken, lang, id, origin, connectionId});
@@ -333,6 +350,7 @@ export const FormIFrame = ({
       setData={setData}
       onFocus={onFocus}
       inspection={inspection}
+      frameHost={frameHost}
       className={className || "w-full h-full"}
       width="100%"
       height={height || "100vh"}
