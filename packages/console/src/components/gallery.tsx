@@ -1830,6 +1830,7 @@ export default function Gallery({ lang, mark, setMark, hideItemsNav = false, ite
                     setData={setFormData}
                     setNewTask={() => {}}
                     inspection={previewInspection}
+                    itemId={selectedItemId}
                   />
                 }
                 state={<StatePanel snapshot={previewSnapshot} />}
