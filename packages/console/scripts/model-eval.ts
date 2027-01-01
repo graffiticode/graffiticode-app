@@ -101,6 +101,7 @@ import { generateCode, getRelevantExamples } from "@graffiticode-app/core/lib/co
 import { parseCode, postTask } from "../src/pages/api/resolvers";
 import { getBaseUrlForApi } from "@graffiticode-app/core/lib/api";
 import { harnessItemId } from "../src/lib/harness-item-ids";
+import { graphOf, scoreSoftwareGraph, type GraphCategory } from "../src/lib/software-graph-score";
 import { getCredentialsForApiKey } from "@graffiticode-app/core/lib/api-credentials";
 import { judgeCode, judgePair, judgePanel, judgeModelForFamily, anchorVersion } from "@graffiticode-app/core/lib/judge-service";
 import { inferProviderFromModel, type LlmProvider } from "@graffiticode-app/core/lib/llm-models";
@@ -140,7 +141,16 @@ interface EvalCaseDesign {
   note?: string;
 }
 
-interface EvalCase { id: string; prompt: string; currentCode?: string | null; design?: EvalCaseDesign }
+/**
+ * `reference` is the program a correct generation compiles to, for a dialect scored by the
+ * MEANING of its output rather than by compiling alone (today L0189: graffiticode
+ * docs/l0189-r1-slice6-design.md, part C). It is compiled once per case, and the opening turn's
+ * compiled graph is compared with it by src/lib/software-graph-score.ts: copied fields, node
+ * membership, containment, call endpoints, inference flags and, for an edit case (`currentCode`
+ * set: the turn-1 program an update applies to), preservation of every fact the update leaves
+ * alone. A case whose reference does not compile is that run's error, as for `currentCode`.
+ */
+interface EvalCase { id: string; prompt: string; currentCode?: string | null; design?: EvalCaseDesign; reference?: string }
 
 /**
  * `variantId` is the thing under test, and `model` is only one KIND of variant.
@@ -185,6 +195,12 @@ interface RunResult {
    */
   noOutput: boolean;
   drift?: boolean; // compiled, but the wrong design — see driftedFromPrompt (undefined ⇒ unjudgeable)
+  /**
+   * The opening turn's graph against the case's `reference` (undefined ⇒ the case has none).
+   * `pass` needs a first-pass compile AND a graph equal to the reference in every category, so
+   * `graphPassRate` is the "one turn to a correct result" rate, not the compile rate.
+   */
+  graph?: { pass: boolean; counts?: Record<GraphCategory, number>; problems: string[]; viewMatches?: boolean | null };
   deaccented?: boolean; // the prompt's accented letters are missing from the program — see deaccented()
   latencyMs: number; inputTokens: number; outputTokens: number; cost: number;
   code?: string;   // retained for the --judge pass; discarded from the console table
@@ -499,6 +515,25 @@ async function dataForTask(auth: any, taskId: string): Promise<unknown> {
 
 /** Compiled once per case, shared by every variant and trial — the input is identical. */
 const currentDataCache = new Map<string, Promise<unknown>>();
+/** The case's reference program, compiled once and shared the same way. */
+const referenceDataCache = new Map<string, Promise<unknown>>();
+
+/**
+ * Scores the opening turn's program against the case's reference (see EvalCase.reference).
+ * Only a first-pass compile can pass: a trial that needed the generator's fix loop, or did not
+ * compile, is recorded as failing with the reason.
+ */
+async function scoreGraph(auth: any, lang: string, c: EvalCase, itemId: string, res: any, firstPass: boolean, currentData: unknown): Promise<RunResult["graph"]> {
+  const key = `${lang}|${c.id}`;
+  if (!referenceDataCache.has(key)) referenceDataCache.set(key, compileForData(auth, lang, c.reference!, itemId));
+  const expected = graphOf(await referenceDataCache.get(key));
+  if (!expected) throw new Error("reference does not compile to a graph");
+  if (!firstPass || !res?.taskId) return { pass: false, problems: [firstPass ? "no task" : "not a first-pass compile"] };
+  const actual = graphOf(await dataForTask(auth, res.taskId).catch(() => null));
+  if (!actual) return { pass: false, problems: ["the program does not compile to a graph"] };
+  const s = scoreSoftwareGraph(expected, actual, graphOf(currentData));
+  return { pass: s.pass, counts: s.counts, problems: s.problems.map((p) => `${p.category}: ${p.detail}`), viewMatches: s.viewMatches };
+}
 
 async function runOne(
   auth: any, lang: string, v: Variant, c: EvalCase, trial: number, precomputed: any[],
@@ -590,6 +625,7 @@ async function runOne(
         acc.firstPass = compiled && fixRounds === 0;
         acc.fixRounds = fixRounds;
         acc.stub = stub;
+        if (c.reference) acc.graph = await scoreGraph(auth, lang, c, itemId, res, acc.firstPass, currentData);
       } else if (compiled) {
         // A repair turn may only improve the session's standing, never revoke a compile.
         acc.finalCompile = true;
@@ -669,6 +705,8 @@ function summarize(runs: RunResult[]) {
     const drifted = judgeable.filter((r) => r.drift).length;
     // Same tri-state rule: rated over the prompts that have accents to keep.
     const accentJudged = rs.filter((r) => r.deaccented !== undefined);
+    // Rated over the runs whose case has a reference: "no reference" is not "failed".
+    const graphJudged = rs.filter((r) => r.graph !== undefined);
     const stripped = accentJudged.filter((r) => r.deaccented).length;
     const lat = ok.map((r) => r.latencyMs);
     const totalCost = rs.reduce((s, r) => s + r.cost, 0);
@@ -684,6 +722,11 @@ function summarize(runs: RunResult[]) {
       noOutputRate: noOutput / n, noOutputRuns: noOutput,
       driftRate: judgeable.length ? drifted / judgeable.length : null, driftJudged: judgeable.length,
       deaccentedRate: accentJudged.length ? stripped / accentJudged.length : null, deaccentedJudged: accentJudged.length,
+      graphPassRate: graphJudged.length ? graphJudged.filter((r) => r.graph!.pass).length / graphJudged.length : null, graphJudged: graphJudged.length,
+      graphFailures: graphJudged.reduce((acc: Record<string, number>, r) => {
+        for (const [cat, k] of Object.entries(r.graph!.counts || {})) if (k) acc[cat] = (acc[cat] || 0) + 1;
+        return acc;
+      }, {}),
       convergedRate: converged / n,
       avgTurnsToClean: cleanTurns.length ? cleanTurns.reduce((s, t) => s + t, 0) / cleanTurns.length : null,
       avgTurns: rs.reduce((s, r) => s + (r.turns || 0), 0) / n,
@@ -823,6 +866,16 @@ function printTable(rows: any[]) {
       (r.costPerConverged === Infinity ? "—" : "$" + r.costPerConverged.toFixed(4)).padEnd(8),
     ].join(""));
   }
+  // Graph-scored dialects (cases with a `reference`): the share of runs whose opening program is
+  // the reference graph, and which categories the failures fell in (runs, not problems).
+  if (rows.some((r) => r.graphPassRate !== null)) {
+    console.log("\nGraph score (first pass, equal to the reference in every category):");
+    for (const r of rows.filter((x) => x.graphPassRate !== null)) {
+      const parts = Object.entries(r.graphFailures || {}).sort((a: any, b: any) => b[1] - a[1]).map(([c, k]) => `${c}=${k}`);
+      console.log(`  ${r.variantId.padEnd(26)} ${pct(r.graphPassRate)} of ${r.graphJudged}${parts.length ? "   failing runs by category: " + parts.join("  ") : ""}`);
+    }
+  }
+
   // Which defects each variant actually made. A turn count says a model needed help; this says
   // what it needed help WITH, which is the part that transfers into dialect instructions or RAG.
   const anyDefects = rows.some((r) => Object.keys(r.defectsFirstTurn || {}).length);
