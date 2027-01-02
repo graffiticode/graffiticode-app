@@ -101,6 +101,7 @@ import { generateCode, getRelevantExamples } from "@graffiticode-app/core/lib/co
 import { parseCode, postTask } from "../src/pages/api/resolvers";
 import { getBaseUrlForApi } from "@graffiticode-app/core/lib/api";
 import { harnessItemId } from "../src/lib/harness-item-ids";
+import { graphRequired, preflightGraphCases, runGraphSteps, graphFailure, graphOnError, summarizeGraph, type GraphResult, type GraphReferences, type GraphFollowUp } from "../src/lib/graph-eval";
 import { getCredentialsForApiKey } from "@graffiticode-app/core/lib/api-credentials";
 import { judgeCode, judgePair, judgePanel, judgeModelForFamily, anchorVersion } from "@graffiticode-app/core/lib/judge-service";
 import { inferProviderFromModel, type LlmProvider } from "@graffiticode-app/core/lib/llm-models";
@@ -140,7 +141,20 @@ interface EvalCaseDesign {
   note?: string;
 }
 
-interface EvalCase { id: string; prompt: string; currentCode?: string | null; design?: EvalCaseDesign }
+/**
+ * `reference` is the program a correct generation compiles to, for a dialect scored by the
+ * MEANING of its output rather than by compiling alone (today L0189: graffiticode
+ * docs/l0189-r1-slice6-design.md, part C). The model's compiled graph is compared with it by
+ * src/lib/software-graph-score.ts: copied fields, node membership, containment, call endpoints,
+ * inference flags and preservation of every fact an update leaves alone.
+ *
+ * `currentCode` makes turn 1 an edit of that FIXED, correct program. `followUps` makes the case a
+ * true multi-turn holdout: each is a further turn that edits the program this model generated on
+ * the turn before, scored against its own reference, and the run passes only when every turn
+ * does (src/lib/graph-eval.ts). Every reference is compiled by a preflight before any spend; a
+ * broken one stops the run rather than shrinking the denominator.
+ */
+interface EvalCase { id: string; prompt: string; currentCode?: string | null; design?: EvalCaseDesign; reference?: string; followUps?: GraphFollowUp[] }
 
 /**
  * `variantId` is the thing under test, and `model` is only one KIND of variant.
@@ -185,6 +199,14 @@ interface RunResult {
    */
   noOutput: boolean;
   drift?: boolean; // compiled, but the wrong design — see driftedFromPrompt (undefined ⇒ unjudgeable)
+  /**
+   * The opening turn's graph against the case's `reference` (undefined ⇒ the case has none).
+   * `pass` needs a first-pass compile AND a graph equal to the reference in every category, so
+   * `graphPassRate` is the "one turn to a correct result" rate, not the compile rate.
+   */
+  graph?: GraphResult;
+  /** Set from the CASE before the run: a graph-scored run counts in the denominator however it ends. */
+  graphRequired?: boolean;
   deaccented?: boolean; // the prompt's accented letters are missing from the program — see deaccented()
   latencyMs: number; inputTokens: number; outputTokens: number; cost: number;
   code?: string;   // retained for the --judge pass; discarded from the console table
@@ -499,6 +521,11 @@ async function dataForTask(auth: any, taskId: string): Promise<unknown> {
 
 /** Compiled once per case, shared by every variant and trial — the input is identical. */
 const currentDataCache = new Map<string, Promise<unknown>>();
+/** Graph-scored cases' compiled references, from the preflight in main (key `${lang}|${id}`). */
+const graphRefs = new Map<string, GraphReferences>();
+/** RAG examples for a follow-up turn's prompt, retrieved once per case turn and shared by every variant. */
+const followUpExamples = new Map<string, Promise<any[]>>();
+
 
 async function runOne(
   auth: any, lang: string, v: Variant, c: EvalCase, trial: number, precomputed: any[],
@@ -514,6 +541,7 @@ async function runOne(
     noOutput: false,
     fixRounds: 0, latencyMs: 0, inputTokens: 0, outputTokens: 0, cost: 0,
     warningsFixable: 0, warningsUnfixable: 0, turns: 0,
+    ...(graphRequired(c) ? { graphRequired: true } : {}),
   };
   const acc = { ...base };
   const turnLog: NonNullable<RunResult["turnLog"]> = [];
@@ -590,6 +618,29 @@ async function runOne(
         acc.firstPass = compiled && fixRounds === 0;
         acc.fixRounds = fixRounds;
         acc.stub = stub;
+        if (graphRequired(c)) {
+          const refs = graphRefs.get(`${lang}|${c.id}`);
+          acc.graph = !refs ? graphFailure("no preflight references for this case") : await runGraphSteps(c, refs,
+            { code: res?.code, taskId: res?.taskId, firstPass: acc.firstPass },
+            {
+              dataForTask: (taskId) => dataForTask(auth, taskId),
+              generate: async (t) => {
+                const fp = c.followUps![t.turn - 2].prompt;
+                const ek = `${lang}|${c.id}|${t.turn}`;
+                if (!followUpExamples.has(ek)) followUpExamples.set(ek, getRelevantExamples({ prompt: fp, lang, limit: precomputed.length || 5, rid: null }).then((x: any) => x || []));
+                const r: any = await generateCode({
+                  auth, prompt: t.prompt, lang, currentCode: t.currentCode, currentData: t.currentData, itemId,
+                  options: { model, thinking: gen.thinking, effort: v.effort },
+                  precomputedExamples: await followUpExamples.get(ek),
+                  rid: `eval-${lang}-${v.id}-${c.id}-${trial}-u${t.turn}`,
+                });
+                const it = r?.usage?.input_tokens ?? 0, ot = r?.usage?.output_tokens ?? 0;
+                acc.inputTokens += it; acc.outputTokens += ot; acc.cost += costOf(model, it, ot);
+                const ok = !!r?.taskId && !!r?.code && !isStub(r?.code, lang);
+                return { code: r?.code, taskId: r?.taskId, firstPass: ok && (r?.fixAttempts ?? 0) === 0 };
+              },
+            });
+        }
       } else if (compiled) {
         // A repair turn may only improve the session's standing, never revoke a compile.
         acc.finalCompile = true;
@@ -632,7 +683,10 @@ async function runOne(
       turnLog,
     };
   } catch (e: any) {
-    return { ...acc, latencyMs: performance.now() - t0, turnLog, error: e?.message || String(e) };
+    const error = e?.message || String(e);
+    // A graph-scored run that threw is a failed trial, never a run missing from the denominator.
+    const graph = graphOnError(acc, error);
+    return { ...acc, latencyMs: performance.now() - t0, turnLog, error, ...(graph ? { graph } : {}) };
   }
 }
 
@@ -669,6 +723,8 @@ function summarize(runs: RunResult[]) {
     const drifted = judgeable.filter((r) => r.drift).length;
     // Same tri-state rule: rated over the prompts that have accents to keep.
     const accentJudged = rs.filter((r) => r.deaccented !== undefined);
+    // Over every run of a graph-scored case (graphRequired, set from the case), errors included.
+    const g = summarizeGraph(rs);
     const stripped = accentJudged.filter((r) => r.deaccented).length;
     const lat = ok.map((r) => r.latencyMs);
     const totalCost = rs.reduce((s, r) => s + r.cost, 0);
@@ -684,6 +740,7 @@ function summarize(runs: RunResult[]) {
       noOutputRate: noOutput / n, noOutputRuns: noOutput,
       driftRate: judgeable.length ? drifted / judgeable.length : null, driftJudged: judgeable.length,
       deaccentedRate: accentJudged.length ? stripped / accentJudged.length : null, deaccentedJudged: accentJudged.length,
+      graphPassRate: g.rate, graphJudged: g.judged, graphFailures: g.failures,
       convergedRate: converged / n,
       avgTurnsToClean: cleanTurns.length ? cleanTurns.reduce((s, t) => s + t, 0) / cleanTurns.length : null,
       avgTurns: rs.reduce((s, r) => s + (r.turns || 0), 0) / n,
@@ -823,6 +880,16 @@ function printTable(rows: any[]) {
       (r.costPerConverged === Infinity ? "—" : "$" + r.costPerConverged.toFixed(4)).padEnd(8),
     ].join(""));
   }
+  // Graph-scored dialects (cases with a `reference`): the share of runs whose opening program is
+  // the reference graph, and which categories the failures fell in (runs, not problems).
+  if (rows.some((r) => r.graphPassRate !== null)) {
+    console.log("\nGraph score (first pass, equal to the reference in every category):");
+    for (const r of rows.filter((x) => x.graphPassRate !== null)) {
+      const parts = Object.entries(r.graphFailures || {}).sort((a: any, b: any) => b[1] - a[1]).map(([c, k]) => `${c}=${k}`);
+      console.log(`  ${r.variantId.padEnd(26)} ${pct(r.graphPassRate)} of ${r.graphJudged}${parts.length ? "   failing runs by category: " + parts.join("  ") : ""}`);
+    }
+  }
+
   // Which defects each variant actually made. A turn count says a model needed help; this says
   // what it needed help WITH, which is the part that transfers into dialect instructions or RAG.
   const anyDefects = rows.some((r) => Object.keys(r.defectsFirstTurn || {}).length);
@@ -1394,7 +1461,8 @@ async function main() {
   // any spend, because the whole run would be unusable for setting an ordering.
   const holdoutOk = await assertHoldout(
     args.langs,
-    (lang) => loadCases(args.setDir, lang),
+    // A follow-up turn's prompt is as retrievable as a case's own, so it is held out too.
+    (lang) => loadCases(args.setDir, lang).flatMap((c) => [c, ...(c.followUps ?? []).map((f, i) => ({ id: `${c.id}#turn${i + 2}`, prompt: f.prompt }))]),
     { allowLeak: args.allowLeak, allowEmptyCorpus: args.allowEmptyCorpus },
   );
   if (!holdoutOk) process.exit(1);
@@ -1433,6 +1501,22 @@ async function main() {
   if (!apiKey) { console.error("Set EVAL_API_KEY (a dedicated eval account's api key) in .env.local"); process.exit(1); }
   const creds = await getCredentialsForApiKey(apiKey);
   const auth = { token: creds.idToken, uid: creds.uid };
+
+  // GATE 3: every graph-scored case's references and starting program compile to a graph, before
+  // any spend. A broken case is the eval set's error; left to the sweep, its runs would all fail
+  // for a reason that has nothing to do with the models.
+  for (const lang of args.langs) {
+    const cases = loadCases(args.setDir, lang);
+    if (!cases.some(graphRequired)) continue;
+    try {
+      const refs = await preflightGraphCases(cases, (src) => compileForData(auth, lang, src, harnessItemId("eval", lang)));
+      for (const [id, r] of refs) graphRefs.set(`${lang}|${id}`, r);
+      console.error(`[graph] L${lang}: ${refs.size} graph-scored case(s) preflighted`);
+    } catch (e: any) {
+      console.error(`[graph] L${lang} REFUSING to run: ${e?.message ?? e}`);
+      process.exit(1);
+    }
+  }
 
   // Timestamped by default. `--out` alone clobbered the previous run, so there was
   // no way to see whether a model got better or worse between runs — which is the
