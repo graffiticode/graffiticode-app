@@ -1,7 +1,7 @@
 /**
  * Provider-neutral long-form generation with continuation and one-shot
- * cross-provider failover. A fallback always restarts the full generation so
- * output from different providers is never spliced together.
+ * model failover, including distinct models in the same provider. A fallback
+ * restarts the full generation; output from different models is never spliced.
  */
 
 import axios from "axios";
@@ -1642,21 +1642,25 @@ Do not include any explanatory text outside the code blocks unless specifically 
   let lastProvider = providers[0];
   let lastModel =
     route.model || modelForProvider(lastProvider, route.tierByProvider?.[lastProvider] ?? route.tier);
+  let lastTier = route.tierByProvider?.[lastProvider] ?? route.tier;
 
-  // At most one cross-family restart per logical call, however long the priority
+  // At most one model restart per logical call, however long the priority
   // list is: a request that has already burned a full generation on a dead
   // provider should surface that, not walk the whole list while the caller waits.
-  const attemptOrder = providers.slice(0, 2);
+  const attemptOrder = (route.attempts ?? providers.map(provider => ({
+    provider, tier: route.tierByProvider?.[provider] ?? route.tier,
+  }))).filter(attempt => providers.includes(attempt.provider)).slice(0, 2);
 
-  for (const provider of attemptOrder) {
+  for (const [attemptIndex, { provider, tier: attemptTier }] of attemptOrder.entries()) {
     const model =
       route.model && providers[0] === provider
         ? route.model
         // Per-family tier from the priority table, else the route-wide default. A language
         // can run fast on its primary and balanced on its fallback.
-        : modelForProvider(provider, route.tierByProvider?.[provider] ?? route.tier);
+        : modelForProvider(provider, attemptTier);
     lastProvider = provider;
     lastModel = model;
+    lastTier = attemptTier;
     const startedAt = Date.now();
     const result = await generateLongCode({
       provider,
@@ -1713,7 +1717,7 @@ Do not include any explanatory text outside the code blocks unless specifically 
         // The tier that actually ran, not the route-wide default: with per-family
         // overrides those differ, and reporting the default would log `tier=balanced`
         // while serving haiku — making the log unusable for confirming a deploy.
-        tier: route.tierByProvider?.[provider] ?? route.tier,
+        tier: attemptTier,
         routeSource: route.source,
         effort: route.effort ?? options.effort ?? null,
         priority: providers,
@@ -1735,7 +1739,7 @@ Do not include any explanatory text outside the code blocks unless specifically 
       error: result.failure.message,
     });
 
-    if (!result.failure.failoverable || provider === attemptOrder.at(-1)) {
+    if (!result.failure.failoverable || attemptIndex === attemptOrder.length - 1) {
       break;
     }
     fallbackReason =
@@ -1743,7 +1747,7 @@ Do not include any explanatory text outside the code blocks unless specifically 
       result.failure.reason ||
       `status_${result.failure.status || "unknown"}`;
     onProgress?.(
-      `${provider} is unavailable; restarting generation with the fallback provider.`,
+      `${provider} is unavailable; restarting generation with the fallback ${attemptOrder[attemptIndex + 1].provider === provider ? "model" : "provider"}.`,
     );
   }
 
@@ -1755,7 +1759,7 @@ Do not include any explanatory text outside the code blocks unless specifically 
     chunks: 0,
     provider: lastProvider,
     model: lastModel,
-    tier: route.tierByProvider?.[lastProvider] ?? route.tier,
+    tier: lastTier,
     routeSource: route.source,
     effort: route.effort ?? options.effort ?? null,
     priority: providers,
