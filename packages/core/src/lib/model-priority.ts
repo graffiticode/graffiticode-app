@@ -1,5 +1,4 @@
-// Ordered model-family priority, per language — and, optionally, the TIER each family
-// serves that language at.
+// Ordered model choices per language, with an optional tier for each choice.
 //
 // RE-EVALUATE WEEKLY (owner decision, 2026-11-03). Models, dialects and corpora all move, and
 // an entry is only as good as its last measurement. Each week run scripts/model-eval.ts on
@@ -9,17 +8,18 @@
 // ties. Differences of one run are noise. Cite the run in the entry's comment.
 //
 // This is a STATIC HINT produced by offline evaluation (`scripts/model-eval.ts`),
-// not a runtime decision. The first family in a language's list whose provider is
-// available serves the request; on an *availability* failure (missing credentials,
-// timeout, 429, 5xx, open circuit — see failoverableProviderError in
-// llm-generation-service.ts) the next family is tried. A language absent from the
-// table has not been evaluated and uses DEFAULT_MODEL_PRIORITY.
+// not a runtime decision. The first available model choice serves the request;
+// on an *availability* failure (missing credentials, timeout, 429, 5xx, open
+// circuit — see failoverableProviderError in
+// llm-generation-service.ts) the next choice is tried, including a distinct tier
+// of the same provider. A language absent from the table has not been evaluated
+// and uses DEFAULT_MODEL_PRIORITY.
 //
 // One CAPABILITY failure fails over too: a model rejecting a request PARAMETER it does
 // not carry (`"does not support the effort parameter"`). That is not the request being
 // wrong, it is this model's surface being narrower than the next one's — so the second
-// family is a genuinely different attempt rather than a doomed retry. Every other
-// invalid_request (over-length, safety) still fails outright.
+// model is a distinct attempt. Every other invalid_request (over-length, safety)
+// still fails outright.
 //
 // It is deliberately NOT client-settable. Which model runs is a platform decision
 // for the same reason head routing and composition are — see
@@ -456,10 +456,25 @@ export const MODEL_PRIORITY: Record<string, PriorityConfig> = {
   // first-pass, p50 4.8s. Owner rule: one turn to a correct result beats two, then speed.
   "0187": ["openai+quality", "anthropic+quality"],
 
-  // 0189 (R0, 2026-12-29, NOT EVALUATED): quality models, as for 0187, because the program must
-  // copy every id, path, line, revision and time from the agent's description verbatim and keep
-  // ids across updates (the plan's generation identity gate measures it on production, hidden).
-  "0189": ["anthropic+quality", "openai+quality"],
+  // 0189 (eval 2027-01-02, R1 slice 6 D5): data/model-eval/0189.json at ea47bb3, 19 cases incl.
+  // 4 two-turn holdouts (move, label-only rename, widen and narrow scope; turn 2 edits the
+  // model's own turn 1), 2 trials, eval account, `model-eval --lang 0189 --trials 2 --limit 3`,
+  // no --efforts (provider default effort, as this plain entry sends), converge 1, holdout
+  // enforced, dialect hash e4c0de2ef4fe. Scored on graph meaning (software-graph-score.ts: fields,
+  // membership, containment, endpoints, inference, preservation); a run passes only if every turn
+  // is graph-exact on a first-pass compile. Gate: >= 35 of 38 per model.
+  //   openai+quality  gpt-5.6-sol    37/38 PASS, 38/38 first-pass, holdouts 8/8, p50 3.0s p90 5.6s, $0.0107
+  //   openai+balanced gpt-5.6-terra  37/38 PASS, 37/38 first-pass, holdouts 8/8, p50 3.9s p90 7.4s, $0.0045
+  //   openai+fast     gpt-5.6-luna   30/38 FAIL, 33/38 first-pass, holdouts 8/8, p50 3.9s p90 6.4s, $0.0028
+  // sol over terra on the correctness tie: every run first-pass, and faster (owner rule: one turn
+  // to a correct result beats two, then speed). Misses: sol invented a scope once; terra needed the
+  // fix loop once; luna dropped calls instead of `show []` twice, 5 not first-pass.
+  // ANTHROPIC UNMEASURED: opus-5 and sonnet-5 had 76 authentication refusals (401, $0);
+  // haiku-4-5-20251001 was deferred. The refused checkpoint is preserved byte for byte in
+  // docs/evidence/l0189-routing-2027-01-02 and excluded from quality comparisons. With a working
+  // credential, run the Anthropic models on the same cases and settings, then reconsider
+  // the fallback (a cross-provider fallback guards a provider outage).
+  "0189": ["openai+quality", "openai+balanced"],
 
   // NOT ENTERED from this sweep: 0013 — every variant "stubbed" every run, writing
   // `snap item "<id>" {}..`; whether the empty options are the right answer or every model drops
@@ -604,6 +619,22 @@ export function modelTiersFor(
     if (parsed?.tier && !out[parsed.provider]) out[parsed.provider] = parsed.tier;
   }
   return out;
+}
+
+/** Ordered configured model choices, retaining distinct tiers within one family. */
+export function modelChoicesFor(
+  lang: string | number | undefined | null,
+): Array<{ provider: LlmProvider; tier?: GenerationTier }> {
+  if (lang === undefined || lang === null || String(lang).trim() === "") return [];
+  const seen = new Set<string>();
+  return orderOf(MODEL_PRIORITY[normalizeLangId(lang)]).flatMap(entry => {
+    const parsed = parseEntry(entry);
+    if (!parsed) return [];
+    const key = `${parsed.provider}:${parsed.tier ?? ""}`;
+    if (seen.has(key)) return [];
+    seen.add(key);
+    return [parsed];
+  });
 }
 
 /** Languages with an explicit ordering — i.e. the ones that have been evaluated. */

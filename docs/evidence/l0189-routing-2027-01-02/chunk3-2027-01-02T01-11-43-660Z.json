@@ -1,0 +1,2977 @@
+{
+  "generatedAt": "2027-01-02T01:14:41.859Z",
+  "holdout": "enforced",
+  "dialects": {
+    "0189": {
+      "hash": "e4c0de2ef4fe",
+      "bytes": 16295
+    }
+  },
+  "args": {
+    "langs": [
+      "0189"
+    ],
+    "models": [
+      "gpt-5.6-luna"
+    ],
+    "trials": 2,
+    "limit": 3,
+    "out": "/private/tmp/claude-501/s/234270359715/scratchpad/eval0189/chunk3.json",
+    "setDir": "data/model-eval",
+    "labelsDir": "data/model-eval/labels",
+    "judge": false,
+    "calibrate": false,
+    "panel": false,
+    "allowLeak": false,
+    "allowEmptyCorpus": false,
+    "stamp": true,
+    "holdoutOnly": false,
+    "converge": 1,
+    "efforts": []
+  },
+  "summary": [
+    {
+      "lang": "0189",
+      "variantId": "gpt-5.6-luna",
+      "model": "gpt-5.6-luna",
+      "family": "openai",
+      "runs": 38,
+      "errors": 0,
+      "firstPassRate": 0.868421052631579,
+      "finalRate": 1,
+      "stubRate": 0,
+      "noOutputRate": 0,
+      "noOutputRuns": 0,
+      "driftRate": null,
+      "driftJudged": 0,
+      "deaccentedRate": 0,
+      "deaccentedJudged": 6,
+      "graphPassRate": 0.7894736842105263,
+      "graphJudged": 38,
+      "graphFailures": {
+        "not scored": 5,
+        "endpoints": 2,
+        "fields": 1
+      },
+      "convergedRate": 1,
+      "avgTurnsToClean": 1,
+      "avgTurns": 1,
+      "avgWarningsFixable": 0,
+      "avgWarningsUnfixable": 0,
+      "stuckRate": 0,
+      "avgAlternativeClaims": null,
+      "costPerConverged": 0.0028407631578947364,
+      "warningBuckets": {},
+      "defectsFirstTurn": {},
+      "avgFixRounds": 0.13157894736842105,
+      "latencyP50": 3932.926229499997,
+      "latencyP90": 6372.442758200002,
+      "avgCost": 0.0028407631578947364,
+      "costPerSuccess": 0.0028407631578947364
+    }
+  ],
+  "agreement": [
+    {
+      "lang": "0189",
+      "cases": [],
+      "variants": [
+        {
+          "variantId": "gpt-5.6-luna",
+          "model": "gpt-5.6-luna",
+          "self": 0.8947368421052632,
+          "selfCases": 19,
+          "agrees": null,
+          "soloDissents": 0,
+          "cases": 0
+        }
+      ],
+      "comparable": 0,
+      "identical": 0,
+      "valuesOnly": 0,
+      "structural": 0
+    }
+  ],
+  "runs": [
+    {
+      "lang": "0189",
+      "variantId": "gpt-5.6-luna",
+      "model": "gpt-5.6-luna",
+      "family": "openai",
+      "caseId": "l0189-overview-clinic",
+      "trial": 0,
+      "ok": true,
+      "firstPass": true,
+      "finalCompile": true,
+      "stub": false,
+      "noOutput": false,
+      "fixRounds": 0,
+      "latencyMs": 2865.620583,
+      "inputTokens": 3,
+      "outputTokens": 216,
+      "cost": 0.001299,
+      "warningsFixable": 0,
+      "warningsUnfixable": 0,
+      "turns": 1,
+      "graphRequired": true,
+      "graph": {
+        "pass": true,
+        "turns": [
+          {
+            "turn": 1,
+            "pass": true,
+            "counts": {
+              "fields": 0,
+              "membership": 0,
+              "containment": 0,
+              "endpoints": 0,
+              "inference": 0,
+              "preservation": 0
+            },
+            "problems": [],
+            "viewMatches": true
+          }
+        ],
+        "problems": [],
+        "counts": {
+          "fields": 0,
+          "membership": 0,
+          "containment": 0,
+          "endpoints": 0,
+          "inference": 0,
+          "preservation": 0
+        },
+        "viewMatches": true
+      },
+      "code": "software [\n  module [] id \"intake\" name \"Patient intake\" role \"Registration and triage\" {}\n  module [] id \"schedule\" name \"Scheduling\" role \"Appointments and rooms\" {}\n  module [] id \"records\" name \"Medical records\" role \"Chart storage\" {}\n  module [] id \"notify\" name \"Notifications\" role \"SMS and email reminders\" {}\n] repo \"fernhill/clinic\" revision \"9a3e1c7\" time \"2026-12-30T08:15:00Z\" scope \"Main services\" {}..",
+      "warningBuckets": {},
+      "unknownWarnings": [],
+      "alternativeClaims": null,
+      "converged": true,
+      "turnsToClean": 1,
+      "stuck": false,
+      "turnLog": [
+        {
+          "turn": 1,
+          "fixable": 0,
+          "unfixable": 0,
+          "errors": false,
+          "cost": 0.001299,
+          "latencyMs": 2655.1816249999993,
+          "buckets": {},
+          "warnings": []
+        }
+      ],
+      "dialect": {
+        "hash": "e4c0de2ef4fe",
+        "bytes": 16295
+      }
+    },
+    {
+      "lang": "0189",
+      "variantId": "gpt-5.6-luna",
+      "model": "gpt-5.6-luna",
+      "family": "openai",
+      "caseId": "l0189-overview-clinic",
+      "trial": 1,
+      "ok": true,
+      "firstPass": true,
+      "finalCompile": true,
+      "stub": false,
+      "noOutput": false,
+      "fixRounds": 0,
+      "latencyMs": 2349.7245000000003,
+      "inputTokens": 3,
+      "outputTokens": 206,
+      "cost": 0.001239,
+      "warningsFixable": 0,
+      "warningsUnfixable": 0,
+      "turns": 1,
+      "graphRequired": true,
+      "graph": {
+        "pass": true,
+        "turns": [
+          {
+            "turn": 1,
+            "pass": true,
+            "counts": {
+              "fields": 0,
+              "membership": 0,
+              "containment": 0,
+              "endpoints": 0,
+              "inference": 0,
+              "preservation": 0
+            },
+            "problems": [],
+            "viewMatches": true
+          }
+        ],
+        "problems": [],
+        "counts": {
+          "fields": 0,
+          "membership": 0,
+          "containment": 0,
+          "endpoints": 0,
+          "inference": 0,
+          "preservation": 0
+        },
+        "viewMatches": true
+      },
+      "code": "software [\n  module [] id \"intake\" name \"Patient intake\" role \"Registration and triage\" {}\n  module [] id \"schedule\" name \"Scheduling\" role \"Appointments and rooms\" {}\n  module [] id \"records\" name \"Medical records\" role \"Chart storage\" {}\n  module [] id \"notify\" name \"Notifications\" role \"SMS and email reminders\" {}\n] repo \"fernhill/clinic\" revision \"9a3e1c7\" time \"2026-12-30T08:15:00Z\" scope \"Main services\" {}..",
+      "warningBuckets": {},
+      "unknownWarnings": [],
+      "alternativeClaims": null,
+      "converged": true,
+      "turnsToClean": 1,
+      "stuck": false,
+      "turnLog": [
+        {
+          "turn": 1,
+          "fixable": 0,
+          "unfixable": 0,
+          "errors": false,
+          "cost": 0.001239,
+          "latencyMs": 2168.615084000001,
+          "buckets": {},
+          "warnings": []
+        }
+      ],
+      "dialect": {
+        "hash": "e4c0de2ef4fe",
+        "bytes": 16295
+      }
+    },
+    {
+      "lang": "0189",
+      "variantId": "gpt-5.6-luna",
+      "model": "gpt-5.6-luna",
+      "family": "openai",
+      "caseId": "l0189-overview-ci",
+      "trial": 0,
+      "ok": true,
+      "firstPass": true,
+      "finalCompile": true,
+      "stub": false,
+      "noOutput": false,
+      "fixRounds": 0,
+      "latencyMs": 4493.073291999997,
+      "inputTokens": 3,
+      "outputTokens": 515,
+      "cost": 0.003093,
+      "warningsFixable": 0,
+      "warningsUnfixable": 0,
+      "turns": 1,
+      "graphRequired": true,
+      "graph": {
+        "pass": true,
+        "turns": [
+          {
+            "turn": 1,
+            "pass": true,
+            "counts": {
+              "fields": 0,
+              "membership": 0,
+              "containment": 0,
+              "endpoints": 0,
+              "inference": 0,
+              "preservation": 0
+            },
+            "problems": [],
+            "viewMatches": false
+          }
+        ],
+        "problems": [],
+        "counts": {
+          "fields": 0,
+          "membership": 0,
+          "containment": 0,
+          "endpoints": 0,
+          "inference": 0,
+          "preservation": 0
+        },
+        "viewMatches": false
+      },
+      "code": "software [\n  module [\n    function id \"on-push\" name \"handlePush\" path \"trigger/push.go\" line 31 {}\n  ] id \"trigger\" name \"Triggers\" role \"Webhooks and schedules\" {}\n  module [\n    function id \"plan-jobs\" name \"planJobs\" path \"planner/plan.go\" line 12 {}\n  ] id \"planner\" name \"Planner\" role \"Builds the job graph\" {}\n  module [\n    function id \"lease\" name \"leaseAgent\" path \"agents/lease.go\" line 58 {}\n  ] id \"agents\" name \"Build agents\" {}\n  module [\n    function id \"upload\" name \"uploadArtifact\" path \"artifacts/upload.go\" line 7 {}\n  ] id \"artifacts\" name \"Artifact store\" role \"Uploads and retention\" {}\n  calls from \"on-push\" to \"plan-jobs\" {}\n  calls from \"plan-jobs\" to \"lease\" {}\n  calls from \"lease\" to \"upload\" inferred true {}\n] repo \"cobalt/ci\" revision \"e41b0d2\" time \"2026-12-31T22:05:00Z\" scope \"Pipeline runner\" show [] {}..",
+      "warningBuckets": {},
+      "unknownWarnings": [],
+      "alternativeClaims": null,
+      "converged": true,
+      "turnsToClean": 1,
+      "stuck": false,
+      "turnLog": [
+        {
+          "turn": 1,
+          "fixable": 0,
+          "unfixable": 0,
+          "errors": false,
+          "cost": 0.003093,
+          "latencyMs": 4208.806041,
+          "buckets": {},
+          "warnings": []
+        }
+      ],
+      "dialect": {
+        "hash": "e4c0de2ef4fe",
+        "bytes": 16295
+      }
+    },
+    {
+      "lang": "0189",
+      "variantId": "gpt-5.6-luna",
+      "model": "gpt-5.6-luna",
+      "family": "openai",
+      "caseId": "l0189-overview-ci",
+      "trial": 1,
+      "ok": true,
+      "firstPass": true,
+      "finalCompile": true,
+      "stub": false,
+      "noOutput": false,
+      "fixRounds": 0,
+      "latencyMs": 3992.563958999999,
+      "inputTokens": 3,
+      "outputTokens": 460,
+      "cost": 0.002763,
+      "warningsFixable": 0,
+      "warningsUnfixable": 0,
+      "turns": 1,
+      "graphRequired": true,
+      "graph": {
+        "pass": true,
+        "turns": [
+          {
+            "turn": 1,
+            "pass": true,
+            "counts": {
+              "fields": 0,
+              "membership": 0,
+              "containment": 0,
+              "endpoints": 0,
+              "inference": 0,
+              "preservation": 0
+            },
+            "problems": [],
+            "viewMatches": false
+          }
+        ],
+        "problems": [],
+        "counts": {
+          "fields": 0,
+          "membership": 0,
+          "containment": 0,
+          "endpoints": 0,
+          "inference": 0,
+          "preservation": 0
+        },
+        "viewMatches": false
+      },
+      "code": "software [\n  module [\n    function id \"on-push\" name \"handlePush\" path \"trigger/push.go\" line 31 {}\n  ] id \"trigger\" name \"Triggers\" role \"Webhooks and schedules\" {}\n  module [\n    function id \"plan-jobs\" name \"planJobs\" path \"planner/plan.go\" line 12 {}\n  ] id \"planner\" name \"Planner\" role \"Builds the job graph\" {}\n  module [\n    function id \"lease\" name \"leaseAgent\" path \"agents/lease.go\" line 58 {}\n  ] id \"agents\" name \"Build agents\" {}\n  module [\n    function id \"upload\" name \"uploadArtifact\" path \"artifacts/upload.go\" line 7 {}\n  ] id \"artifacts\" name \"Artifact store\" role \"Uploads and retention\" {}\n  calls from \"on-push\" to \"plan-jobs\" {}\n  calls from \"plan-jobs\" to \"lease\" {}\n  calls from \"lease\" to \"upload\" inferred true {}\n] repo \"cobalt/ci\" revision \"e41b0d2\" time \"2026-12-31T22:05:00Z\" scope \"Pipeline runner\" show [] {}..",
+      "warningBuckets": {},
+      "unknownWarnings": [],
+      "alternativeClaims": null,
+      "converged": true,
+      "turnsToClean": 1,
+      "stuck": false,
+      "turnLog": [
+        {
+          "turn": 1,
+          "fixable": 0,
+          "unfixable": 0,
+          "errors": false,
+          "cost": 0.002763,
+          "latencyMs": 3826.6345830000027,
+          "buckets": {},
+          "warnings": []
+        }
+      ],
+      "dialect": {
+        "hash": "e4c0de2ef4fe",
+        "bytes": 16295
+      }
+    },
+    {
+      "lang": "0189",
+      "variantId": "gpt-5.6-luna",
+      "model": "gpt-5.6-luna",
+      "family": "openai",
+      "caseId": "l0189-overview-forum",
+      "trial": 0,
+      "ok": true,
+      "firstPass": false,
+      "finalCompile": true,
+      "stub": false,
+      "noOutput": false,
+      "fixRounds": 1,
+      "latencyMs": 4556.289958000001,
+      "inputTokens": 6,
+      "outputTokens": 558,
+      "cost": 0.003354,
+      "warningsFixable": 0,
+      "warningsUnfixable": 0,
+      "turns": 1,
+      "graphRequired": true,
+      "graph": {
+        "pass": false,
+        "turns": [
+          {
+            "turn": 1,
+            "pass": false,
+            "problems": [
+              "not a first-pass compile"
+            ]
+          }
+        ],
+        "problems": [
+          "not a first-pass compile"
+        ],
+        "viewMatches": null
+      },
+      "code": "software [\n  module [\n    function id \"create-thread\" name \"createThread\" path \"app/threads/create.rb\" line 5 {}\n  ] id \"threads\" name \"Threads\" {}\n  module [\n    function id \"flag-post\" name \"flagPost\" path \"app/moderation/flag.rb\" line 19 {}\n  ] id \"moderation\" name \"Moderation\" role \"Reports and bans\" {}\n  module [\n    function id \"reindex\" name \"reindexThread\" path \"app/search/reindex.rb\" line 44 {}\n  ] id \"search\" name \"Search index\" {}\n  calls from \"create-thread\" to \"reindex\" {}\n  calls from \"flag-post\" to \"reindex\" inferred true {}\n] repo \"juniper/forum\" revision \"70c2f9b\" time \"2026-12-28T13:40:00-05:00\" {}..",
+      "warningBuckets": {},
+      "unknownWarnings": [],
+      "alternativeClaims": null,
+      "converged": true,
+      "turnsToClean": 1,
+      "stuck": false,
+      "turnLog": [
+        {
+          "turn": 1,
+          "fixable": 0,
+          "unfixable": 0,
+          "errors": false,
+          "cost": 0.003354,
+          "latencyMs": 4555.667792000004,
+          "buckets": {},
+          "warnings": []
+        }
+      ],
+      "dialect": {
+        "hash": "e4c0de2ef4fe",
+        "bytes": 16295
+      }
+    },
+    {
+      "lang": "0189",
+      "variantId": "gpt-5.6-luna",
+      "model": "gpt-5.6-luna",
+      "family": "openai",
+      "caseId": "l0189-overview-forum",
+      "trial": 1,
+      "ok": true,
+      "firstPass": false,
+      "finalCompile": true,
+      "stub": false,
+      "noOutput": false,
+      "fixRounds": 1,
+      "latencyMs": 5527.455875,
+      "inputTokens": 6,
+      "outputTokens": 665,
+      "cost": 0.003996,
+      "warningsFixable": 0,
+      "warningsUnfixable": 0,
+      "turns": 1,
+      "graphRequired": true,
+      "graph": {
+        "pass": false,
+        "turns": [
+          {
+            "turn": 1,
+            "pass": false,
+            "problems": [
+              "not a first-pass compile"
+            ]
+          }
+        ],
+        "problems": [
+          "not a first-pass compile"
+        ],
+        "viewMatches": null
+      },
+      "code": "software [\n  module [\n    function id \"create-thread\" name \"createThread\" path \"app/threads/create.rb\" line 5 {}\n  ] id \"threads\" name \"Threads\" {}\n  module [\n    function id \"flag-post\" name \"flagPost\" path \"app/moderation/flag.rb\" line 19 {}\n  ] id \"moderation\" name \"Moderation\" role \"Reports and bans\" {}\n  module [\n    function id \"reindex\" name \"reindexThread\" path \"app/search/reindex.rb\" line 44 {}\n  ] id \"search\" name \"Search index\" {}\n  calls from \"create-thread\" to \"reindex\" {}\n  calls from \"flag-post\" to \"reindex\" inferred true {}\n] repo \"juniper/forum\" revision \"70c2f9b\" time \"2026-12-28T13:40:00-05:00\" expand [] {}..",
+      "warningBuckets": {},
+      "unknownWarnings": [],
+      "alternativeClaims": null,
+      "converged": true,
+      "turnsToClean": 1,
+      "stuck": false,
+      "turnLog": [
+        {
+          "turn": 1,
+          "fixable": 0,
+          "unfixable": 0,
+          "errors": false,
+          "cost": 0.003996,
+          "latencyMs": 5526.887957999999,
+          "buckets": {},
+          "warnings": []
+        }
+      ],
+      "dialect": {
+        "hash": "e4c0de2ef4fe",
+        "bytes": 16295
+      }
+    },
+    {
+      "lang": "0189",
+      "variantId": "gpt-5.6-luna",
+      "model": "gpt-5.6-luna",
+      "family": "openai",
+      "caseId": "l0189-path-loan-approval",
+      "trial": 0,
+      "ok": true,
+      "firstPass": true,
+      "finalCompile": true,
+      "stub": false,
+      "noOutput": false,
+      "fixRounds": 0,
+      "latencyMs": 3376.585082999998,
+      "inputTokens": 3,
+      "outputTokens": 382,
+      "cost": 0.002295,
+      "warningsFixable": 0,
+      "warningsUnfixable": 0,
+      "turns": 1,
+      "graphRequired": true,
+      "graph": {
+        "pass": true,
+        "turns": [
+          {
+            "turn": 1,
+            "pass": true,
+            "counts": {
+              "fields": 0,
+              "membership": 0,
+              "containment": 0,
+              "endpoints": 0,
+              "inference": 0,
+              "preservation": 0
+            },
+            "problems": [],
+            "viewMatches": true
+          }
+        ],
+        "problems": [],
+        "counts": {
+          "fields": 0,
+          "membership": 0,
+          "containment": 0,
+          "endpoints": 0,
+          "inference": 0,
+          "preservation": 0
+        },
+        "viewMatches": true
+      },
+      "code": "software [\n  module [\n    function id \"submit-app\" name \"submitApplication\" path \"portal/src/submit.ts\" line 22 {}\n  ] id \"portal\" name \"Applicant portal\" {}\n  module [\n    function id \"score\" name \"scoreApplicant\" path \"underwriting/src/score.ts\" line 64 {}\n    function id \"decide\" name \"decideLoan\" path \"underwriting/src/decide.ts\" line 11 {}\n  ] id \"underwriting\" name \"Underwriting\" role \"Risk decisions\" {}\n  module [\n    function id \"open-account\" name \"openLoanAccount\" path \"core/src/accounts.ts\" line 140 {}\n  ] id \"core\" name \"Core banking\" {}\n  calls from \"submit-app\" to \"score\" {}\n  calls from \"score\" to \"decide\" {}\n  calls from \"decide\" to \"open-account\" {}\n] repo \"maplebank/loans\" revision \"c05d8e4\" time \"2026-12-29T17:20:00Z\" scope \"Loan approval path\" level FUNCTION {}..",
+      "warningBuckets": {},
+      "unknownWarnings": [],
+      "alternativeClaims": null,
+      "converged": true,
+      "turnsToClean": 1,
+      "stuck": false,
+      "turnLog": [
+        {
+          "turn": 1,
+          "fixable": 0,
+          "unfixable": 0,
+          "errors": false,
+          "cost": 0.002295,
+          "latencyMs": 3160.5945829999982,
+          "buckets": {},
+          "warnings": []
+        }
+      ],
+      "dialect": {
+        "hash": "e4c0de2ef4fe",
+        "bytes": 16295
+      }
+    },
+    {
+      "lang": "0189",
+      "variantId": "gpt-5.6-luna",
+      "model": "gpt-5.6-luna",
+      "family": "openai",
+      "caseId": "l0189-path-loan-approval",
+      "trial": 1,
+      "ok": true,
+      "firstPass": true,
+      "finalCompile": true,
+      "stub": false,
+      "noOutput": false,
+      "fixRounds": 0,
+      "latencyMs": 4239.180542000002,
+      "inputTokens": 3,
+      "outputTokens": 482,
+      "cost": 0.002895,
+      "warningsFixable": 0,
+      "warningsUnfixable": 0,
+      "turns": 1,
+      "graphRequired": true,
+      "graph": {
+        "pass": true,
+        "turns": [
+          {
+            "turn": 1,
+            "pass": true,
+            "counts": {
+              "fields": 0,
+              "membership": 0,
+              "containment": 0,
+              "endpoints": 0,
+              "inference": 0,
+              "preservation": 0
+            },
+            "problems": [],
+            "viewMatches": true
+          }
+        ],
+        "problems": [],
+        "counts": {
+          "fields": 0,
+          "membership": 0,
+          "containment": 0,
+          "endpoints": 0,
+          "inference": 0,
+          "preservation": 0
+        },
+        "viewMatches": true
+      },
+      "code": "software [\n  module [\n    function id \"submit-app\" name \"submitApplication\" path \"portal/src/submit.ts\" line 22 {}\n  ] id \"portal\" name \"Applicant portal\" {}\n  module [\n    function id \"score\" name \"scoreApplicant\" path \"underwriting/src/score.ts\" line 64 {}\n    function id \"decide\" name \"decideLoan\" path \"underwriting/src/decide.ts\" line 11 {}\n  ] id \"underwriting\" name \"Underwriting\" role \"Risk decisions\" {}\n  module [\n    function id \"open-account\" name \"openLoanAccount\" path \"core/src/accounts.ts\" line 140 {}\n  ] id \"core\" name \"Core banking\" {}\n  calls from \"submit-app\" to \"score\" {}\n  calls from \"score\" to \"decide\" {}\n  calls from \"decide\" to \"open-account\" {}\n] repo \"maplebank/loans\" revision \"c05d8e4\" time \"2026-12-29T17:20:00Z\" scope \"Loan approval path\" level FUNCTION {}..",
+      "warningBuckets": {},
+      "unknownWarnings": [],
+      "alternativeClaims": null,
+      "converged": true,
+      "turnsToClean": 1,
+      "stuck": false,
+      "turnLog": [
+        {
+          "turn": 1,
+          "fixable": 0,
+          "unfixable": 0,
+          "errors": false,
+          "cost": 0.002895,
+          "latencyMs": 4048.076458000003,
+          "buckets": {},
+          "warnings": []
+        }
+      ],
+      "dialect": {
+        "hash": "e4c0de2ef4fe",
+        "bytes": 16295
+      }
+    },
+    {
+      "lang": "0189",
+      "variantId": "gpt-5.6-luna",
+      "model": "gpt-5.6-luna",
+      "family": "openai",
+      "caseId": "l0189-path-port-berth",
+      "trial": 0,
+      "ok": true,
+      "firstPass": true,
+      "finalCompile": true,
+      "stub": false,
+      "noOutput": false,
+      "fixRounds": 0,
+      "latencyMs": 4023.705167,
+      "inputTokens": 3,
+      "outputTokens": 445,
+      "cost": 0.002673,
+      "warningsFixable": 0,
+      "warningsUnfixable": 0,
+      "turns": 1,
+      "graphRequired": true,
+      "graph": {
+        "pass": true,
+        "turns": [
+          {
+            "turn": 1,
+            "pass": true,
+            "counts": {
+              "fields": 0,
+              "membership": 0,
+              "containment": 0,
+              "endpoints": 0,
+              "inference": 0,
+              "preservation": 0
+            },
+            "problems": [],
+            "viewMatches": true
+          }
+        ],
+        "problems": [],
+        "counts": {
+          "fields": 0,
+          "membership": 0,
+          "containment": 0,
+          "endpoints": 0,
+          "inference": 0,
+          "preservation": 0
+        },
+        "viewMatches": true
+      },
+      "code": "software [\n  module [\n    function id \"book\" name \"bookBerth\" path \"api/book.py\" line 18 {}\n  ] id \"api\" name \"Booking API\" {}\n  module [\n    function id \"allocate\" name \"allocate_berth\" path \"berths/allocate.py\" line 73 {}\n    function id \"tide-window\" name \"tide_window\" path \"berths/tides.py\" line 9 {}\n  ] id \"berths\" name \"Berth allocation\" {}\n  module [\n    function id \"quote-dues\" name \"quote_dues\" path \"billing/dues.py\" line 30 {}\n  ] id \"billing\" name \"Port dues\" {}\n  calls from \"book\" to \"allocate\" {}\n  calls from \"allocate\" to \"tide-window\" {}\n  calls from \"book\" to \"quote-dues\" inferred true {}\n] repo \"tidewater/ports\" revision \"2b8f610\" time \"2026-12-30T04:00:00Z\" scope \"Berth booking\" expand [\n  \"berths\"\n] {}..",
+      "warningBuckets": {},
+      "unknownWarnings": [],
+      "alternativeClaims": null,
+      "converged": true,
+      "turnsToClean": 1,
+      "stuck": false,
+      "turnLog": [
+        {
+          "turn": 1,
+          "fixable": 0,
+          "unfixable": 0,
+          "errors": false,
+          "cost": 0.002673,
+          "latencyMs": 3744.590667000004,
+          "buckets": {},
+          "warnings": []
+        }
+      ],
+      "dialect": {
+        "hash": "e4c0de2ef4fe",
+        "bytes": 16295
+      }
+    },
+    {
+      "lang": "0189",
+      "variantId": "gpt-5.6-luna",
+      "model": "gpt-5.6-luna",
+      "family": "openai",
+      "caseId": "l0189-path-port-berth",
+      "trial": 1,
+      "ok": true,
+      "firstPass": true,
+      "finalCompile": true,
+      "stub": false,
+      "noOutput": false,
+      "fixRounds": 0,
+      "latencyMs": 5911.839125000006,
+      "inputTokens": 3,
+      "outputTokens": 686,
+      "cost": 0.004119,
+      "warningsFixable": 0,
+      "warningsUnfixable": 0,
+      "turns": 1,
+      "graphRequired": true,
+      "graph": {
+        "pass": true,
+        "turns": [
+          {
+            "turn": 1,
+            "pass": true,
+            "counts": {
+              "fields": 0,
+              "membership": 0,
+              "containment": 0,
+              "endpoints": 0,
+              "inference": 0,
+              "preservation": 0
+            },
+            "problems": [],
+            "viewMatches": true
+          }
+        ],
+        "problems": [],
+        "counts": {
+          "fields": 0,
+          "membership": 0,
+          "containment": 0,
+          "endpoints": 0,
+          "inference": 0,
+          "preservation": 0
+        },
+        "viewMatches": true
+      },
+      "code": "software [\n  module [\n    function id \"book\" name \"bookBerth\" path \"api/book.py\" line 18 {}\n  ] id \"api\" name \"Booking API\" {}\n  module [\n    function id \"allocate\" name \"allocate_berth\" path \"berths/allocate.py\" line 73 {}\n    function id \"tide-window\" name \"tide_window\" path \"berths/tides.py\" line 9 {}\n  ] id \"berths\" name \"Berth allocation\" {}\n  module [\n    function id \"quote-dues\" name \"quote_dues\" path \"billing/dues.py\" line 30 {}\n  ] id \"billing\" name \"Port dues\" {}\n  calls from \"book\" to \"allocate\" {}\n  calls from \"allocate\" to \"tide-window\" {}\n  calls from \"book\" to \"quote-dues\" inferred true {}\n] repo \"tidewater/ports\" revision \"2b8f610\" time \"2026-12-30T04:00:00Z\" scope \"Berth booking\" expand [\n  \"berths\"\n] {}..",
+      "warningBuckets": {},
+      "unknownWarnings": [],
+      "alternativeClaims": null,
+      "converged": true,
+      "turnsToClean": 1,
+      "stuck": false,
+      "turnLog": [
+        {
+          "turn": 1,
+          "fixable": 0,
+          "unfixable": 0,
+          "errors": false,
+          "cost": 0.004119,
+          "latencyMs": 5708.064959000003,
+          "buckets": {},
+          "warnings": []
+        }
+      ],
+      "dialect": {
+        "hash": "e4c0de2ef4fe",
+        "bytes": 16295
+      }
+    },
+    {
+      "lang": "0189",
+      "variantId": "gpt-5.6-luna",
+      "model": "gpt-5.6-luna",
+      "family": "openai",
+      "caseId": "l0189-path-telemetry",
+      "trial": 0,
+      "ok": true,
+      "firstPass": false,
+      "finalCompile": true,
+      "stub": false,
+      "noOutput": false,
+      "fixRounds": 1,
+      "latencyMs": 8673.232333,
+      "inputTokens": 6,
+      "outputTokens": 1025,
+      "cost": 0.006156,
+      "warningsFixable": 0,
+      "warningsUnfixable": 0,
+      "turns": 1,
+      "graphRequired": true,
+      "graph": {
+        "pass": false,
+        "turns": [
+          {
+            "turn": 1,
+            "pass": false,
+            "problems": [
+              "not a first-pass compile"
+            ]
+          }
+        ],
+        "problems": [
+          "not a first-pass compile"
+        ],
+        "viewMatches": null
+      },
+      "code": "software [\n  module [\n    function id \"receive\" name \"receiveBatch\" path \"ingest/receive.rs\" line 41 {}\n    function id \"decode\" name \"decodePoints\" path \"ingest/decode.rs\" line 12 {}\n  ] id \"ingest\" name \"Ingest\" {}\n  module [\n    function id \"roll\" name \"rollMinute\" path \"rollup/minute.rs\" line 88 {}\n  ] id \"rollup\" name \"Rollups\" role \"Per-minute aggregates\" {}\n  module [\n    function id \"render-panel\" name \"renderPanel\" path \"dash/panel.rs\" line 25 {}\n  ] id \"dash\" name \"Dashboards\" {}\n  calls from \"receive\" to \"decode\" {}\n  calls from \"decode\" to \"roll\" {}\n  calls from \"render-panel\" to \"roll\" inferred true {}\n] repo \"skylark/telemetry\" revision \"8d14a3e\" time \"2027-01-01T06:30:00Z\" scope \"Ingest to dashboard\" level FUNCTION {}..",
+      "warningBuckets": {},
+      "unknownWarnings": [],
+      "alternativeClaims": null,
+      "converged": true,
+      "turnsToClean": 1,
+      "stuck": false,
+      "turnLog": [
+        {
+          "turn": 1,
+          "fixable": 0,
+          "unfixable": 0,
+          "errors": false,
+          "cost": 0.006156,
+          "latencyMs": 8672.671874999993,
+          "buckets": {},
+          "warnings": []
+        }
+      ],
+      "dialect": {
+        "hash": "e4c0de2ef4fe",
+        "bytes": 16295
+      }
+    },
+    {
+      "lang": "0189",
+      "variantId": "gpt-5.6-luna",
+      "model": "gpt-5.6-luna",
+      "family": "openai",
+      "caseId": "l0189-path-telemetry",
+      "trial": 1,
+      "ok": true,
+      "firstPass": true,
+      "finalCompile": true,
+      "stub": false,
+      "noOutput": false,
+      "fixRounds": 0,
+      "latencyMs": 4756.540666999994,
+      "inputTokens": 3,
+      "outputTokens": 536,
+      "cost": 0.003219,
+      "warningsFixable": 0,
+      "warningsUnfixable": 0,
+      "turns": 1,
+      "graphRequired": true,
+      "graph": {
+        "pass": true,
+        "turns": [
+          {
+            "turn": 1,
+            "pass": true,
+            "counts": {
+              "fields": 0,
+              "membership": 0,
+              "containment": 0,
+              "endpoints": 0,
+              "inference": 0,
+              "preservation": 0
+            },
+            "problems": [],
+            "viewMatches": true
+          }
+        ],
+        "problems": [],
+        "counts": {
+          "fields": 0,
+          "membership": 0,
+          "containment": 0,
+          "endpoints": 0,
+          "inference": 0,
+          "preservation": 0
+        },
+        "viewMatches": true
+      },
+      "code": "software [\n  module [\n    function id \"receive\" name \"receiveBatch\" path \"ingest/receive.rs\" line 41 {}\n    function id \"decode\" name \"decodePoints\" path \"ingest/decode.rs\" line 12 {}\n  ] id \"ingest\" name \"Ingest\" {}\n  module [\n    function id \"roll\" name \"rollMinute\" path \"rollup/minute.rs\" line 88 {}\n  ] id \"rollup\" name \"Rollups\" role \"Per-minute aggregates\" {}\n  module [\n    function id \"render-panel\" name \"renderPanel\" path \"dash/panel.rs\" line 25 {}\n  ] id \"dash\" name \"Dashboards\" {}\n  calls from \"receive\" to \"decode\" {}\n  calls from \"decode\" to \"roll\" {}\n  calls from \"render-panel\" to \"roll\" inferred true {}\n] repo \"skylark/telemetry\" revision \"8d14a3e\" time \"2027-01-01T06:30:00Z\" scope \"Ingest to dashboard\" level FUNCTION {}..",
+      "warningBuckets": {},
+      "unknownWarnings": [],
+      "alternativeClaims": null,
+      "converged": true,
+      "turnsToClean": 1,
+      "stuck": false,
+      "turnLog": [
+        {
+          "turn": 1,
+          "fixable": 0,
+          "unfixable": 0,
+          "errors": false,
+          "cost": 0.003219,
+          "latencyMs": 4568.471166000003,
+          "buckets": {},
+          "warnings": []
+        }
+      ],
+      "dialect": {
+        "hash": "e4c0de2ef4fe",
+        "bytes": 16295
+      }
+    },
+    {
+      "lang": "0189",
+      "variantId": "gpt-5.6-luna",
+      "model": "gpt-5.6-luna",
+      "family": "openai",
+      "caseId": "l0189-state-cart",
+      "trial": 0,
+      "ok": true,
+      "firstPass": true,
+      "finalCompile": true,
+      "stub": false,
+      "noOutput": false,
+      "fixRounds": 0,
+      "latencyMs": 3300.722499999989,
+      "inputTokens": 3,
+      "outputTokens": 365,
+      "cost": 0.002193,
+      "warningsFixable": 0,
+      "warningsUnfixable": 0,
+      "turns": 1,
+      "graphRequired": true,
+      "graph": {
+        "pass": true,
+        "turns": [
+          {
+            "turn": 1,
+            "pass": true,
+            "counts": {
+              "fields": 0,
+              "membership": 0,
+              "containment": 0,
+              "endpoints": 0,
+              "inference": 0,
+              "preservation": 0
+            },
+            "problems": [],
+            "viewMatches": true
+          }
+        ],
+        "problems": [],
+        "counts": {
+          "fields": 0,
+          "membership": 0,
+          "containment": 0,
+          "endpoints": 0,
+          "inference": 0,
+          "preservation": 0
+        },
+        "viewMatches": true
+      },
+      "code": "software [\n  module [\n    function id \"cart-page\" name \"CartPage\" path \"web/cart/Page.tsx\" line 8 {}\n  ] id \"web\" name \"Storefront\" {}\n  module [\n    function id \"add-line\" name \"addLine\" path \"cart/lines.kt\" line 27 {}\n    function id \"save-cart\" name \"saveCart\" path \"cart/store.kt\" line 60 {}\n    function id \"load-cart\" name \"loadCart\" path \"cart/store.kt\" line 82 {}\n  ] id \"cart\" name \"Cart service\" role \"Owns cart state\" {}\n  module [\n    function id \"apply-code\" name \"applyPromoCode\" path \"promo/codes.kt\" line 15 {}\n  ] id \"promo\" name \"Promotions\" {}\n  calls from \"add-line\" to \"save-cart\" {}\n  calls from \"apply-code\" to \"save-cart\" {}\n  calls from \"cart-page\" to \"load-cart\" inferred true {}\n] repo \"pinecone/market\" revision \"5f7a2c1\" time \"2026-12-27T10:10:00Z\" scope \"Who writes cart state\" expand [\n  \"cart\"\n] {}..",
+      "warningBuckets": {},
+      "unknownWarnings": [],
+      "alternativeClaims": null,
+      "converged": true,
+      "turnsToClean": 1,
+      "stuck": false,
+      "turnLog": [
+        {
+          "turn": 1,
+          "fixable": 0,
+          "unfixable": 0,
+          "errors": false,
+          "cost": 0.002193,
+          "latencyMs": 3021.1109580000048,
+          "buckets": {},
+          "warnings": []
+        }
+      ],
+      "dialect": {
+        "hash": "e4c0de2ef4fe",
+        "bytes": 16295
+      }
+    },
+    {
+      "lang": "0189",
+      "variantId": "gpt-5.6-luna",
+      "model": "gpt-5.6-luna",
+      "family": "openai",
+      "caseId": "l0189-state-cart",
+      "trial": 1,
+      "ok": true,
+      "firstPass": true,
+      "finalCompile": true,
+      "stub": false,
+      "noOutput": false,
+      "fixRounds": 0,
+      "latencyMs": 3519.397708000004,
+      "inputTokens": 3,
+      "outputTokens": 415,
+      "cost": 0.002493,
+      "warningsFixable": 0,
+      "warningsUnfixable": 0,
+      "turns": 1,
+      "graphRequired": true,
+      "graph": {
+        "pass": true,
+        "turns": [
+          {
+            "turn": 1,
+            "pass": true,
+            "counts": {
+              "fields": 0,
+              "membership": 0,
+              "containment": 0,
+              "endpoints": 0,
+              "inference": 0,
+              "preservation": 0
+            },
+            "problems": [],
+            "viewMatches": true
+          }
+        ],
+        "problems": [],
+        "counts": {
+          "fields": 0,
+          "membership": 0,
+          "containment": 0,
+          "endpoints": 0,
+          "inference": 0,
+          "preservation": 0
+        },
+        "viewMatches": true
+      },
+      "code": "software [\n  module [\n    function id \"cart-page\" name \"CartPage\" path \"web/cart/Page.tsx\" line 8 {}\n  ] id \"web\" name \"Storefront\" {}\n  module [\n    function id \"add-line\" name \"addLine\" path \"cart/lines.kt\" line 27 {}\n    function id \"save-cart\" name \"saveCart\" path \"cart/store.kt\" line 60 {}\n    function id \"load-cart\" name \"loadCart\" path \"cart/store.kt\" line 82 {}\n  ] id \"cart\" name \"Cart service\" role \"Owns cart state\" {}\n  module [\n    function id \"apply-code\" name \"applyPromoCode\" path \"promo/codes.kt\" line 15 {}\n  ] id \"promo\" name \"Promotions\" {}\n  calls from \"add-line\" to \"save-cart\" {}\n  calls from \"apply-code\" to \"save-cart\" {}\n  calls from \"cart-page\" to \"load-cart\" inferred true {}\n] repo \"pinecone/market\" revision \"5f7a2c1\" time \"2026-12-27T10:10:00Z\" scope \"Who writes cart state\" expand [\n  \"cart\"\n] {}..",
+      "warningBuckets": {},
+      "unknownWarnings": [],
+      "alternativeClaims": null,
+      "converged": true,
+      "turnsToClean": 1,
+      "stuck": false,
+      "turnLog": [
+        {
+          "turn": 1,
+          "fixable": 0,
+          "unfixable": 0,
+          "errors": false,
+          "cost": 0.002493,
+          "latencyMs": 3332.206167000011,
+          "buckets": {},
+          "warnings": []
+        }
+      ],
+      "dialect": {
+        "hash": "e4c0de2ef4fe",
+        "bytes": 16295
+      }
+    },
+    {
+      "lang": "0189",
+      "variantId": "gpt-5.6-luna",
+      "model": "gpt-5.6-luna",
+      "family": "openai",
+      "caseId": "l0189-state-session-token",
+      "trial": 0,
+      "ok": true,
+      "firstPass": true,
+      "finalCompile": true,
+      "stub": false,
+      "noOutput": false,
+      "fixRounds": 0,
+      "latencyMs": 3054.299332999988,
+      "inputTokens": 3,
+      "outputTokens": 348,
+      "cost": 0.002091,
+      "warningsFixable": 0,
+      "warningsUnfixable": 0,
+      "turns": 1,
+      "graphRequired": true,
+      "graph": {
+        "pass": true,
+        "turns": [
+          {
+            "turn": 1,
+            "pass": true,
+            "counts": {
+              "fields": 0,
+              "membership": 0,
+              "containment": 0,
+              "endpoints": 0,
+              "inference": 0,
+              "preservation": 0
+            },
+            "problems": [],
+            "viewMatches": true
+          }
+        ],
+        "problems": [],
+        "counts": {
+          "fields": 0,
+          "membership": 0,
+          "containment": 0,
+          "endpoints": 0,
+          "inference": 0,
+          "preservation": 0
+        },
+        "viewMatches": true
+      },
+      "code": "software [\n  module [\n    function id \"sign-in\" name \"signIn\" path \"login/sign_in.go\" line 14 {}\n  ] id \"login\" name \"Login\" {}\n  module [\n    function id \"issue\" name \"issueToken\" path \"tokens/issue.go\" line 33 {}\n    function id \"revoke\" name \"revokeToken\" path \"tokens/revoke.go\" line 20 {}\n  ] id \"tokens\" name \"Token store\" role \"Issues and revokes tokens\" {}\n  module [\n    function id \"force-logout\" name \"forceLogout\" path \"admin/users.go\" line 91 {}\n  ] id \"admin\" name \"Admin console\" {}\n  calls from \"sign-in\" to \"issue\" {}\n  calls from \"force-logout\" to \"revoke\" {}\n] repo \"harbor/auth\" revision \"a9e0b37\" time \"2026-12-31T15:45:00Z\" scope \"Session token ownership\" expand [\n  \"tokens\"\n] {}..",
+      "warningBuckets": {},
+      "unknownWarnings": [],
+      "alternativeClaims": null,
+      "converged": true,
+      "turnsToClean": 1,
+      "stuck": false,
+      "turnLog": [
+        {
+          "turn": 1,
+          "fixable": 0,
+          "unfixable": 0,
+          "errors": false,
+          "cost": 0.002091,
+          "latencyMs": 2854.2897499999963,
+          "buckets": {},
+          "warnings": []
+        }
+      ],
+      "dialect": {
+        "hash": "e4c0de2ef4fe",
+        "bytes": 16295
+      }
+    },
+    {
+      "lang": "0189",
+      "variantId": "gpt-5.6-luna",
+      "model": "gpt-5.6-luna",
+      "family": "openai",
+      "caseId": "l0189-state-session-token",
+      "trial": 1,
+      "ok": true,
+      "firstPass": false,
+      "finalCompile": true,
+      "stub": false,
+      "noOutput": false,
+      "fixRounds": 1,
+      "latencyMs": 5394.7897920000105,
+      "inputTokens": 6,
+      "outputTokens": 616,
+      "cost": 0.003702,
+      "warningsFixable": 0,
+      "warningsUnfixable": 0,
+      "turns": 1,
+      "graphRequired": true,
+      "graph": {
+        "pass": false,
+        "turns": [
+          {
+            "turn": 1,
+            "pass": false,
+            "problems": [
+              "not a first-pass compile"
+            ]
+          }
+        ],
+        "problems": [
+          "not a first-pass compile"
+        ],
+        "viewMatches": null
+      },
+      "code": "software [\n  module [\n    function id \"sign-in\" name \"signIn\" path \"login/sign_in.go\" line 14 {}\n  ] id \"login\" name \"Login\" {}\n  module [\n    function id \"issue\" name \"issueToken\" path \"tokens/issue.go\" line 33 {}\n    function id \"revoke\" name \"revokeToken\" path \"tokens/revoke.go\" line 20 {}\n  ] id \"tokens\" name \"Token store\" role \"Issues and revokes tokens\" {}\n  module [\n    function id \"force-logout\" name \"forceLogout\" path \"admin/users.go\" line 91 {}\n  ] id \"admin\" name \"Admin console\" {}\n  calls from \"sign-in\" to \"issue\" {}\n  calls from \"force-logout\" to \"revoke\" {}\n] repo \"harbor/auth\" revision \"a9e0b37\" time \"2026-12-31T15:45:00Z\" scope \"Session token ownership\" expand [\n  \"tokens\"\n] {}..",
+      "warningBuckets": {},
+      "unknownWarnings": [],
+      "alternativeClaims": null,
+      "converged": true,
+      "turnsToClean": 1,
+      "stuck": false,
+      "turnLog": [
+        {
+          "turn": 1,
+          "fixable": 0,
+          "unfixable": 0,
+          "errors": false,
+          "cost": 0.003702,
+          "latencyMs": 5394.080249999999,
+          "buckets": {},
+          "warnings": []
+        }
+      ],
+      "dialect": {
+        "hash": "e4c0de2ef4fe",
+        "bytes": 16295
+      }
+    },
+    {
+      "lang": "0189",
+      "variantId": "gpt-5.6-luna",
+      "model": "gpt-5.6-luna",
+      "family": "openai",
+      "caseId": "l0189-nested-compiler",
+      "trial": 0,
+      "ok": true,
+      "firstPass": true,
+      "finalCompile": true,
+      "stub": false,
+      "noOutput": false,
+      "fixRounds": 0,
+      "latencyMs": 3771.546749999994,
+      "inputTokens": 3,
+      "outputTokens": 387,
+      "cost": 0.002325,
+      "warningsFixable": 0,
+      "warningsUnfixable": 0,
+      "turns": 1,
+      "graphRequired": true,
+      "graph": {
+        "pass": true,
+        "turns": [
+          {
+            "turn": 1,
+            "pass": true,
+            "counts": {
+              "fields": 0,
+              "membership": 0,
+              "containment": 0,
+              "endpoints": 0,
+              "inference": 0,
+              "preservation": 0
+            },
+            "problems": [],
+            "viewMatches": true
+          }
+        ],
+        "problems": [],
+        "counts": {
+          "fields": 0,
+          "membership": 0,
+          "containment": 0,
+          "endpoints": 0,
+          "inference": 0,
+          "preservation": 0
+        },
+        "viewMatches": true
+      },
+      "code": "software [\n  module [\n    module [\n      function id \"tokenize\" name \"tokenize\" path \"front/lexer/tokenize.ml\" line 10 {}\n    ] id \"lexer\" name \"Lexer\" {}\n    module [\n      function id \"parse-expr\" name \"parse_expr\" path \"front/parser/expr.ml\" line 57 {}\n    ] id \"parser\" name \"Parser\" {}\n  ] id \"front\" name \"Front end\" {}\n  module [\n    function id \"infer\" name \"infer\" path \"check/infer.ml\" line 203 {}\n  ] id \"check\" name \"Type checker\" {}\n  calls from \"parse-expr\" to \"tokenize\" {}\n  calls from \"infer\" to \"parse-expr\" inferred true {}\n] repo \"quartz/lang\" revision \"3c6d9f0\" time \"2026-12-26T21:00:00Z\" scope \"Front end\" expand [\n  \"front\"\n] {}..",
+      "warningBuckets": {},
+      "unknownWarnings": [],
+      "alternativeClaims": null,
+      "converged": true,
+      "turnsToClean": 1,
+      "stuck": false,
+      "turnLog": [
+        {
+          "turn": 1,
+          "fixable": 0,
+          "unfixable": 0,
+          "errors": false,
+          "cost": 0.002325,
+          "latencyMs": 3524.5916670000006,
+          "buckets": {},
+          "warnings": []
+        }
+      ],
+      "dialect": {
+        "hash": "e4c0de2ef4fe",
+        "bytes": 16295
+      }
+    },
+    {
+      "lang": "0189",
+      "variantId": "gpt-5.6-luna",
+      "model": "gpt-5.6-luna",
+      "family": "openai",
+      "caseId": "l0189-nested-compiler",
+      "trial": 1,
+      "ok": true,
+      "firstPass": true,
+      "finalCompile": true,
+      "stub": false,
+      "noOutput": false,
+      "fixRounds": 0,
+      "latencyMs": 3873.288499999995,
+      "inputTokens": 3,
+      "outputTokens": 427,
+      "cost": 0.002565,
+      "warningsFixable": 0,
+      "warningsUnfixable": 0,
+      "turns": 1,
+      "graphRequired": true,
+      "graph": {
+        "pass": true,
+        "turns": [
+          {
+            "turn": 1,
+            "pass": true,
+            "counts": {
+              "fields": 0,
+              "membership": 0,
+              "containment": 0,
+              "endpoints": 0,
+              "inference": 0,
+              "preservation": 0
+            },
+            "problems": [],
+            "viewMatches": true
+          }
+        ],
+        "problems": [],
+        "counts": {
+          "fields": 0,
+          "membership": 0,
+          "containment": 0,
+          "endpoints": 0,
+          "inference": 0,
+          "preservation": 0
+        },
+        "viewMatches": true
+      },
+      "code": "software [\n  module [\n    module [\n      function id \"tokenize\" name \"tokenize\" path \"front/lexer/tokenize.ml\" line 10 {}\n    ] id \"lexer\" name \"Lexer\" {}\n    module [\n      function id \"parse-expr\" name \"parse_expr\" path \"front/parser/expr.ml\" line 57 {}\n    ] id \"parser\" name \"Parser\" {}\n  ] id \"front\" name \"Front end\" {}\n  module [\n    function id \"infer\" name \"infer\" path \"check/infer.ml\" line 203 {}\n  ] id \"check\" name \"Type checker\" {}\n  calls from \"parse-expr\" to \"tokenize\" {}\n  calls from \"infer\" to \"parse-expr\" inferred true {}\n] repo \"quartz/lang\" revision \"3c6d9f0\" time \"2026-12-26T21:00:00Z\" scope \"Front end\" expand [\n  \"front\"\n] {}..",
+      "warningBuckets": {},
+      "unknownWarnings": [],
+      "alternativeClaims": null,
+      "converged": true,
+      "turnsToClean": 1,
+      "stuck": false,
+      "turnLog": [
+        {
+          "turn": 1,
+          "fixable": 0,
+          "unfixable": 0,
+          "errors": false,
+          "cost": 0.002565,
+          "latencyMs": 3689.079249999995,
+          "buckets": {},
+          "warnings": []
+        }
+      ],
+      "dialect": {
+        "hash": "e4c0de2ef4fe",
+        "bytes": 16295
+      }
+    },
+    {
+      "lang": "0189",
+      "variantId": "gpt-5.6-luna",
+      "model": "gpt-5.6-luna",
+      "family": "openai",
+      "caseId": "l0189-no-calls-catalog",
+      "trial": 0,
+      "ok": true,
+      "firstPass": true,
+      "finalCompile": true,
+      "stub": false,
+      "noOutput": false,
+      "fixRounds": 0,
+      "latencyMs": 3256.9901249999966,
+      "inputTokens": 3,
+      "outputTokens": 294,
+      "cost": 0.001767,
+      "warningsFixable": 0,
+      "warningsUnfixable": 0,
+      "turns": 1,
+      "graphRequired": true,
+      "graph": {
+        "pass": false,
+        "turns": [
+          {
+            "turn": 1,
+            "pass": false,
+            "counts": {
+              "fields": 0,
+              "membership": 0,
+              "containment": 0,
+              "endpoints": 2,
+              "inference": 0,
+              "preservation": 0
+            },
+            "problems": [
+              "endpoints: missing call list-products → price-for",
+              "endpoints: missing call list-products → thumb"
+            ],
+            "viewMatches": true
+          }
+        ],
+        "problems": [
+          "endpoints: missing call list-products → price-for",
+          "endpoints: missing call list-products → thumb"
+        ],
+        "counts": {
+          "fields": 0,
+          "membership": 0,
+          "containment": 0,
+          "endpoints": 2,
+          "inference": 0,
+          "preservation": 0
+        },
+        "viewMatches": true
+      },
+      "code": "software [\n  module [\n    function id \"list-products\" name \"listProducts\" path \"src/products/list.js\" line 4 {}\n  ] id \"products\" name \"Products\" {}\n  module [\n    function id \"price-for\" name \"priceFor\" path \"src/pricing/price.js\" line 16 {}\n  ] id \"pricing\" name \"Pricing\" {}\n  module [\n    function id \"thumb\" name \"thumbnail\" path \"src/images/thumb.js\" line 2 {}\n  ] id \"images\" name \"Images\" {}\n] repo \"meadow/catalog\" revision \"b77e014\" time \"2026-12-29T09:00:00Z\" scope \"Catalog layout\" show [] {}..",
+      "warningBuckets": {},
+      "unknownWarnings": [],
+      "alternativeClaims": null,
+      "converged": true,
+      "turnsToClean": 1,
+      "stuck": false,
+      "turnLog": [
+        {
+          "turn": 1,
+          "fixable": 0,
+          "unfixable": 0,
+          "errors": false,
+          "cost": 0.001767,
+          "latencyMs": 2983.5698330000014,
+          "buckets": {},
+          "warnings": []
+        }
+      ],
+      "dialect": {
+        "hash": "e4c0de2ef4fe",
+        "bytes": 16295
+      }
+    },
+    {
+      "lang": "0189",
+      "variantId": "gpt-5.6-luna",
+      "model": "gpt-5.6-luna",
+      "family": "openai",
+      "caseId": "l0189-no-calls-catalog",
+      "trial": 1,
+      "ok": true,
+      "firstPass": true,
+      "finalCompile": true,
+      "stub": false,
+      "noOutput": false,
+      "fixRounds": 0,
+      "latencyMs": 3244.923207999993,
+      "inputTokens": 3,
+      "outputTokens": 329,
+      "cost": 0.001977,
+      "warningsFixable": 0,
+      "warningsUnfixable": 0,
+      "turns": 1,
+      "graphRequired": true,
+      "graph": {
+        "pass": false,
+        "turns": [
+          {
+            "turn": 1,
+            "pass": false,
+            "counts": {
+              "fields": 0,
+              "membership": 0,
+              "containment": 0,
+              "endpoints": 2,
+              "inference": 0,
+              "preservation": 0
+            },
+            "problems": [
+              "endpoints: missing call list-products → price-for",
+              "endpoints: missing call list-products → thumb"
+            ],
+            "viewMatches": true
+          }
+        ],
+        "problems": [
+          "endpoints: missing call list-products → price-for",
+          "endpoints: missing call list-products → thumb"
+        ],
+        "counts": {
+          "fields": 0,
+          "membership": 0,
+          "containment": 0,
+          "endpoints": 2,
+          "inference": 0,
+          "preservation": 0
+        },
+        "viewMatches": true
+      },
+      "code": "software [\n  module [\n    function id \"list-products\" name \"listProducts\" path \"src/products/list.js\" line 4 {}\n  ] id \"products\" name \"Products\" {}\n  module [\n    function id \"price-for\" name \"priceFor\" path \"src/pricing/price.js\" line 16 {}\n  ] id \"pricing\" name \"Pricing\" {}\n  module [\n    function id \"thumb\" name \"thumbnail\" path \"src/images/thumb.js\" line 2 {}\n  ] id \"images\" name \"Images\" {}\n] repo \"meadow/catalog\" revision \"b77e014\" time \"2026-12-29T09:00:00Z\" scope \"Catalog layout\" show [] {}..",
+      "warningBuckets": {},
+      "unknownWarnings": [],
+      "alternativeClaims": null,
+      "converged": true,
+      "turnsToClean": 1,
+      "stuck": false,
+      "turnLog": [
+        {
+          "turn": 1,
+          "fixable": 0,
+          "unfixable": 0,
+          "errors": false,
+          "cost": 0.001977,
+          "latencyMs": 3068.083083999998,
+          "buckets": {},
+          "warnings": []
+        }
+      ],
+      "dialect": {
+        "hash": "e4c0de2ef4fe",
+        "bytes": 16295
+      }
+    },
+    {
+      "lang": "0189",
+      "variantId": "gpt-5.6-luna",
+      "model": "gpt-5.6-luna",
+      "family": "openai",
+      "caseId": "l0189-worktree-export",
+      "trial": 0,
+      "ok": true,
+      "firstPass": true,
+      "finalCompile": true,
+      "stub": false,
+      "noOutput": false,
+      "fixRounds": 0,
+      "latencyMs": 3196.0855420000007,
+      "inputTokens": 3,
+      "outputTokens": 292,
+      "cost": 0.001755,
+      "warningsFixable": 0,
+      "warningsUnfixable": 0,
+      "turns": 1,
+      "graphRequired": true,
+      "graph": {
+        "pass": true,
+        "turns": [
+          {
+            "turn": 1,
+            "pass": true,
+            "counts": {
+              "fields": 0,
+              "membership": 0,
+              "containment": 0,
+              "endpoints": 0,
+              "inference": 0,
+              "preservation": 0
+            },
+            "problems": [],
+            "viewMatches": true
+          }
+        ],
+        "problems": [],
+        "counts": {
+          "fields": 0,
+          "membership": 0,
+          "containment": 0,
+          "endpoints": 0,
+          "inference": 0,
+          "preservation": 0
+        },
+        "viewMatches": true
+      },
+      "code": "software [\n  module [\n    function id \"read-chart\" name \"read_chart\" path \"records/read.py\" line 40 {}\n  ] id \"records\" name \"Medical records\" {}\n  module [\n    function id \"export-csv\" name \"exportCsv\" path \"export/csv.py\" line 12 {}\n  ] id \"export\" name \"Export\" {}\n  calls from \"export-csv\" to \"read-chart\" {}\n] repo \"fernhill/clinic\" revision \"wt-9a3e1c7-export-2\" time \"2026-12-30T19:55:00Z\" scope \"CSV export (uncommitted)\" expand [\n  \"export\"\n] {}..",
+      "warningBuckets": {},
+      "unknownWarnings": [],
+      "alternativeClaims": null,
+      "converged": true,
+      "turnsToClean": 1,
+      "stuck": false,
+      "turnLog": [
+        {
+          "turn": 1,
+          "fixable": 0,
+          "unfixable": 0,
+          "errors": false,
+          "cost": 0.001755,
+          "latencyMs": 2971.7108339999977,
+          "buckets": {},
+          "warnings": []
+        }
+      ],
+      "dialect": {
+        "hash": "e4c0de2ef4fe",
+        "bytes": 16295
+      }
+    },
+    {
+      "lang": "0189",
+      "variantId": "gpt-5.6-luna",
+      "model": "gpt-5.6-luna",
+      "family": "openai",
+      "caseId": "l0189-worktree-export",
+      "trial": 1,
+      "ok": true,
+      "firstPass": true,
+      "finalCompile": true,
+      "stub": false,
+      "noOutput": false,
+      "fixRounds": 0,
+      "latencyMs": 3029.7287919999944,
+      "inputTokens": 3,
+      "outputTokens": 310,
+      "cost": 0.001863,
+      "warningsFixable": 0,
+      "warningsUnfixable": 0,
+      "turns": 1,
+      "graphRequired": true,
+      "graph": {
+        "pass": true,
+        "turns": [
+          {
+            "turn": 1,
+            "pass": true,
+            "counts": {
+              "fields": 0,
+              "membership": 0,
+              "containment": 0,
+              "endpoints": 0,
+              "inference": 0,
+              "preservation": 0
+            },
+            "problems": [],
+            "viewMatches": true
+          }
+        ],
+        "problems": [],
+        "counts": {
+          "fields": 0,
+          "membership": 0,
+          "containment": 0,
+          "endpoints": 0,
+          "inference": 0,
+          "preservation": 0
+        },
+        "viewMatches": true
+      },
+      "code": "software [\n  module [\n    function id \"read-chart\" name \"read_chart\" path \"records/read.py\" line 40 {}\n  ] id \"records\" name \"Medical records\" {}\n  module [\n    function id \"export-csv\" name \"exportCsv\" path \"export/csv.py\" line 12 {}\n  ] id \"export\" name \"Export\" {}\n  calls from \"export-csv\" to \"read-chart\" {}\n] repo \"fernhill/clinic\" revision \"wt-9a3e1c7-export-2\" time \"2026-12-30T19:55:00Z\" scope \"CSV export (uncommitted)\" expand [\n  \"export\"\n] {}..",
+      "warningBuckets": {},
+      "unknownWarnings": [],
+      "alternativeClaims": null,
+      "converged": true,
+      "turnsToClean": 1,
+      "stuck": false,
+      "turnLog": [
+        {
+          "turn": 1,
+          "fixable": 0,
+          "unfixable": 0,
+          "errors": false,
+          "cost": 0.001863,
+          "latencyMs": 2838.6479580000014,
+          "buckets": {},
+          "warnings": []
+        }
+      ],
+      "dialect": {
+        "hash": "e4c0de2ef4fe",
+        "bytes": 16295
+      }
+    },
+    {
+      "lang": "0189",
+      "variantId": "gpt-5.6-luna",
+      "model": "gpt-5.6-luna",
+      "family": "openai",
+      "caseId": "l0189-worktree-retry",
+      "trial": 0,
+      "ok": true,
+      "firstPass": false,
+      "finalCompile": true,
+      "stub": false,
+      "noOutput": false,
+      "fixRounds": 1,
+      "latencyMs": 4325.535958000008,
+      "inputTokens": 6,
+      "outputTokens": 488,
+      "cost": 0.002934,
+      "warningsFixable": 0,
+      "warningsUnfixable": 0,
+      "turns": 1,
+      "graphRequired": true,
+      "graph": {
+        "pass": false,
+        "turns": [
+          {
+            "turn": 1,
+            "pass": false,
+            "problems": [
+              "not a first-pass compile"
+            ]
+          }
+        ],
+        "problems": [
+          "not a first-pass compile"
+        ],
+        "viewMatches": null
+      },
+      "code": "software [\n  module [\n    function id \"lease\" name \"leaseAgent\" path \"agents/lease.go\" line 58 {}\n  ] id \"agents\" name \"Build agents\" {}\n  module [\n    function id \"backoff\" name \"nextBackoff\" path \"retry/backoff.go\" line 6 {}\n  ] id \"retry\" name \"Retry policy\" role \"New, not committed\" {}\n  calls from \"lease\" to \"backoff\" inferred true {}\n] repo \"cobalt/ci\" revision \"worktree-e41b0d2+retry\" time \"2027-01-01T11:25:00Z\" {}..",
+      "warningBuckets": {},
+      "unknownWarnings": [],
+      "alternativeClaims": null,
+      "converged": true,
+      "turnsToClean": 1,
+      "stuck": false,
+      "turnLog": [
+        {
+          "turn": 1,
+          "fixable": 0,
+          "unfixable": 0,
+          "errors": false,
+          "cost": 0.002934,
+          "latencyMs": 4324.960208000004,
+          "buckets": {},
+          "warnings": []
+        }
+      ],
+      "dialect": {
+        "hash": "e4c0de2ef4fe",
+        "bytes": 16295
+      }
+    },
+    {
+      "lang": "0189",
+      "variantId": "gpt-5.6-luna",
+      "model": "gpt-5.6-luna",
+      "family": "openai",
+      "caseId": "l0189-worktree-retry",
+      "trial": 1,
+      "ok": true,
+      "firstPass": true,
+      "finalCompile": true,
+      "stub": false,
+      "noOutput": false,
+      "fixRounds": 0,
+      "latencyMs": 3545.2564580000035,
+      "inputTokens": 3,
+      "outputTokens": 367,
+      "cost": 0.002205,
+      "warningsFixable": 0,
+      "warningsUnfixable": 0,
+      "turns": 1,
+      "graphRequired": true,
+      "graph": {
+        "pass": false,
+        "turns": [
+          {
+            "turn": 1,
+            "pass": false,
+            "counts": {
+              "fields": 1,
+              "membership": 0,
+              "containment": 0,
+              "endpoints": 0,
+              "inference": 0,
+              "preservation": 0
+            },
+            "problems": [
+              "fields: scope: expected null, got \"Working-tree snapshot\""
+            ],
+            "viewMatches": true
+          }
+        ],
+        "problems": [
+          "fields: scope: expected null, got \"Working-tree snapshot\""
+        ],
+        "counts": {
+          "fields": 1,
+          "membership": 0,
+          "containment": 0,
+          "endpoints": 0,
+          "inference": 0,
+          "preservation": 0
+        },
+        "viewMatches": true
+      },
+      "code": "software [\n  module [\n    function id \"lease\" name \"leaseAgent\" path \"agents/lease.go\" line 58 {}\n  ] id \"agents\" name \"Build agents\" {}\n  module [\n    function id \"backoff\" name \"nextBackoff\" path \"retry/backoff.go\" line 6 {}\n  ] id \"retry\" name \"Retry policy\" role \"New, not committed\" {}\n  calls from \"lease\" to \"backoff\" inferred true {}\n] repo \"cobalt/ci\" revision \"worktree-e41b0d2+retry\" time \"2027-01-01T11:25:00Z\" scope \"Working-tree snapshot\" {}..",
+      "warningBuckets": {},
+      "unknownWarnings": [],
+      "alternativeClaims": null,
+      "converged": true,
+      "turnsToClean": 1,
+      "stuck": false,
+      "turnLog": [
+        {
+          "turn": 1,
+          "fixable": 0,
+          "unfixable": 0,
+          "errors": false,
+          "cost": 0.002205,
+          "latencyMs": 3283.8564999999944,
+          "buckets": {},
+          "warnings": []
+        }
+      ],
+      "dialect": {
+        "hash": "e4c0de2ef4fe",
+        "bytes": 16295
+      }
+    },
+    {
+      "lang": "0189",
+      "variantId": "gpt-5.6-luna",
+      "model": "gpt-5.6-luna",
+      "family": "openai",
+      "caseId": "l0189-lang-es-ventas",
+      "trial": 0,
+      "ok": true,
+      "firstPass": true,
+      "finalCompile": true,
+      "stub": false,
+      "noOutput": false,
+      "fixRounds": 0,
+      "latencyMs": 3207.4881669999886,
+      "inputTokens": 3,
+      "outputTokens": 370,
+      "cost": 0.002223,
+      "warningsFixable": 0,
+      "warningsUnfixable": 0,
+      "turns": 1,
+      "graphRequired": true,
+      "graph": {
+        "pass": true,
+        "turns": [
+          {
+            "turn": 1,
+            "pass": true,
+            "counts": {
+              "fields": 0,
+              "membership": 0,
+              "containment": 0,
+              "endpoints": 0,
+              "inference": 0,
+              "preservation": 0
+            },
+            "problems": [],
+            "viewMatches": true
+          }
+        ],
+        "problems": [],
+        "counts": {
+          "fields": 0,
+          "membership": 0,
+          "containment": 0,
+          "endpoints": 0,
+          "inference": 0,
+          "preservation": 0
+        },
+        "viewMatches": true
+      },
+      "deaccented": false,
+      "code": "software [\n  module [\n    function id \"cobrar\" name \"cobrarVenta\" path \"src/caja/cobrar.ts\" line 21 {}\n  ] id \"caja\" name \"Caja registradora\" role \"Cobros en tienda\" {}\n  module [\n    function id \"descontar\" name \"descontarExistencias\" path \"src/inventario/existencias.ts\" line 48 {}\n  ] id \"inventario\" name \"Inventario\" {}\n  module [\n    function id \"timbrar\" name \"timbrarFactura\" path \"src/facturacion/timbrar.ts\" line 9 {}\n  ] id \"facturacion\" name \"Facturación electrónica\" {}\n  calls from \"cobrar\" to \"descontar\" {}\n  calls from \"cobrar\" to \"timbrar\" {}\n] repo \"alameda/tienda\" revision \"4e2a9d1\" time \"2026-12-30T12:00:00-06:00\" scope \"Flujo de ventas\" level FUNCTION {}..",
+      "warningBuckets": {},
+      "unknownWarnings": [],
+      "alternativeClaims": null,
+      "converged": true,
+      "turnsToClean": 1,
+      "stuck": false,
+      "turnLog": [
+        {
+          "turn": 1,
+          "fixable": 0,
+          "unfixable": 0,
+          "errors": false,
+          "cost": 0.002223,
+          "latencyMs": 3019.04187500001,
+          "buckets": {},
+          "warnings": []
+        }
+      ],
+      "dialect": {
+        "hash": "e4c0de2ef4fe",
+        "bytes": 16295
+      }
+    },
+    {
+      "lang": "0189",
+      "variantId": "gpt-5.6-luna",
+      "model": "gpt-5.6-luna",
+      "family": "openai",
+      "caseId": "l0189-lang-es-ventas",
+      "trial": 1,
+      "ok": true,
+      "firstPass": true,
+      "finalCompile": true,
+      "stub": false,
+      "noOutput": false,
+      "fixRounds": 0,
+      "latencyMs": 3478.0645000000077,
+      "inputTokens": 3,
+      "outputTokens": 343,
+      "cost": 0.002061,
+      "warningsFixable": 0,
+      "warningsUnfixable": 0,
+      "turns": 1,
+      "graphRequired": true,
+      "graph": {
+        "pass": true,
+        "turns": [
+          {
+            "turn": 1,
+            "pass": true,
+            "counts": {
+              "fields": 0,
+              "membership": 0,
+              "containment": 0,
+              "endpoints": 0,
+              "inference": 0,
+              "preservation": 0
+            },
+            "problems": [],
+            "viewMatches": true
+          }
+        ],
+        "problems": [],
+        "counts": {
+          "fields": 0,
+          "membership": 0,
+          "containment": 0,
+          "endpoints": 0,
+          "inference": 0,
+          "preservation": 0
+        },
+        "viewMatches": true
+      },
+      "deaccented": false,
+      "code": "software [\n  module [\n    function id \"cobrar\" name \"cobrarVenta\" path \"src/caja/cobrar.ts\" line 21 {}\n  ] id \"caja\" name \"Caja registradora\" role \"Cobros en tienda\" {}\n  module [\n    function id \"descontar\" name \"descontarExistencias\" path \"src/inventario/existencias.ts\" line 48 {}\n  ] id \"inventario\" name \"Inventario\" {}\n  module [\n    function id \"timbrar\" name \"timbrarFactura\" path \"src/facturacion/timbrar.ts\" line 9 {}\n  ] id \"facturacion\" name \"Facturación electrónica\" {}\n  calls from \"cobrar\" to \"descontar\" {}\n  calls from \"cobrar\" to \"timbrar\" {}\n] repo \"alameda/tienda\" revision \"4e2a9d1\" time \"2026-12-30T12:00:00-06:00\" scope \"Flujo de ventas\" level FUNCTION {}..",
+      "warningBuckets": {},
+      "unknownWarnings": [],
+      "alternativeClaims": null,
+      "converged": true,
+      "turnsToClean": 1,
+      "stuck": false,
+      "turnLog": [
+        {
+          "turn": 1,
+          "fixable": 0,
+          "unfixable": 0,
+          "errors": false,
+          "cost": 0.002061,
+          "latencyMs": 3117.965916999994,
+          "buckets": {},
+          "warnings": []
+        }
+      ],
+      "dialect": {
+        "hash": "e4c0de2ef4fe",
+        "bytes": 16295
+      }
+    },
+    {
+      "lang": "0189",
+      "variantId": "gpt-5.6-luna",
+      "model": "gpt-5.6-luna",
+      "family": "openai",
+      "caseId": "l0189-lang-pt-agenda",
+      "trial": 0,
+      "ok": true,
+      "firstPass": true,
+      "finalCompile": true,
+      "stub": false,
+      "noOutput": false,
+      "fixRounds": 0,
+      "latencyMs": 3084.5018750000017,
+      "inputTokens": 3,
+      "outputTokens": 334,
+      "cost": 0.002007,
+      "warningsFixable": 0,
+      "warningsUnfixable": 0,
+      "turns": 1,
+      "graphRequired": true,
+      "graph": {
+        "pass": true,
+        "turns": [
+          {
+            "turn": 1,
+            "pass": true,
+            "counts": {
+              "fields": 0,
+              "membership": 0,
+              "containment": 0,
+              "endpoints": 0,
+              "inference": 0,
+              "preservation": 0
+            },
+            "problems": [],
+            "viewMatches": true
+          }
+        ],
+        "problems": [],
+        "counts": {
+          "fields": 0,
+          "membership": 0,
+          "containment": 0,
+          "endpoints": 0,
+          "inference": 0,
+          "preservation": 0
+        },
+        "viewMatches": true
+      },
+      "deaccented": false,
+      "code": "software [\n  module [\n    function id \"pedir\" name \"pedirConsulta\" path \"app/marcacao/pedir.py\" line 17 {}\n  ] id \"marcacao\" name \"Marcação\" role \"Pedidos dos pacientes\" {}\n  module [\n    function id \"vagas\" name \"horariosLivres\" path \"app/medicos/horarios.py\" line 52 {}\n  ] id \"medicos\" name \"Médicos e horários\" {}\n  calls from \"pedir\" to \"vagas\" {}\n] repo \"pedra/agenda\" revision \"d18c5b2\" time \"2026-12-29T14:30:00-03:00\" scope \"Marcação de consultas\" expand [\n  \"marcacao\"\n] {}..",
+      "warningBuckets": {},
+      "unknownWarnings": [],
+      "alternativeClaims": null,
+      "converged": true,
+      "turnsToClean": 1,
+      "stuck": false,
+      "turnLog": [
+        {
+          "turn": 1,
+          "fixable": 0,
+          "unfixable": 0,
+          "errors": false,
+          "cost": 0.002007,
+          "latencyMs": 2843.403707999998,
+          "buckets": {},
+          "warnings": []
+        }
+      ],
+      "dialect": {
+        "hash": "e4c0de2ef4fe",
+        "bytes": 16295
+      }
+    },
+    {
+      "lang": "0189",
+      "variantId": "gpt-5.6-luna",
+      "model": "gpt-5.6-luna",
+      "family": "openai",
+      "caseId": "l0189-lang-pt-agenda",
+      "trial": 1,
+      "ok": true,
+      "firstPass": true,
+      "finalCompile": true,
+      "stub": false,
+      "noOutput": false,
+      "fixRounds": 0,
+      "latencyMs": 3736.6421249999985,
+      "inputTokens": 3,
+      "outputTokens": 389,
+      "cost": 0.002337,
+      "warningsFixable": 0,
+      "warningsUnfixable": 0,
+      "turns": 1,
+      "graphRequired": true,
+      "graph": {
+        "pass": true,
+        "turns": [
+          {
+            "turn": 1,
+            "pass": true,
+            "counts": {
+              "fields": 0,
+              "membership": 0,
+              "containment": 0,
+              "endpoints": 0,
+              "inference": 0,
+              "preservation": 0
+            },
+            "problems": [],
+            "viewMatches": true
+          }
+        ],
+        "problems": [],
+        "counts": {
+          "fields": 0,
+          "membership": 0,
+          "containment": 0,
+          "endpoints": 0,
+          "inference": 0,
+          "preservation": 0
+        },
+        "viewMatches": true
+      },
+      "deaccented": false,
+      "code": "software [\n  module [\n    function id \"pedir\" name \"pedirConsulta\" path \"app/marcacao/pedir.py\" line 17 {}\n  ] id \"marcacao\" name \"Marcação\" role \"Pedidos dos pacientes\" {}\n  module [\n    function id \"vagas\" name \"horariosLivres\" path \"app/medicos/horarios.py\" line 52 {}\n  ] id \"medicos\" name \"Médicos e horários\" {}\n  calls from \"pedir\" to \"vagas\" {}\n] repo \"pedra/agenda\" revision \"d18c5b2\" time \"2026-12-29T14:30:00-03:00\" scope \"Marcação de consultas\" expand [\n  \"marcacao\"\n] {}..",
+      "warningBuckets": {},
+      "unknownWarnings": [],
+      "alternativeClaims": null,
+      "converged": true,
+      "turnsToClean": 1,
+      "stuck": false,
+      "turnLog": [
+        {
+          "turn": 1,
+          "fixable": 0,
+          "unfixable": 0,
+          "errors": false,
+          "cost": 0.002337,
+          "latencyMs": 3553.3992499999877,
+          "buckets": {},
+          "warnings": []
+        }
+      ],
+      "dialect": {
+        "hash": "e4c0de2ef4fe",
+        "bytes": 16295
+      }
+    },
+    {
+      "lang": "0189",
+      "variantId": "gpt-5.6-luna",
+      "model": "gpt-5.6-luna",
+      "family": "openai",
+      "caseId": "l0189-lang-ja-kitchen",
+      "trial": 0,
+      "ok": true,
+      "firstPass": true,
+      "finalCompile": true,
+      "stub": false,
+      "noOutput": false,
+      "fixRounds": 0,
+      "latencyMs": 2917.1280419999966,
+      "inputTokens": 3,
+      "outputTokens": 313,
+      "cost": 0.001881,
+      "warningsFixable": 0,
+      "warningsUnfixable": 0,
+      "turns": 1,
+      "graphRequired": true,
+      "graph": {
+        "pass": true,
+        "turns": [
+          {
+            "turn": 1,
+            "pass": true,
+            "counts": {
+              "fields": 0,
+              "membership": 0,
+              "containment": 0,
+              "endpoints": 0,
+              "inference": 0,
+              "preservation": 0
+            },
+            "problems": [],
+            "viewMatches": true
+          }
+        ],
+        "problems": [],
+        "counts": {
+          "fields": 0,
+          "membership": 0,
+          "containment": 0,
+          "endpoints": 0,
+          "inference": 0,
+          "preservation": 0
+        },
+        "viewMatches": true
+      },
+      "code": "software [\n  module [\n    function id \"take-order\" name \"takeOrder\" path \"src/order/take.ts\" line 11 {}\n  ] id \"order\" name \"注文受付\" role \"席からの注文\" {}\n  module [\n    function id \"show-ticket\" name \"showTicket\" path \"src/kitchen/ticket.ts\" line 34 {}\n  ] id \"kitchen\" name \"キッチン表示\" {}\n  module [\n    function id \"settle\" name \"settleBill\" path \"src/pay/settle.ts\" line 7 {}\n  ] id \"pay\" name \"会計\" {}\n  calls from \"take-order\" to \"show-ticket\" {}\n  calls from \"take-order\" to \"settle\" inferred true {}\n] repo \"kumo/shokudo\" revision \"6a0f3e8\" time \"2026-12-31T18:00:00+09:00\" scope \"注文からキッチンまで\" level FUNCTION {}..",
+      "warningBuckets": {},
+      "unknownWarnings": [],
+      "alternativeClaims": null,
+      "converged": true,
+      "turnsToClean": 1,
+      "stuck": false,
+      "turnLog": [
+        {
+          "turn": 1,
+          "fixable": 0,
+          "unfixable": 0,
+          "errors": false,
+          "cost": 0.001881,
+          "latencyMs": 2690.769708000007,
+          "buckets": {},
+          "warnings": []
+        }
+      ],
+      "dialect": {
+        "hash": "e4c0de2ef4fe",
+        "bytes": 16295
+      }
+    },
+    {
+      "lang": "0189",
+      "variantId": "gpt-5.6-luna",
+      "model": "gpt-5.6-luna",
+      "family": "openai",
+      "caseId": "l0189-lang-ja-kitchen",
+      "trial": 1,
+      "ok": true,
+      "firstPass": true,
+      "finalCompile": true,
+      "stub": false,
+      "noOutput": false,
+      "fixRounds": 0,
+      "latencyMs": 3044.704415999993,
+      "inputTokens": 3,
+      "outputTokens": 318,
+      "cost": 0.001911,
+      "warningsFixable": 0,
+      "warningsUnfixable": 0,
+      "turns": 1,
+      "graphRequired": true,
+      "graph": {
+        "pass": true,
+        "turns": [
+          {
+            "turn": 1,
+            "pass": true,
+            "counts": {
+              "fields": 0,
+              "membership": 0,
+              "containment": 0,
+              "endpoints": 0,
+              "inference": 0,
+              "preservation": 0
+            },
+            "problems": [],
+            "viewMatches": true
+          }
+        ],
+        "problems": [],
+        "counts": {
+          "fields": 0,
+          "membership": 0,
+          "containment": 0,
+          "endpoints": 0,
+          "inference": 0,
+          "preservation": 0
+        },
+        "viewMatches": true
+      },
+      "code": "software [\n  module [\n    function id \"take-order\" name \"takeOrder\" path \"src/order/take.ts\" line 11 {}\n  ] id \"order\" name \"注文受付\" role \"席からの注文\" {}\n  module [\n    function id \"show-ticket\" name \"showTicket\" path \"src/kitchen/ticket.ts\" line 34 {}\n  ] id \"kitchen\" name \"キッチン表示\" {}\n  module [\n    function id \"settle\" name \"settleBill\" path \"src/pay/settle.ts\" line 7 {}\n  ] id \"pay\" name \"会計\" {}\n  calls from \"take-order\" to \"show-ticket\" {}\n  calls from \"take-order\" to \"settle\" inferred true {}\n] repo \"kumo/shokudo\" revision \"6a0f3e8\" time \"2026-12-31T18:00:00+09:00\" scope \"注文からキッチンまで\" level FUNCTION {}..",
+      "warningBuckets": {},
+      "unknownWarnings": [],
+      "alternativeClaims": null,
+      "converged": true,
+      "turnsToClean": 1,
+      "stuck": false,
+      "turnLog": [
+        {
+          "turn": 1,
+          "fixable": 0,
+          "unfixable": 0,
+          "errors": false,
+          "cost": 0.001911,
+          "latencyMs": 2851.311083000008,
+          "buckets": {},
+          "warnings": []
+        }
+      ],
+      "dialect": {
+        "hash": "e4c0de2ef4fe",
+        "bytes": 16295
+      }
+    },
+    {
+      "lang": "0189",
+      "variantId": "gpt-5.6-luna",
+      "model": "gpt-5.6-luna",
+      "family": "openai",
+      "caseId": "l0189-turns-move",
+      "trial": 0,
+      "ok": true,
+      "firstPass": true,
+      "finalCompile": true,
+      "stub": false,
+      "noOutput": false,
+      "fixRounds": 0,
+      "latencyMs": 6564.341167000006,
+      "inputTokens": 6,
+      "outputTokens": 726,
+      "cost": 0.0043619999999999996,
+      "warningsFixable": 0,
+      "warningsUnfixable": 0,
+      "turns": 1,
+      "graphRequired": true,
+      "graph": {
+        "pass": true,
+        "turns": [
+          {
+            "turn": 1,
+            "pass": true,
+            "counts": {
+              "fields": 0,
+              "membership": 0,
+              "containment": 0,
+              "endpoints": 0,
+              "inference": 0,
+              "preservation": 0
+            },
+            "problems": [],
+            "viewMatches": true
+          },
+          {
+            "turn": 2,
+            "pass": true,
+            "counts": {
+              "fields": 0,
+              "membership": 0,
+              "containment": 0,
+              "endpoints": 0,
+              "inference": 0,
+              "preservation": 0
+            },
+            "problems": [],
+            "viewMatches": true
+          }
+        ],
+        "problems": [],
+        "counts": {
+          "fields": 0,
+          "membership": 0,
+          "containment": 0,
+          "endpoints": 0,
+          "inference": 0,
+          "preservation": 0
+        },
+        "viewMatches": true
+      },
+      "deaccented": false,
+      "code": "software [\n  module [\n    function id \"neuer-auftrag\" name \"neuerAuftrag\" path \"src/auftrag/neu.ts\" line 14 {}\n    function id \"rechnung-stellen\" name \"rechnungStellen\" path \"src/auftrag/rechnung.ts\" line 66 {}\n  ] id \"auftrag\" name \"Aufträge\" role \"Werkstattaufträge\" {}\n  module [\n    function id \"teil-buchen\" name \"teilBuchen\" path \"src/lager/buchen.ts\" line 29 {}\n  ] id \"lager\" name \"Ersatzteillager\" {}\n  module [] id \"rechnung\" name \"Rechnungen\" {}\n  calls from \"neuer-auftrag\" to \"teil-buchen\" {}\n  calls from \"rechnung-stellen\" to \"teil-buchen\" inferred true {}\n] repo \"berg/werkstatt\" revision \"f2c7a90\" time \"2026-12-28T07:45:00+01:00\" scope \"Aufträge und Rechnungen\" expand [\n  \"auftrag\"\n] {}..",
+      "warningBuckets": {},
+      "unknownWarnings": [],
+      "alternativeClaims": null,
+      "converged": true,
+      "turnsToClean": 1,
+      "stuck": false,
+      "turnLog": [
+        {
+          "turn": 1,
+          "fixable": 0,
+          "unfixable": 0,
+          "errors": false,
+          "cost": 0.002097,
+          "latencyMs": 2676.186874999985,
+          "buckets": {},
+          "warnings": []
+        }
+      ],
+      "dialect": {
+        "hash": "e4c0de2ef4fe",
+        "bytes": 16295
+      }
+    },
+    {
+      "lang": "0189",
+      "variantId": "gpt-5.6-luna",
+      "model": "gpt-5.6-luna",
+      "family": "openai",
+      "caseId": "l0189-turns-move",
+      "trial": 1,
+      "ok": true,
+      "firstPass": true,
+      "finalCompile": true,
+      "stub": false,
+      "noOutput": false,
+      "fixRounds": 0,
+      "latencyMs": 6259.902792000008,
+      "inputTokens": 6,
+      "outputTokens": 729,
+      "cost": 0.00438,
+      "warningsFixable": 0,
+      "warningsUnfixable": 0,
+      "turns": 1,
+      "graphRequired": true,
+      "graph": {
+        "pass": true,
+        "turns": [
+          {
+            "turn": 1,
+            "pass": true,
+            "counts": {
+              "fields": 0,
+              "membership": 0,
+              "containment": 0,
+              "endpoints": 0,
+              "inference": 0,
+              "preservation": 0
+            },
+            "problems": [],
+            "viewMatches": true
+          },
+          {
+            "turn": 2,
+            "pass": true,
+            "counts": {
+              "fields": 0,
+              "membership": 0,
+              "containment": 0,
+              "endpoints": 0,
+              "inference": 0,
+              "preservation": 0
+            },
+            "problems": [],
+            "viewMatches": true
+          }
+        ],
+        "problems": [],
+        "counts": {
+          "fields": 0,
+          "membership": 0,
+          "containment": 0,
+          "endpoints": 0,
+          "inference": 0,
+          "preservation": 0
+        },
+        "viewMatches": true
+      },
+      "deaccented": false,
+      "code": "software [\n  module [\n    function id \"neuer-auftrag\" name \"neuerAuftrag\" path \"src/auftrag/neu.ts\" line 14 {}\n    function id \"rechnung-stellen\" name \"rechnungStellen\" path \"src/auftrag/rechnung.ts\" line 66 {}\n  ] id \"auftrag\" name \"Aufträge\" role \"Werkstattaufträge\" {}\n  module [\n    function id \"teil-buchen\" name \"teilBuchen\" path \"src/lager/buchen.ts\" line 29 {}\n  ] id \"lager\" name \"Ersatzteillager\" {}\n  module [] id \"rechnung\" name \"Rechnungen\" {}\n  calls from \"neuer-auftrag\" to \"teil-buchen\" {}\n  calls from \"rechnung-stellen\" to \"teil-buchen\" inferred true {}\n] repo \"berg/werkstatt\" revision \"f2c7a90\" time \"2026-12-28T07:45:00+01:00\" scope \"Aufträge und Rechnungen\" expand [\n  \"auftrag\"\n] {}..",
+      "warningBuckets": {},
+      "unknownWarnings": [],
+      "alternativeClaims": null,
+      "converged": true,
+      "turnsToClean": 1,
+      "stuck": false,
+      "turnLog": [
+        {
+          "turn": 1,
+          "fixable": 0,
+          "unfixable": 0,
+          "errors": false,
+          "cost": 0.002103,
+          "latencyMs": 3019.0305420000223,
+          "buckets": {},
+          "warnings": []
+        }
+      ],
+      "dialect": {
+        "hash": "e4c0de2ef4fe",
+        "bytes": 16295
+      }
+    },
+    {
+      "lang": "0189",
+      "variantId": "gpt-5.6-luna",
+      "model": "gpt-5.6-luna",
+      "family": "openai",
+      "caseId": "l0189-turns-label-rename",
+      "trial": 0,
+      "ok": true,
+      "firstPass": true,
+      "finalCompile": true,
+      "stub": false,
+      "noOutput": false,
+      "fixRounds": 0,
+      "latencyMs": 5902.212832999998,
+      "inputTokens": 6,
+      "outputTokens": 571,
+      "cost": 0.003432,
+      "warningsFixable": 0,
+      "warningsUnfixable": 0,
+      "turns": 1,
+      "graphRequired": true,
+      "graph": {
+        "pass": true,
+        "turns": [
+          {
+            "turn": 1,
+            "pass": true,
+            "counts": {
+              "fields": 0,
+              "membership": 0,
+              "containment": 0,
+              "endpoints": 0,
+              "inference": 0,
+              "preservation": 0
+            },
+            "problems": [],
+            "viewMatches": true
+          },
+          {
+            "turn": 2,
+            "pass": true,
+            "counts": {
+              "fields": 0,
+              "membership": 0,
+              "containment": 0,
+              "endpoints": 0,
+              "inference": 0,
+              "preservation": 0
+            },
+            "problems": [],
+            "viewMatches": true
+          }
+        ],
+        "problems": [],
+        "counts": {
+          "fields": 0,
+          "membership": 0,
+          "containment": 0,
+          "endpoints": 0,
+          "inference": 0,
+          "preservation": 0
+        },
+        "viewMatches": true
+      },
+      "code": "software [\n  module [\n    function id \"due-trains\" name \"dueTrains\" path \"fleet/due.swift\" line 20 {}\n  ] id \"fleet\" name \"Fleet\" {}\n  module [\n    function id \"record-check\" name \"recordCheck\" path \"inspect/record.swift\" line 45 {}\n  ] id \"inspect\" name \"Inspections\" role \"Daily checks\" {}\n  module [\n    function id \"order-part\" name \"orderPart\" path \"parts/order.swift\" line 12 {}\n  ] id \"parts\" name \"Parts orders\" {}\n  calls from \"due-trains\" to \"record-check\" {}\n  calls from \"record-check\" to \"order-part\" {}\n] repo \"lumenrail/depot\" revision \"19d4b6f\" time \"2026-12-30T10:30:00Z\" scope \"Train maintenance\" {}..",
+      "warningBuckets": {},
+      "unknownWarnings": [],
+      "alternativeClaims": null,
+      "converged": true,
+      "turnsToClean": 1,
+      "stuck": false,
+      "turnLog": [
+        {
+          "turn": 1,
+          "fixable": 0,
+          "unfixable": 0,
+          "errors": false,
+          "cost": 0.001719,
+          "latencyMs": 2389.7303339999926,
+          "buckets": {},
+          "warnings": []
+        }
+      ],
+      "dialect": {
+        "hash": "e4c0de2ef4fe",
+        "bytes": 16295
+      }
+    },
+    {
+      "lang": "0189",
+      "variantId": "gpt-5.6-luna",
+      "model": "gpt-5.6-luna",
+      "family": "openai",
+      "caseId": "l0189-turns-label-rename",
+      "trial": 1,
+      "ok": true,
+      "firstPass": true,
+      "finalCompile": true,
+      "stub": false,
+      "noOutput": false,
+      "fixRounds": 0,
+      "latencyMs": 5256.794832999993,
+      "inputTokens": 6,
+      "outputTokens": 563,
+      "cost": 0.003384,
+      "warningsFixable": 0,
+      "warningsUnfixable": 0,
+      "turns": 1,
+      "graphRequired": true,
+      "graph": {
+        "pass": true,
+        "turns": [
+          {
+            "turn": 1,
+            "pass": true,
+            "counts": {
+              "fields": 0,
+              "membership": 0,
+              "containment": 0,
+              "endpoints": 0,
+              "inference": 0,
+              "preservation": 0
+            },
+            "problems": [],
+            "viewMatches": true
+          },
+          {
+            "turn": 2,
+            "pass": true,
+            "counts": {
+              "fields": 0,
+              "membership": 0,
+              "containment": 0,
+              "endpoints": 0,
+              "inference": 0,
+              "preservation": 0
+            },
+            "problems": [],
+            "viewMatches": true
+          }
+        ],
+        "problems": [],
+        "counts": {
+          "fields": 0,
+          "membership": 0,
+          "containment": 0,
+          "endpoints": 0,
+          "inference": 0,
+          "preservation": 0
+        },
+        "viewMatches": true
+      },
+      "code": "software [\n  module [\n    function id \"due-trains\" name \"dueTrains\" path \"fleet/due.swift\" line 20 {}\n  ] id \"fleet\" name \"Fleet\" {}\n  module [\n    function id \"record-check\" name \"recordCheck\" path \"inspect/record.swift\" line 45 {}\n  ] id \"inspect\" name \"Inspections\" role \"Daily checks\" {}\n  module [\n    function id \"order-part\" name \"orderPart\" path \"parts/order.swift\" line 12 {}\n  ] id \"parts\" name \"Parts orders\" {}\n  calls from \"due-trains\" to \"record-check\" {}\n  calls from \"record-check\" to \"order-part\" {}\n] repo \"lumenrail/depot\" revision \"19d4b6f\" time \"2026-12-30T10:30:00Z\" scope \"Train maintenance\" {}..",
+      "warningBuckets": {},
+      "unknownWarnings": [],
+      "alternativeClaims": null,
+      "converged": true,
+      "turnsToClean": 1,
+      "stuck": false,
+      "turnLog": [
+        {
+          "turn": 1,
+          "fixable": 0,
+          "unfixable": 0,
+          "errors": false,
+          "cost": 0.001707,
+          "latencyMs": 2448.9746670000022,
+          "buckets": {},
+          "warnings": []
+        }
+      ],
+      "dialect": {
+        "hash": "e4c0de2ef4fe",
+        "bytes": 16295
+      }
+    },
+    {
+      "lang": "0189",
+      "variantId": "gpt-5.6-luna",
+      "model": "gpt-5.6-luna",
+      "family": "openai",
+      "caseId": "l0189-turns-widen",
+      "trial": 0,
+      "ok": true,
+      "firstPass": true,
+      "finalCompile": true,
+      "stub": false,
+      "noOutput": false,
+      "fixRounds": 0,
+      "latencyMs": 7018.333917000011,
+      "inputTokens": 6,
+      "outputTokens": 627,
+      "cost": 0.0037679999999999996,
+      "warningsFixable": 0,
+      "warningsUnfixable": 0,
+      "turns": 1,
+      "graphRequired": true,
+      "graph": {
+        "pass": true,
+        "turns": [
+          {
+            "turn": 1,
+            "pass": true,
+            "counts": {
+              "fields": 0,
+              "membership": 0,
+              "containment": 0,
+              "endpoints": 0,
+              "inference": 0,
+              "preservation": 0
+            },
+            "problems": [],
+            "viewMatches": true
+          },
+          {
+            "turn": 2,
+            "pass": true,
+            "counts": {
+              "fields": 0,
+              "membership": 0,
+              "containment": 0,
+              "endpoints": 0,
+              "inference": 0,
+              "preservation": 0
+            },
+            "problems": [],
+            "viewMatches": true
+          }
+        ],
+        "problems": [],
+        "counts": {
+          "fields": 0,
+          "membership": 0,
+          "containment": 0,
+          "endpoints": 0,
+          "inference": 0,
+          "preservation": 0
+        },
+        "viewMatches": true
+      },
+      "code": "software [\n  module [\n    function id \"plan-route\" name \"planRoute\" path \"planner/plan.cpp\" line 88 {}\n  ] id \"planner\" name \"Route planner\" {}\n  module [\n    function id \"shortest\" name \"shortestPath\" path \"graph/dijkstra.cpp\" line 14 {}\n  ] id \"graph\" name \"Road graph\" {}\n  calls from \"plan-route\" to \"shortest\" {}\n] repo \"atlas/routing\" revision \"5c3e8a2\" time \"2026-12-31T09:00:00Z\" scope \"Route planning\" level FUNCTION {}..",
+      "warningBuckets": {},
+      "unknownWarnings": [],
+      "alternativeClaims": null,
+      "converged": true,
+      "turnsToClean": 1,
+      "stuck": false,
+      "turnLog": [
+        {
+          "turn": 1,
+          "fixable": 0,
+          "unfixable": 0,
+          "errors": false,
+          "cost": 0.001557,
+          "latencyMs": 2706.46891700002,
+          "buckets": {},
+          "warnings": []
+        }
+      ],
+      "dialect": {
+        "hash": "e4c0de2ef4fe",
+        "bytes": 16295
+      }
+    },
+    {
+      "lang": "0189",
+      "variantId": "gpt-5.6-luna",
+      "model": "gpt-5.6-luna",
+      "family": "openai",
+      "caseId": "l0189-turns-widen",
+      "trial": 1,
+      "ok": true,
+      "firstPass": true,
+      "finalCompile": true,
+      "stub": false,
+      "noOutput": false,
+      "fixRounds": 0,
+      "latencyMs": 6977.187000000005,
+      "inputTokens": 6,
+      "outputTokens": 729,
+      "cost": 0.00438,
+      "warningsFixable": 0,
+      "warningsUnfixable": 0,
+      "turns": 1,
+      "graphRequired": true,
+      "graph": {
+        "pass": true,
+        "turns": [
+          {
+            "turn": 1,
+            "pass": true,
+            "counts": {
+              "fields": 0,
+              "membership": 0,
+              "containment": 0,
+              "endpoints": 0,
+              "inference": 0,
+              "preservation": 0
+            },
+            "problems": [],
+            "viewMatches": true
+          },
+          {
+            "turn": 2,
+            "pass": true,
+            "counts": {
+              "fields": 0,
+              "membership": 0,
+              "containment": 0,
+              "endpoints": 0,
+              "inference": 0,
+              "preservation": 0
+            },
+            "problems": [],
+            "viewMatches": true
+          }
+        ],
+        "problems": [],
+        "counts": {
+          "fields": 0,
+          "membership": 0,
+          "containment": 0,
+          "endpoints": 0,
+          "inference": 0,
+          "preservation": 0
+        },
+        "viewMatches": true
+      },
+      "code": "software [\n  module [\n    function id \"plan-route\" name \"planRoute\" path \"planner/plan.cpp\" line 88 {}\n  ] id \"planner\" name \"Route planner\" {}\n  module [\n    function id \"shortest\" name \"shortestPath\" path \"graph/dijkstra.cpp\" line 14 {}\n  ] id \"graph\" name \"Road graph\" {}\n  calls from \"plan-route\" to \"shortest\" {}\n] repo \"atlas/routing\" revision \"5c3e8a2\" time \"2026-12-31T09:00:00Z\" scope \"Route planning\" level FUNCTION {}..",
+      "warningBuckets": {},
+      "unknownWarnings": [],
+      "alternativeClaims": null,
+      "converged": true,
+      "turnsToClean": 1,
+      "stuck": false,
+      "turnLog": [
+        {
+          "turn": 1,
+          "fixable": 0,
+          "unfixable": 0,
+          "errors": false,
+          "cost": 0.002199,
+          "latencyMs": 3535.206999999995,
+          "buckets": {},
+          "warnings": []
+        }
+      ],
+      "dialect": {
+        "hash": "e4c0de2ef4fe",
+        "bytes": 16295
+      }
+    },
+    {
+      "lang": "0189",
+      "variantId": "gpt-5.6-luna",
+      "model": "gpt-5.6-luna",
+      "family": "openai",
+      "caseId": "l0189-turns-narrow",
+      "trial": 0,
+      "ok": true,
+      "firstPass": true,
+      "finalCompile": true,
+      "stub": false,
+      "noOutput": false,
+      "fixRounds": 0,
+      "latencyMs": 6290.200582999998,
+      "inputTokens": 6,
+      "outputTokens": 541,
+      "cost": 0.0032519999999999997,
+      "warningsFixable": 0,
+      "warningsUnfixable": 0,
+      "turns": 1,
+      "graphRequired": true,
+      "graph": {
+        "pass": true,
+        "turns": [
+          {
+            "turn": 1,
+            "pass": true,
+            "counts": {
+              "fields": 0,
+              "membership": 0,
+              "containment": 0,
+              "endpoints": 0,
+              "inference": 0,
+              "preservation": 0
+            },
+            "problems": [],
+            "viewMatches": true
+          },
+          {
+            "turn": 2,
+            "pass": true,
+            "counts": {
+              "fields": 0,
+              "membership": 0,
+              "containment": 0,
+              "endpoints": 0,
+              "inference": 0,
+              "preservation": 0
+            },
+            "problems": [],
+            "viewMatches": true
+          }
+        ],
+        "problems": [],
+        "counts": {
+          "fields": 0,
+          "membership": 0,
+          "containment": 0,
+          "endpoints": 0,
+          "inference": 0,
+          "preservation": 0
+        },
+        "viewMatches": true
+      },
+      "code": "software [\n  module [\n    function id \"place\" name \"placeOrder\" path \"lib/orders/place.ex\" line 9 {}\n  ] id \"orders\" name \"Orders\" {}\n  module [\n    function id \"bake-slot\" name \"reserveBakeSlot\" path \"lib/ovens/slots.ex\" line 40 {}\n  ] id \"ovens\" name \"Oven schedule\" {}\n  module [\n    function id \"dispatch\" name \"dispatchVan\" path \"lib/delivery/dispatch.ex\" line 22 {}\n  ] id \"delivery\" name \"Delivery vans\" {}\n  calls from \"place\" to \"bake-slot\" {}\n  calls from \"bake-slot\" to \"dispatch\" {}\n] repo \"willow/bakery\" revision \"ae04c19\" time \"2026-12-27T16:20:00Z\" scope \"Orders, baking and delivery\" {}..",
+      "warningBuckets": {},
+      "unknownWarnings": [],
+      "alternativeClaims": null,
+      "converged": true,
+      "turnsToClean": 1,
+      "stuck": false,
+      "turnLog": [
+        {
+          "turn": 1,
+          "fixable": 0,
+          "unfixable": 0,
+          "errors": false,
+          "cost": 0.001635,
+          "latencyMs": 2520.4812499999825,
+          "buckets": {},
+          "warnings": []
+        }
+      ],
+      "dialect": {
+        "hash": "e4c0de2ef4fe",
+        "bytes": 16295
+      }
+    },
+    {
+      "lang": "0189",
+      "variantId": "gpt-5.6-luna",
+      "model": "gpt-5.6-luna",
+      "family": "openai",
+      "caseId": "l0189-turns-narrow",
+      "trial": 1,
+      "ok": true,
+      "firstPass": true,
+      "finalCompile": true,
+      "stub": false,
+      "noOutput": false,
+      "fixRounds": 0,
+      "latencyMs": 5611.578792000015,
+      "inputTokens": 6,
+      "outputTokens": 599,
+      "cost": 0.0036,
+      "warningsFixable": 0,
+      "warningsUnfixable": 0,
+      "turns": 1,
+      "graphRequired": true,
+      "graph": {
+        "pass": true,
+        "turns": [
+          {
+            "turn": 1,
+            "pass": true,
+            "counts": {
+              "fields": 0,
+              "membership": 0,
+              "containment": 0,
+              "endpoints": 0,
+              "inference": 0,
+              "preservation": 0
+            },
+            "problems": [],
+            "viewMatches": true
+          },
+          {
+            "turn": 2,
+            "pass": true,
+            "counts": {
+              "fields": 0,
+              "membership": 0,
+              "containment": 0,
+              "endpoints": 0,
+              "inference": 0,
+              "preservation": 0
+            },
+            "problems": [],
+            "viewMatches": true
+          }
+        ],
+        "problems": [],
+        "counts": {
+          "fields": 0,
+          "membership": 0,
+          "containment": 0,
+          "endpoints": 0,
+          "inference": 0,
+          "preservation": 0
+        },
+        "viewMatches": true
+      },
+      "code": "software [\n  module [\n    function id \"place\" name \"placeOrder\" path \"lib/orders/place.ex\" line 9 {}\n  ] id \"orders\" name \"Orders\" {}\n  module [\n    function id \"bake-slot\" name \"reserveBakeSlot\" path \"lib/ovens/slots.ex\" line 40 {}\n  ] id \"ovens\" name \"Oven schedule\" {}\n  module [\n    function id \"dispatch\" name \"dispatchVan\" path \"lib/delivery/dispatch.ex\" line 22 {}\n  ] id \"delivery\" name \"Delivery vans\" {}\n  calls from \"place\" to \"bake-slot\" {}\n  calls from \"bake-slot\" to \"dispatch\" {}\n] repo \"willow/bakery\" revision \"ae04c19\" time \"2026-12-27T16:20:00Z\" scope \"Orders, baking and delivery\" {}..",
+      "warningBuckets": {},
+      "unknownWarnings": [],
+      "alternativeClaims": null,
+      "converged": true,
+      "turnsToClean": 1,
+      "stuck": false,
+      "turnLog": [
+        {
+          "turn": 1,
+          "fixable": 0,
+          "unfixable": 0,
+          "errors": false,
+          "cost": 0.001905,
+          "latencyMs": 2710.183416999993,
+          "buckets": {},
+          "warnings": []
+        }
+      ],
+      "dialect": {
+        "hash": "e4c0de2ef4fe",
+        "bytes": 16295
+      }
+    }
+  ]
+}

@@ -1,4 +1,4 @@
-import { modelPriorityFor, modelTiersFor, modeEffortFor, modeTierFor, type GenerationMode } from "./model-priority.js";
+import { modelChoicesFor, modelPriorityFor, modelTiersFor, modeEffortFor, modeTierFor, type GenerationMode } from "./model-priority.js";
 
 export type LlmProvider = "anthropic" | "openai";
 export type ProviderMode = LlmProvider | "auto";
@@ -210,6 +210,8 @@ export interface GenerationRouteInput {
 export interface GenerationRoute {
   /** Family order to try, most preferred first. Never empty. */
   providers: LlmProvider[];
+  /** Model-level order when distinct tiers of the same provider are configured. */
+  attempts?: Array<{ provider: LlmProvider; tier: GenerationTier }>;
   tier: GenerationTier;
   /**
    * Per-family tier overrides from the priority table (`"anthropic+fast"`). Absent for
@@ -308,10 +310,27 @@ export function resolveGenerationRoute(
   // an eval that silently inherited a language's effort would be measuring the wrong thing.
   const modeEffort = modeEffortFor(input.lang, input.mode ?? "create");
   const modeTier = modeTierFor(input.lang, input.mode ?? "create");
+  const seenChoices = new Set<string>();
+  const choices = modelChoicesFor(input.lang)
+    .filter(choice => providers.includes(choice.provider))
+    .sort((a, b) => providers.indexOf(a.provider) - providers.indexOf(b.provider))
+    .flatMap(choice => {
+      const resolvedTier = modeTier ?? choice.tier ?? tier;
+      const key = `${choice.provider}:${resolvedTier}`;
+      if (seenChoices.has(key)) return [];
+      seenChoices.add(key);
+      return [{ provider: choice.provider, tier: resolvedTier }];
+    });
+  // Keep the existing route shape for ordinary cross-provider entries. Only an
+  // actual second model in one family needs this richer order.
+  const attempts = choices.length > providers.length
+    ? { attempts: configuredFallbackEnabled() ? choices : choices.slice(0, 1) }
+    : {};
   if (modeTier) {
     return {
       providers: configuredFallbackEnabled() ? providers : providers.slice(0, 1),
       tier: modeTier,
+      ...attempts,
       ...(modeEffort ? { effort: modeEffort } : {}),
       source: "language_priority",
     };
@@ -320,6 +339,7 @@ export function resolveGenerationRoute(
   return {
     providers: configuredFallbackEnabled() ? providers : providers.slice(0, 1),
     tier,
+    ...attempts,
     ...(Object.keys(tierByProvider).length ? { tierByProvider } : {}),
     ...(modeEffort ? { effort: modeEffort } : {}),
     source: "language_priority",
