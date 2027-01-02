@@ -460,23 +460,25 @@ export const MODEL_PRIORITY: Record<string, PriorityConfig> = {
   // 4 two-turn holdouts (move, label-only rename, widen and narrow scope; turn 2 edits the
   // model's own turn 1), 2 trials, eval account, `model-eval --langs 0189 --trials 2 --limit 3`,
   // no --efforts (provider default effort, as this plain entry sends), converge 1, holdout
-  // enforced, dialect hash e4c0de2ef4fe. Scored on graph meaning (software-graph-score.ts: fields,
-  // membership, containment, endpoints, inference, preservation); a run passes only if every turn
-  // is graph-exact on a first-pass compile. Gate: >= 35 of 38 per model.
-  //   openai+quality  gpt-5.6-sol    37/38 PASS, 38/38 first-pass, holdouts 8/8, p50 3.0s p90 5.6s, $0.0107
-  //   openai+balanced gpt-5.6-terra  37/38 PASS, 37/38 first-pass, holdouts 8/8, p50 3.9s p90 7.3s, $0.0045
-  //   openai+fast     gpt-5.6-luna   30/38 FAIL, 33/38 first-pass, holdouts 8/8, p50 4.0s p90 6.3s, $0.0028
-  // sol primary: 37/38 graph-exact, every run first-pass, fastest (owner rule: one turn to a
-  // correct result beats two, then speed). Its miss: an invented scope once. terra also qualifies
-  // (its miss needed the fix loop once) but cannot back up sol here: failover is between
-  // providers only, and a second openai entry is deduped away (dedupe/modelTiersFor below).
-  // terra's result stays in the evidence for a future routing decision.
-  // FALLBACK UNMEASURED: anthropic+quality (claude-opus-5) keeps the existing cross-provider
-  // fallback role but is NOT measured on L0189: the claude-opus-5 and claude-sonnet-5 chunk failed
-  // authentication (all 76 runs 401, $0), and claude-haiku-4-5-20251001 was not run. That chunk's
-  // checkpoint is kept as evidence and excluded from comparisons. With a working credential, run
-  // the three on the same cases and settings and reconsider the fallback.
-  "0189": ["openai+quality", "anthropic+quality"],
+  // enforced, dialect hash e4c0de2ef4fe (L0189 instructions as evaluated). Scored on graph meaning
+  // (software-graph-score.ts: fields, membership, containment, endpoints, inference,
+  // preservation); a run passes only if every turn is graph-exact on a first-pass compile.
+  // Gate: >= 35 of 38 per model. Exceptions 0 for every model.
+  //   openai+quality     gpt-5.6-sol                37/38 PASS, 1st-pass 38/38, holdouts 8/8, p50 3.0s p90  5.6s, $0.0107
+  //   openai+balanced    gpt-5.6-terra              37/38 PASS, 1st-pass 37/38, holdouts 8/8, p50 3.9s p90  7.3s, $0.0045
+  //   anthropic+quality  claude-opus-5              36/38 PASS, 1st-pass 38/38, holdouts 8/8, p50 5.7s p90 10.1s, $0.0178
+  //   anthropic+balanced claude-sonnet-5            36/38 PASS, 1st-pass 38/38, holdouts 8/8, p50 4.5s p90  8.6s, $0.0070
+  //   openai+fast        gpt-5.6-luna               30/38 FAIL, 1st-pass 33/38, holdouts 8/8, p50 4.0s p90  6.3s, $0.0028
+  //   anthropic+fast     claude-haiku-4-5-20251001  28/38 FAIL, 1st-pass 28/38, holdouts 6/8, p50 4.3s p90  7.8s, $0.0030
+  // Owner rule: one turn to a correct result beats two, then speed. sol primary: top correctness,
+  // every run first-pass, fastest. sonnet fallback: ties opus on graph-exact, first-pass and
+  // holdouts, and is faster. terra ties sol but cannot back it up (failover is between providers
+  // only; a second openai entry is deduped away). Misses: opus and sonnet both trials of
+  // worktree-retry and sol one, each inventing a scope the request left out; terra needed the fix
+  // loop once; luna dropped calls instead of `show []` and 5 not first-pass; haiku 10 not
+  // first-pass. An earlier Anthropic run (opus, sonnet) failed authentication (76 runs 401, $0);
+  // it is kept as historical evidence and excluded from these comparisons.
+  "0189": ["openai+quality", "anthropic+balanced"],
 
   // NOT ENTERED from this sweep: 0013 — every variant "stubbed" every run, writing
   // `snap item "<id>" {}..`; whether the empty options are the right answer or every model drops
