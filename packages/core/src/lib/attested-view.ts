@@ -48,6 +48,7 @@
 import { coreConfig } from "../config.js";
 import { withApiIdentity } from "./api-identity.js";
 import { installedProfile } from "../profile/current.js";
+import { correlatedApiFetch, type Correlation } from "./relay-correlation.js";
 
 export const ATTESTED_VIEW_FORM_PATH = "/api/view/form";
 export const ATTESTED_VIEW_DATA_PATH = "/api/view/data";
@@ -194,11 +195,14 @@ export function rewriteDataUrl(url: string, consoleUrl: string): string | null {
 // GET <frontend>/api/view/form: the redirect to the language's form, with its
 // data URL pointing back at this server. `consoleUrl` is this frontend's
 // public origin (the console's, or the app's), which the View must see as its
-// `?origin=`.
-export async function attestedFormRedirect({ query, consoleUrl, authorization }: {
+// `?origin=`. `correlation` (B1, relay-correlation.ts), when given, sends the
+// api attempt with its own attempt key and writes its relay-attempt line;
+// without it the relay is exactly as before.
+export async function attestedFormRedirect({ query, consoleUrl, authorization, correlation }: {
   query: Query;
   consoleUrl: string;
   authorization?: string;
+  correlation?: Correlation;
 }): Promise<RelayAnswer> {
   const params = pick(query, FORM_PARAMS);
   if (!params) return refusal(400, "repeated parameter");
@@ -207,14 +211,25 @@ export async function attestedFormRedirect({ query, consoleUrl, authorization }:
     // Off: the api's own /form, as the browser opened it before the relay.
     return { status: 302, headers: { Location: `${coreConfig().apiUrl}/form?${params.toString()}`, "Cache-Control": "no-store" }, body: "" };
   }
-  const res = await fetch(`${coreConfig().apiUrl}/form?${params.toString()}`, {
-    headers: await withApiIdentity(authorization ? { Authorization: authorization } : {}, { path: "/form" }),
-    redirect: "manual",
-    cache: "no-store",
-  });
+  const formUrl = `${coreConfig().apiUrl}/form?${params.toString()}`;
+  const formHeaders = await withApiIdentity(authorization ? { Authorization: authorization } : {}, { path: "/form" });
+  let res: Response;
+  let refusalBody: string | null = null;
+  if (correlation) {
+    const answer = await correlatedApiFetch({ url: formUrl, headers: formHeaders, route: "form", correlation, expectRedirect: true });
+    if (answer.kind !== "answered") return refusal(502, "the view could not be opened");
+    res = answer.res;
+    refusalBody = answer.body;
+  } else {
+    res = await fetch(formUrl, {
+      headers: formHeaders,
+      redirect: "manual",
+      cache: "no-store",
+    });
+  }
   if (res.status < 300 || res.status >= 400) {
     // The api's refusal, as it gave it.
-    return { status: res.status, headers: { "Content-Type": res.headers.get("content-type") ?? "application/json", "Cache-Control": "no-store" }, body: await res.text() };
+    return { status: res.status, headers: { "Content-Type": res.headers.get("content-type") ?? "application/json", "Cache-Control": "no-store" }, body: refusalBody ?? await res.text() };
   }
   const location = res.headers.get("location");
   let target: URL;
@@ -239,13 +254,29 @@ export async function attestedFormRedirect({ query, consoleUrl, authorization }:
 }
 
 // GET <frontend>/api/view/data: the api's /data for the view, attested.
-export async function attestedData({ query, authorization }: {
+// With `correlation` (B1) the api's answer is never followed: a redirect is
+// refused (502), not relayed, so the attempt key reaches no other origin.
+// Without it the relay is exactly as before.
+export async function attestedData({ query, authorization, correlation }: {
   query: Query;
   authorization?: string;
+  correlation?: Correlation;
 }): Promise<RelayAnswer> {
   const params = pick(query, DATA_PARAMS);
   if (!params) return refusal(400, "repeated parameter");
   if (!params.get("id")) return refusal(400, "a view needs an id");
+  if (correlation) {
+    const answer = await correlatedApiFetch({
+      url: `${coreConfig().apiUrl}/data?${params.toString()}`,
+      headers: await withApiIdentity(authorization ? { Authorization: authorization } : {}, { path: "/data" }),
+      route: "data",
+      correlation,
+      expectRedirect: false,
+    });
+    if (answer.kind === "redirect-refused") return refusal(502, "the api's data answer was a redirect");
+    if (answer.kind !== "answered") return refusal(502, "the view's data could not be read");
+    return relayedText(answer.res, answer.body);
+  }
   const res = await fetch(`${coreConfig().apiUrl}/data?${params.toString()}`, {
     headers: await withApiIdentity(authorization ? { Authorization: authorization } : {}, { path: "/data" }),
     cache: "no-store",
@@ -256,14 +287,17 @@ export async function attestedData({ query, authorization }: {
 // The api's answer, relayed: its status, type and Retry-After, never kept by
 // anything between (a read through a connection is the user's own, and a
 // preview's signature is short-lived).
-const relayed = async (res: Response): Promise<RelayAnswer> => {
+const relayed = async (res: Response): Promise<RelayAnswer> => relayedText(res, await res.text());
+
+// The same, for an answer whose body has been read.
+const relayedText = (res: Response, body: string): RelayAnswer => {
   const headers: Record<string, string> = {
     "Content-Type": res.headers.get("content-type") ?? "application/json",
     "Cache-Control": "no-store",
   };
   const retryAfter = res.headers.get("retry-after");
   if (retryAfter) headers["Retry-After"] = retryAfter;
-  return { status: res.status, headers, body: await res.text() };
+  return { status: res.status, headers, body };
 };
 
 // POST <frontend>/api/view/compile: a View's recompile after an edit, to the
