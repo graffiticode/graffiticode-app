@@ -88,6 +88,12 @@ const CASES: Case[] = [
   { tag: "figjam-declarative", lang: "0187", want: "in", prompt: "A kanban board with To do, Doing and Done columns, two notes in each." },
   { tag: "figjam-declarative", lang: "0187", want: "in", prompt: "A flowchart: Fetch data, a Valid? decision, then Save or Report error, with a dashed Retry back to Fetch." },
   { tag: "figjam-declarative", lang: "0187", want: "0184", prompt: "Bar chart of monthly revenue: January 120, February 132, March 101, April 134." },
+  // L0189 (software visualization for Figma Design) is hidden until it is listed (slice 6, F), so it
+  // is never a reroute target; named directly, it holds a coding agent's snapshot of modules,
+  // functions and calls, and sends a request for a different artifact to the language that makes it.
+  { tag: "software-view", lang: "0189", want: "in", prompt: "Snapshot of fernhill/clinic at revision 9a3e1c7, read 2026-12-30T08:15:00Z. Modules: intake \"Patient intake\"; records \"Medical records\". Functions: admit \"admitPatient\" at intake/admit.py:12 in intake; open-chart \"openChart\" at records/chart.py:30 in records. Calls: admit → open-chart." },
+  { tag: "software-view", lang: "0189", want: "in", prompt: "Update: openChart moved to module charts \"Charts\" at charts/open.py:4, revision 0c1d2e3, read 2026-12-30T10:00:00Z. Keep its id open-chart and its call." },
+  { tag: "software-view", lang: "0189", want: "0184", prompt: "Bar chart of deploys per week: week 1 12, week 2 9, week 3 15, week 4 11." },
 ];
 
 const arg = (name: string) => {

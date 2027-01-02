@@ -353,6 +353,14 @@ const CASES: Case[] = [
     expect: "L0178",
     why: "brand names the family; the Data API names the member",
   },
+  // L0189 (software visualization for Figma Design) is hidden, so an ordinary request that names no
+  // language must not reach it. Listing it (slice 6, F) turns this into an `expectReachable`.
+  {
+    tag: "software-view",
+    prompt: "Diagram the main modules of our backend and the calls between them, for our architecture review.",
+    expectNot: ["L0189"],
+    why: "L0189 is hidden until listed",
+  },
   // The specialists must still be reachable.
   { prompt: "Grade 5 ELA reading item on citing evidence from an informational passage.", expect: "L0175" },
   // L0181, not L0159. L0159 was the flashcard answer when it was the only card language;
