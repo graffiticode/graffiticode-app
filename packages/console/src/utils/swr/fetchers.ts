@@ -817,3 +817,30 @@ export const getFormOrigin = async ({ apiHost, accessToken, id, lang, connection
   }
   return origin;
 };
+
+// L0189 frames for the preview's frame host (lib/software-frames-host.ts).
+// `record` and `data` travel as JSON strings.
+const frameClient = async (user: any) => new GraphQLClient("/api", { headers: { authorization: await user.getToken() } });
+export const loadSoftwareFrames = async ({ user, itemId }: { user: any; itemId: string }) => {
+  const client = await frameClient(user);
+  const r: any = await client.request(gql`query($itemId: String!) { softwareFrames(itemId: $itemId) { frameId viewId displayVersion state displayedTaskId record } }`, { itemId });
+  return r.softwareFrames.map(({ record, ...f }: any) => {
+    const x = JSON.parse(record);
+    return { ...f, ack: x.ack ?? null, location: x.location ?? null, overrides: x.overrides ?? {}, pins: x.pins ?? {}, baseline: x.baseline ?? null };
+  });
+};
+export const loadSoftwareAcceptance = async ({ user, itemId }: { user: any; itemId: string }) => {
+  const client = await frameClient(user);
+  const r: any = await client.request(gql`query($itemId: String!) { softwareAcceptance(itemId: $itemId) { seq taskId at } }`, { itemId });
+  return r.softwareAcceptance;
+};
+export const getSoftwareFrame = async ({ user, itemId, frameId }: { user: any; itemId: string; frameId: string }) => {
+  const client = await frameClient(user);
+  const r: any = await client.request(gql`query($itemId: String!, $frameId: String!) { softwareFrame(itemId: $itemId, frameId: $frameId) { viewId taskId displayVersion state data error } }`, { itemId, frameId });
+  const f = r.softwareFrame;
+  return { ...f, data: f.data === null ? null : JSON.parse(f.data) };
+};
+export const setSoftwareFrameSettings = async ({ user, itemId, frameId, settings }: { user: any; itemId: string; frameId: string; settings: Record<string, unknown> }) => {
+  const client = await frameClient(user);
+  return client.request(gql`mutation($itemId: String!, $frameId: String!, $settings: String!) { setSoftwareFrame(itemId: $itemId, frameId: $frameId, settings: $settings) { frameId } }`, { itemId, frameId, settings: JSON.stringify(settings) });
+};

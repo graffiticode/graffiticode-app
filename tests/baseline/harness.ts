@@ -68,7 +68,7 @@ export function fakeIdToken(uid: string) {
 
 export type Calls = Array<{ method: string; path: string; body?: any; headers: http.IncomingHttpHeaders }>;
 
-export type CompileResponder = (req: { id: string; connectionId: string; idempotencyKey: string }) =>
+export type CompileResponder = (req: { id: string; connectionId: string; idempotencyKey: string; data?: unknown; authorization?: string }) =>
   { status: number; body: unknown };
 
 // POST /command and GET /command/:id (C6, D3). `id` is the command's id for a
@@ -237,7 +237,7 @@ function fakeBackend(calls: Calls, state: BackendState) {
       return sendJson(res, r.status, r.body);
     }
     if (req.method === "POST" && url.pathname === "/compile") {
-      const r = state.compile({ id: body?.id, connectionId: body?.connectionId, idempotencyKey: body?.idempotencyKey });
+      const r = state.compile({ id: body?.id, connectionId: body?.connectionId, idempotencyKey: body?.idempotencyKey, data: body?.data, authorization: String(req.headers.authorization ?? "") });
       return sendJson(res, r.status, r.body);
     }
     // Publications (publishing through a connection): created with a fresh id

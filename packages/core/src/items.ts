@@ -34,6 +34,7 @@ import {
   taskHead, withoutRespondentSession, type TaskHead,
 } from "./respondent-session.js";
 import { nextContentRevision } from "./content-revision.js";
+import { acceptCurrent, acceptanceOf, acceptanceWrites, keepsAcceptance, withoutAcceptance } from "./software-frames.js";
 import {
   UNVIEWED_FIELD, UNMARKED_MARK, MARK_IDS, isExternalOrigin, isRenderableCopy, isUnmarked, unmarkSeqOf, readMarksFence,
   externalUnmarkWrites, newUnmarkedFields, markedCopyMark, manualMarkWrites,
@@ -265,6 +266,9 @@ export async function createItem({
     } else {
       await itemRef.set(item, { merge: true });
     }
+    // An item that keeps an acceptance log: verify its first revision and accept it
+    // if it compiles (software-frames.ts). Never fatal to the create.
+    if (taskId && keepsAcceptance(item.lang)) await acceptCurrent(auth, id, taskId);
 
     // Backfill token usage docs that were written with itemId: null (deferred generation).
     // On the generation path, all docs have itemId set, so this is a no-op; it covers
@@ -783,6 +787,10 @@ export async function updateItem({
       }
       writeThroughMs = Date.now() - tWriteThrough;
     }
+    // An item that keeps an acceptance log: the save is committed; verify the new
+    // revision and accept it if it compiles (software-frames.ts). Awaited, never
+    // fatal to the save.
+    if (taskIdChanged && keepsAcceptance(updates.lang ?? itemData.lang)) await acceptCurrent(auth, id, taskId);
     // Re-reads the document that was just written, to build the return value.
     // The generation worker discards that return value entirely.
     const tReread = Date.now();
@@ -998,6 +1006,11 @@ export async function restoreItemVersion({ auth, itemId, version, client, origin
       updates.updated = now;
       Object.assign(updates, nextContentRevision());
       if (isExternalOrigin(origin)) Object.assign(updates, externalUnmarkWrites(fresh, fenceOn));
+      // A restore to a revision already in the item's acceptance log is accepted
+      // here; any other restored revision is verified after the commit, below.
+      if (acceptanceOf(fresh).recent.some(e => e.taskId === version)) {
+        Object.assign(updates, acceptanceWrites({ ...fresh, lang }, version, (fresh.contentRevision ?? 0) + 1, now));
+      }
     }
     if (auth.freePlan) updates.expiresAt = (updates.updated || fresh.updated || now) + freePlanItemTtlMs();
     // Each version reference is written once. The target: created from the item when
@@ -1014,6 +1027,7 @@ export async function restoreItemVersion({ auth, itemId, version, client, origin
     tx.update(itemRef, updates);
     return { restored: true, previous, lang, client: fresh.client, changed: !sameVersion };
   });
+  if (outcome.restored && (outcome as any).changed && keepsAcceptance(outcome.lang)) await acceptCurrent(auth, itemId, version);
   if (outcome.restored && (outcome as any).changed) {
     // A restore moves the content, so it is the same edit signal as an update. It is
     // not a trial revision: no model ran and no new content was made.
@@ -1544,7 +1558,7 @@ export async function shareItem({ auth, itemId, targetUserId }) {
     // source's save receipt, which belongs to the sender's console.
     const {
       lastClientSave: _senderReceipt, unmarkSeq: _seq, unmarkSource: _source, [UNVIEWED_FIELD]: _flag, ...sourceFields
-    } = withoutRespondentSession(itemData);
+    } = withoutAcceptance(withoutRespondentSession(itemData));
     const sharedItem: Record<string, any> = {
       ...sourceFields,
       mark: markedCopyMark(itemData.mark),
