@@ -1,0 +1,23 @@
+{
+  "lang": "0189",
+  "authored": "2027-01-01, by hand (Claude, operator), not by eval:cases",
+  "why": "Graph scoring (src/lib/graph-eval.ts) needs a reference program for every case and turn, which eval-cases-from-mcp cannot write. Each case was written from a structured spec of its facts; the request states every fact explicitly, as L0189's instructions.md requires, and the reference program encodes the same spec.",
+  "design": "graffiticode docs/l0189-r1-slice6-design.md, part C (D5 as amended 2027-01-01)",
+  "cases": 19,
+  "followUpTurns": 4,
+  "holdouts": {
+    "l0189-turns-move": "a function moves to another module with a new path, line, revision and time, keeping its id and calls",
+    "l0189-turns-label-rename": "a module's label only",
+    "l0189-turns-widen": "a wider scope at the same revision: a new module, function and inferred call",
+    "l0189-turns-narrow": "a narrower scope: a module, its function and its call removed"
+  },
+  "categories": "overviews (3), paths (3), state ownership (2), nesting and view choices (2), working-tree snapshots (2), English requests with Spanish, Portuguese, Japanese and German labels (3 + the German holdout), multi-turn holdouts (4)",
+  "repositories": "all fictional and distinct from the training examples' repositories",
+  "checks": {
+    "references": "23 of 23 references (19 turn-1 + 4 follow-up) compile with a local L0189 server at graffiticode main 07f8c035 to exactly the graph built from the case's spec, scored by src/lib/software-graph-score.ts",
+    "ignoredUpdate": "for each holdout, returning the turn-1 graph unchanged fails turn 2 (move: fields, containment; rename: fields; widen and narrow: fields, membership, endpoints)",
+    "holdout": "eval:holdout: 23 prompts (cases and follow-up turns), no overlap with training_examples (58 rows, seeded 2027-01-01)",
+    "proximity": "eval:proximity: top1 mean 0.496, median 0.485, max 0.644, none >= 0.75; 8 of 19 cases retrieve at least one example, each sharing a topic but no facts"
+  },
+  "ids": "ASCII, as the language requires; labels keep their accents and scripts"
+}
